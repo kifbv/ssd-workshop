@@ -100,7 +100,7 @@ Security rules (recommended to keep; none of them stops an idea):
 | Per-app isolation (data, media, edit link) | One app cannot write another's data | Participants' apps are public. | Keep; server code gets a role scoped to its own app. |
 | Account boundary ([access stack](../../infra/access/access-stack.yaml)) | Every role under `ssd-workshop-boundary` | rankly.games is shared with other projects. | Keep; per-app server roles also sit under it. |
 
-## Spec delta (needs Franck's yes, question 1)
+## Spec delta (approved by Franck 2026-12-03)
 
 - REMOVED: every limit on what an app may do except payments (login, accounts, private data per person, outside
   services with keys, sending emails through the workshop's sender, texts and notifications through outside services, other AI, servers, background and scheduled work, videos,
