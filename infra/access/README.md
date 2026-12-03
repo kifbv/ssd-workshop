@@ -3,7 +3,7 @@
 `access-stack.yaml` gives the workshop the least AWS access it needs in the rankly.games account,
 which it shares with other projects (rankly.games, www, play, letters). Franck applies and
 updates it by hand in the CloudFormation console. CI and Claude sessions never apply it, and the
-deploy rights it grants cannot change it, the deploy role, the Claude user or the six managed
+deploy rights it grants cannot change it, the deploy role, the Claude user or the seven managed
 policies (explicit denies `ProtectThisStack` and `ProtectAccessIdentities`; every role the deploy
 rights may touch lives under the IAM path `/ssd-workshop/`, which the deploy role, on path `/`, is
 not). Only the deploy role (GitHub Actions on `main`) deploys. Since ticket 2.12 the user
@@ -93,28 +93,31 @@ flowchart LR
 
 | Sid | Why |
 | --- | --- |
-| `WorkshopData` | Lambda, ECS and EC2 roles read and write only `ssd-workshop-*` tables and queues, read `ssd-workshop-*` secrets, and use the log groups `ssd-workshop-*`, `/aws/lambda/ssd-workshop-*` and `/ecs/ssd-workshop-*`. Parameters (ticket 3.31): no read at all, and only `ssm:PutParameter` and `ssm:DeleteParameter` under `/ssd-workshop/apps/` (apps' secrets, written by the Secrets form's function `ssd-workshop-api-secrets`; ticket 3.32 adds the read for its `ssd-workshop-app-server-*` roles only). |
+| `WorkshopData` | Lambda, ECS and EC2 roles read and write only `ssd-workshop-*` tables and queues, and use the log groups `ssd-workshop-*`, `/aws/lambda/ssd-workshop-*` and `/ecs/ssd-workshop-*`. Parameters (ticket 3.31): only `ssm:PutParameter` and `ssm:DeleteParameter` under `/ssd-workshop/apps/` (apps' secrets, written by the Secrets form's function `ssd-workshop-api-secrets`); the one read is `AppServerSecrets` (3.32). Secrets Manager left this statement in 3.32 (`GitHubKeyForTheLauncherOnly`). |
 | `NoDeployAssetWrites` | Deny every workload role everything but reads on the CDK assets bucket and its objects (Lambda code and templates, written only by deploys): a role a session creates could otherwise plant the launcher's next code, or open the bucket to anyone with a bucket policy (ticket 2.6). |
-| `GitHubKeyForTheLauncherOnly` | Deny `GetSecretValue` on the GitHub App's key (`secret:ssd-workshop-github-*`, ticket 2.6) to every workload role but `ssd-workshop-builds-launcher` (with and without its path), whatever the role's own policy says: no other role, created by a session or a deploy, can read the key. |
+| `GitHubKeyForTheLauncherOnly` | Ticket 2.6, an Allow since 3.32: `GetSecretValue` on the GitHub App's key (`secret:ssd-workshop-github-*`) for `ssd-workshop-builds-launcher` only (`ArnLike` `role*/<name>`, with and without its path), whatever another role's own policy says: no other role, created by a session or a deploy, can read the key, nor any other workshop secret (none does). Until 3.32 it was a Deny for every other role beside `secret:ssd-workshop-*` in `WorkshopData`; the Allow says the same in fewer characters, and no role may set a secret's resource policy. |
 | `WorkshopBuckets` | `ssd-workshop-*` buckets, only in this account (`aws:ResourceAccount`: bucket names are global, so someone else could own a bucket with a matching name). |
 | `Bedrock` | The platform calls Claude on Bedrock (Anthropic models and `eu.anthropic.*` inference profiles only). |
 | `SendCodes` | Sign-in codes go out by SES, only through the identities `ssd-workshop@rankly.games` and `rankly.games` (SES authorizes the domain identity when the address itself is not verified) and only from `ssd-workshop@rankly.games` (`ses:FromAddress`), naming the configuration set `ssd-workshop-email` (created by this stack) so SES never falls back to the domain's default set `rankly-dev`. |
 | `RunBuilds` | Start build tasks only from `ssd-workshop-*` task definitions on `ssd-workshop-*` clusters (`ecs:cluster`), and only as the build launcher role `role/ssd-workshop/ssd-workshop-builds-launcher` (`aws:PrincipalArn`, ticket 2.9): a task role (participant code) or any other workload role cannot start tasks, even if a CDK policy grants it. |
 | `TagBuildsOnStart` | `ecs:TagResource` on `task/ssd-workshop-*/*`, which ECS also checks when `RunTask` passes tags or `propagateTags`; only as part of `RunTask` (`ecs:CreateAction`) and only for the launcher role. |
-| `WatchBuilds` | Stop and describe tasks on `ssd-workshop-*` clusters. |
-| `WatchBuildsLauncherOnly` | Ticket 2.9 try 2 (Franck's yes, 2026-11-24). Deny `ecs:DescribeTasks` and `ecs:StopTask` on `task/ssd-workshop-builds/*` to every workload role but `ssd-workshop-builds-launcher`, whatever its own policy says: a running build's task override holds the build's GitHub token (accepted risk 16), and a role a session creates could otherwise read it. `ArnNotLike` on `aws:PrincipalArn` `role*/<name>` covers the role with and without its path (a role name is unique in an account; a look-alike such as `x-ssd-workshop-builds-launcher` does not match, tested). |
+| `WatchBuildsLauncherOnly` | Ticket 2.9 try 2 (Franck's yes, 2026-11-24), an Allow since 3.32: `ecs:DescribeTasks` and `ecs:StopTask` on `task/ssd-workshop-*/*` for `ssd-workshop-builds-launcher` only, whatever another role's own policy says: a running build's task override holds the build's GitHub token (accepted risk 16), and a role a session creates could otherwise read it. `ArnLike` on `aws:PrincipalArn` `role*/<name>` covers the role with and without its path (a role name is unique in an account; a look-alike such as `x-ssd-workshop-builds-launcher` does not match, tested). Until 3.32 it was the Allow `WatchBuilds` for every role plus this Sid as a Deny on `ssd-workshop-builds` tasks; no other role ever described or stopped tasks. |
 | `DeploysFromTheBuilderOnly` | Ticket 2.9 try 2 (Franck's yes, 2026-11-24). Deny `sqs:SendMessage` on `ssd-workshop-deploys*` to every workload role but the builder's task role `ssd-workshop-builder`: a deploy message makes the deployer publish the build's `pushedCommit`. Same `role*/<name>` form. |
 | `BuildsFromTheirSendersOnly` | Ticket 2.9 try 2 (Franck's yes, 2026-11-24). Deny `sqs:SendMessage` on `ssd-workshop-builds*` (launch queue, its dead-letter queue, check queue) to every workload role but the AI worker (`ssd-workshop-api-ai-worker`, the launch queue's sender) and the check's scheduler role (`ssd-workshop-builds-check-scheduler`, the check queue's sender): a launch message makes the launcher mint a token and start a task. |
 | `PullImages` | Pull images only from `ssd-workshop-*` repositories. |
 | `InvalidateWorkshopSite` | Invalidate only distributions tagged `project=ssd-workshop`. |
-| `AccountWideServiceCalls` | ECR login token, which has no resource scope (ticket 3.31 removed `xray:PutTraceSegments`: no function or task sends traces, and the boundary needed the room). `ecs:ListTasks` (ticket 3.14, Franck's yes 2026-11-26): the launcher's minute check lists the builds cluster's tasks to stop any outside the build subnets; it returns task ARNs only, and the launcher's own CDK grant limits it to the builds cluster (`ecs:cluster`). A tighter boundary statement did not fit in the 6,144 characters. |
+| `AccountWideServiceCalls` | Calls without a resource scope. Session Manager and Run Command channels of the calling k3s instance, and reading instance tags (`K3sNodeChannels` until 3.32, merged here for room). ECR login token, which has no resource scope (ticket 3.31 removed `xray:PutTraceSegments`: no function or task sends traces, and the boundary needed the room). `ecs:ListTasks` (ticket 3.14, Franck's yes 2026-11-26): the launcher's minute check lists the builds cluster's tasks to stop any outside the build subnets; it returns task ARNs only, and the launcher's own CDK grant limits it to the builds cluster (`ecs:cluster`). A tighter boundary statement did not fit in the 6,144 characters. |
 | `WorkshopMetrics` | Metrics only in the CloudWatch namespace `ssd-workshop`. |
 | `PassWorkshopRoles` | A role may hand only `/ssd-workshop/` roles, and only to ECS tasks. |
-| `ServicesInWorkshopSubnetsOnly` | Deny, as in the deploy policies: ECS services (Express Gateway services included) only in the two workshop subnets. The boundary grants no service rights today; the deny keeps it so if it ever does. |
-| `NoStartTask` | Deny `ecs:StartTask` (tasks on EC2 container instances), as in the deploy policies. |
+| `AppServerFunctions` | Ticket 3.32: `lambda:*` on `function:ssd-workshop-app-server-*` (the deployer makes and updates each app's function, the router and the schedule tick invoke them), and `iam:TagRole` and `iam:PassRole` on `role/ssd-workshop/ssd-workshop-app-server-*` (the deployer tags the role with its app and hands it to its function), passed to Lambda only (`StringEqualsIfExists` `iam:PassedToService`: Lambda and tagging actions carry no such key). `lambda:AddPermission` and function URLs stay denied (`NoExternalSharing`). Each role's own policy narrows this further (the deployer: `infra/lib/apps-stack.ts`). |
+| `AppServerRoles` | Ticket 3.32: `iam:CreateRole` and `iam:AttachRolePolicy` only on `role/ssd-workshop/ssd-workshop-app-server-*`, only with this boundary (`iam:PermissionsBoundary`), and attaching only `ssd-workshop-app-server` (`ArnEqualsIfExists` `iam:PolicyARN`; CreateRole carries no policy ARN). No inline policies, boundary changes, trust changes or deletes. |
+| `AppServerSecrets` | Ticket 3.32: the boundary's one parameter read, `ssm:GetParameters` on `parameter/ssd-workshop/apps/${aws:PrincipalTag/ssd-workshop-app}/*`: a role reads only the folder of the app named by its own `ssd-workshop-app` tag, which the deployer sets on app server roles only (`TagRole` is allowed on those roles only). A role without the tag matches nothing. |
 | `K3sNodeHeartbeat` | Advanced-track k3s nodes report to Systems Manager, only for instances tagged with the project. |
-| `K3sNodeChannels` | Session Manager and Run Command channels of the calling instance, and reading instance tags. |
-| `NoExternalSharing` | Deny, for workload roles too: the same sharing and egress actions as the deploy policies' `NoExternalSharing`, except `s3:PutBucketNotification`, which CDK's bucket notifications handler (a workshop role) needs (accepted risk 12). Also (access review follow-up) `sqs:SetQueueAttributes`, `sqs:DeleteQueue` and `sqs:PurgeQueue`: a role a session creates could otherwise set a queue `Policy` opening `ssd-workshop-deploys*` or `ssd-workshop-builds*` to outside senders, or delete or purge them. No workload role uses them; CloudFormation changes queues as the deploy role, which has no boundary. |
+
+Ticket 3.32 removed `ServicesInWorkshopSubnetsOnly` and `NoStartTask` from the boundary (the deploy policies keep
+theirs): no Allow in the boundary covers `ecs:CreateService`, `UpdateService`, the Express Gateway service actions or
+`StartTask`, so no workload role can call them, deny or not (tested: a new Allow covering one must bring the deny back).
+| `NoExternalSharing` | Deny, for workload roles too: the same sharing and egress actions as the deploy policies' `NoExternalSharing` (3.32: the ACL and function URL actions as `s3:Put*Acl` and `lambda:*FunctionUrlConfig`, `lambda:AddPermission` added since app server functions are allowed, and the five actions no boundary Allow covers left out: `secretsmanager:PutResourcePolicy`, `ecr:SetRepositoryPolicy`, `lambda:AddLayerVersionPermission`, `sns:AddPermission`, `ssm:PutResourcePolicy`; tested per resource), except `s3:PutBucketNotification`, which CDK's bucket notifications handler (a workshop role) needs (accepted risk 12). Also (access review follow-up) `sqs:SetQueueAttributes`, `sqs:DeleteQueue` and `sqs:PurgeQueue`: a role a session creates could otherwise set a queue `Policy` opening `ssd-workshop-deploys*` or `ssd-workshop-builds*` to outside senders, or delete or purge them. No workload role uses them; CloudFormation changes queues as the deploy role, which has no boundary. |
 
 **`ssd-workshop-deploy`** (deploy rights, part 1: stacks, named resources, IAM, and the denies that guard them):
 
@@ -131,7 +134,7 @@ flowchart LR
 | `WorkshopRolesWithBoundaryOnly` | Create roles on the path `/ssd-workshop/` and change their policies only when the role carries `ssd-workshop-boundary`. |
 | `WorkshopRolesHousekeeping` | Delete, tag, update (also the trust policy, which CloudFormation changes in place) and wire instance profiles for roles and instance profiles on `/ssd-workshop/`. |
 | `PassWorkshopRolesToWorkshopServices` | Hand `/ssd-workshop/` roles only to Lambda, ECS tasks, EC2, Step Functions, EventBridge Scheduler and EventBridge (`iam:PassedToService`). |
-| `ProtectAccessIdentities` | Deny: every IAM action except `Get*`/`List*` on the role `ssd-workshop-deploy`, the user `ssd-workshop-claude` and the six managed policies (named one by one; `ssd-workshop-session` added in ticket 2.12). |
+| `ProtectAccessIdentities` | Deny: every IAM action except `Get*`/`List*` on the role `ssd-workshop-deploy`, the user `ssd-workshop-claude` and the seven managed policies (named one by one; `ssd-workshop-session` added in ticket 2.12, `ssd-workshop-app-server` in 3.32). |
 | `WorkshopServiceLinkedRoles` | Let ECS create its AWS-defined service-linked role the first time it is used (`iam:AWSServiceName` `ecs.amazonaws.com` only). |
 | `NoBoundaryEscape` | Deny removing or replacing a boundary, creating users or access keys, and rewriting managed policies. |
 | `NoSelfAssume` | Deny `sts:AssumeRole`, `TagSession` and `SetSourceIdentity`: a role elsewhere in the account whose trust policy names the account or these principals cannot be assumed. |
@@ -263,6 +266,21 @@ flowchart LR
 | `NoBuildsClusterTasksForSessions` | Ticket 2.9 try 3 (Franck's yes, 2026-11-24). deny `ecs:RunTask` of any task definition where `ecs:cluster` is `cluster/ssd-workshop-builds` (the builder's own definition is already denied by `NoBuildTasksForSessions`). |
 | `NoBuildsClusterServicesForSessions` | Access review follow-up to ticket 2.9 (Franck's yes, 2026-11-24). deny `ecs:CreateService`, `ecs:UpdateService` and `ecs:CreateTaskSet` on `service/ssd-workshop-builds/*` and `task-set/ssd-workshop-builds/*`, so a session cannot run tasks on the builds cluster through a service or task set either (no deploy policy grants task sets today). |
 
+**`ssd-workshop-app-server`** (ticket 3.32: the one policy of every app server role `ssd-workshop-app-server-<nick>`,
+which the deployer makes with the boundary, tags `ssd-workshop-app=<nick>` and attaches only this policy to):
+
+```mermaid
+flowchart LR
+  F[ssd-workshop-app-server-ada<br/>role tagged ssd-workshop-app=ada] -->|GetParameters| S["parameters /ssd-workshop/apps/ada/*"]
+  F -->|log events| L[log group ssd-workshop-app-server-ada]
+  F -.->|refused| X["/ssd-workshop/apps/bob/*, tables,<br/>buckets, queues, other functions"]
+```
+
+| Sid | Why |
+| --- | --- |
+| `OwnSecrets` | `ssm:GetParameters` on `parameter/ssd-workshop/apps/${aws:PrincipalTag/ssd-workshop-app}/*`: the app's own secrets, which the deployer's wrapper reads at start and every 5 minutes (aws/ssm decrypts through its own key policy, as for 3.31's writes). |
+| `OwnLogs` | `logs:CreateLogStream` and `logs:PutLogEvents` on the app's own log group `ssd-workshop-app-server-<nick>` (made by the deployer, kept 3 days). |
+
 Not granted to sessions on purpose (ticket 2.12): every deploy right, `ecs:DescribeTaskDefinition`,
 `ecr:GetAuthorizationToken` and the other credential-returning reads (`sts:GetFederationToken`/`GetSessionToken`,
 `sso:GetRoleCredentials`, `s3:GetDataAccess`, `ec2:GetPasswordData`/`GetConsoleOutput`/`GetConsoleScreenshot`/`GetLaunchTemplateData`,
@@ -315,8 +333,8 @@ follow-up.
    ```
 
    Closed: services, Express Gateway services included, only in the two workshop subnets
-   (`ServicesInWorkshopSubnetsOnly`, deploy policies and boundary); `StartTask` denied for the deploy role (the Claude user has no `ecs` write since ticket 2.12) and in the boundary
-   (`NoStartTask`); under the boundary only the build launcher role starts tasks, and only from
+   (`ServicesInWorkshopSubnetsOnly`, deploy policies; the boundary allows no service action at all since 3.32); `StartTask` denied for the deploy role (the Claude user has no `ecs` write since ticket 2.12)
+   (`NoStartTask`) and never allowed in the boundary; under the boundary only the build launcher role starts tasks, and only from
    `ssd-workshop-*` task definitions on `ssd-workshop-*` clusters (`RunBuilds`), so participant code
    running under a task role cannot start any, and since ticket 2.12 Claude sessions have no
    `RunTask` at all. Open: the launcher role and the deploy role
@@ -550,7 +568,7 @@ Not granted, so a later ticket brings it to Franck before it is needed:
 `access-stack.test.ts` (run by `npm test`) parses the template and checks the four deploy
 policies and the boundary with the same rules (and, since ticket 2.12, that the Claude user carries
 only `ssd-workshop-deploy-read` and `ssd-workshop-session` and no other IAM resource could give it rights (no
-inline policy, group, `Users`/`Groups`/`Roles` on a managed policy, and no IAM resource types besides the six
+inline policy, group, `Users`/`Groups`/`Roles` on a managed policy, and no IAM resource types besides the seven
 policies, the deploy role, the user and the OIDC provider), every Allow of it a read or one of six
 listed exceptions (Bedrock invoke, SES `SendEmail`, three log reads), no table item, queue message, secret value,
 parameter or credential read, no new wildcard Allow, no role assumption, the session reads named `ssd-workshop-*`,

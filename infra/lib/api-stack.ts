@@ -8,11 +8,20 @@ import { Architecture, Runtime } from "aws-cdk-lib/aws-lambda";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { type ICommandHooks, NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
+import { CfnSchedule } from "aws-cdk-lib/aws-scheduler";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import type { Construct } from "constructs";
 import {
   ACCOUNT,
   ADMIN_FUNCTION_NAME,
+  APP_SCHEDULES_FUNCTION_NAME,
+  APP_SCHEDULES_QUEUE_NAME,
+  APP_SCHEDULES_READ_ATTRIBUTES,
+  APP_SCHEDULES_SCHEDULE_NAME,
+  APP_SCHEDULES_SCHEDULER_ROLE_NAME,
+  APP_SCHEDULES_UPDATE_ATTRIBUTES,
+  APP_SERVER_ROLE_PREFIX,
+  APP_SERVERS_ROUTER_FUNCTION_NAME,
   AI_DLQ_NAME,
   AI_QUEUE_NAME,
   AI_WORKER_FUNCTION_NAME,
@@ -159,6 +168,15 @@ export const APP_AI_MEMORY_MB = 512;
  * every table call 2 attempts of 1 s + 1.5 s. The 2 s left cover the log line.
  */
 export const APP_AI_TIMEOUT_SECONDS = 28;
+
+/** Ticket 3.32: the router's paths (any method; platform/api/app-server/router.ts APP_SERVER_ROUTES). */
+export const APP_SERVER_PATHS = ["/api/apps/{nickname}/server", "/api/apps/{nickname}/server/{proxy+}"] as const;
+/** Ticket 3.32: the router waits for the app's 10 s, plus its own work. */
+export const APP_SERVERS_ROUTER_TIMEOUT_SECONDS = 15;
+/** Ticket 3.32: the tick lists the apps and starts their schedules (without waiting for them). */
+export const APP_SCHEDULES_TIMEOUT_SECONDS = 30;
+/** Ticket 3.32: the tick's period, the schedules' shortest. */
+export const APP_SCHEDULES_EXPRESSION = "cron(0/15 * * * ? *)";
 
 /** The protected participant routes (ticket 1.5), all served by one function behind one session check. */
 export const PARTICIPANT_ROUTES = [
@@ -1088,6 +1106,82 @@ export class ApiStack extends Stack {
     for (const route of SECRETS_ROUTES) {
       this.api.addRoutes({ path: route.path, methods: [route.method], integration: secretsIntegration });
     }
+
+    // Ticket 3.32: the router of apps' server code. It invokes only functions named `ssd-workshop-app-server-*` (which the
+    // deployer makes, one per app) and reads edit links' lookup items (projected, as the data API) to tell the app's code
+    // whether the caller holds the edit link. Nothing else: no SSM, no app data, no other function.
+    const router = workshopFunction(this, "AppServers", APP_SERVERS_ROUTER_FUNCTION_NAME, "app-server.ts", 256, APP_SERVERS_ROUTER_TIMEOUT_SECONDS);
+    router.addToRolePolicy(
+      new PolicyStatement({ effect: Effect.ALLOW, actions: ["lambda:InvokeFunction"], resources: [`arn:aws:lambda:${REGION}:${ACCOUNT}:function:${APP_SERVER_ROLE_PREFIX}*`] }),
+    );
+    router.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:GetItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPTOKEN#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_TOKEN_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    const routerIntegration = new HttpLambdaIntegration("AppServersIntegration", router, { scopePermissionToRoute: false });
+    for (const path of APP_SERVER_PATHS) this.api.addRoutes({ path, methods: [HttpMethod.ANY], integration: routerIntegration });
+
+    // Ticket 3.32: the schedule tick. Every 15 minutes EventBridge Scheduler drops `{"tick": <scheduled time>}` on its
+    // queue (its role may only send there); the tick function lists `APPSERVERS` (projected), moves an app's `lastSlot`
+    // forward (one conditional update) and starts due apps' functions without waiting.
+    const tickQueue = new Queue(this, "AppSchedules", {
+      queueName: APP_SCHEDULES_QUEUE_NAME,
+      encryption: QueueEncryption.SQS_MANAGED,
+      visibilityTimeout: Duration.seconds(APP_SCHEDULES_TIMEOUT_SECONDS + 10),
+      // A tick older than one slot is dropped by the function anyway.
+      retentionPeriod: Duration.minutes(15),
+    });
+    const tick = workshopFunction(this, "AppSchedulesTick", APP_SCHEDULES_FUNCTION_NAME, "app-schedules.ts", 256, APP_SCHEDULES_TIMEOUT_SECONDS);
+    tick.addToRolePolicy(
+      new PolicyStatement({ effect: Effect.ALLOW, actions: ["lambda:InvokeFunction"], resources: [`arn:aws:lambda:${REGION}:${ACCOUNT}:function:${APP_SERVER_ROLE_PREFIX}*`] }),
+    );
+    tick.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:Query"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...APP_SCHEDULES_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    tick.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:UpdateItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...APP_SCHEDULES_UPDATE_ATTRIBUTES] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      }),
+    );
+    tick.addEventSource(new SqsEventSource(tickQueue, { batchSize: 1, maxConcurrency: 2 }));
+    const tickRole = new Role(this, "AppSchedulesSchedulerRole", {
+      roleName: APP_SCHEDULES_SCHEDULER_ROLE_NAME,
+      assumedBy: new ServicePrincipal("scheduler.amazonaws.com", {
+        conditions: { StringEquals: { "aws:SourceAccount": ACCOUNT, "aws:SourceArn": `arn:aws:scheduler:${REGION}:${ACCOUNT}:schedule-group/default` } },
+      }),
+      description: "Sends the app schedules' tick to its queue every 15 minutes",
+    });
+    tickRole.addToPolicy(new PolicyStatement({ effect: Effect.ALLOW, actions: ["sqs:SendMessage"], resources: [tickQueue.queueArn] }));
+    new CfnSchedule(this, "AppSchedulesTickSchedule", {
+      name: APP_SCHEDULES_SCHEDULE_NAME,
+      description: "SSD Workshop: run apps' schedules (every 15 minutes at most)",
+      scheduleExpression: APP_SCHEDULES_EXPRESSION,
+      flexibleTimeWindow: { mode: "OFF" },
+      state: "ENABLED",
+      target: { arn: tickQueue.queueArn, roleArn: tickRole.roleArn, input: '{"tick":"<aws.scheduler.scheduled-time>"}' },
+    });
 
     new CfnOutput(this, "ApiEndpoint", {
       description: "The API's own endpoint (https://<api id>.execute-api.<region>.amazonaws.com)",

@@ -441,4 +441,13 @@ paths:
   for an edited spec), never only on the raw body (3.31 try 2). Every cleanup of a person's app (reset, allow-list
   removal) deletes its secrets through the one shared `deleteAppSecrets`; a path to SSM is built only through
   `appSecretParameter`/`appSecretFolder`, which throw on a bad nickname or name.
-
+- Running model-written code in an eval (3.32's `server-weather`, `src/eval/server.ts`): a child process per call with a
+  10 s kill, an environment built from scratch (PATH, a temporary HOME, the stand-ins), stand-ins for the runtime's SDK
+  as files in the code's own folder (`node_modules/@aws-sdk/client-ssm`, `boto3.py`), and a driver that replaces
+  `fetch` / `urllib.request.urlopen` before importing the workshop's entry. Never pass a function's `toString()` into
+  such a driver: tsx's esbuild may add `__name(...)` helpers the child does not have; pass data (JSON in an env var).
+  A stand-in key is made at run time (`randomBytes(16).toString("hex")`) and searched for in the DOM, every answer the
+  page got, every file of every commit, and every log line.
+- A secret's fingerprint (3.32, `api/secrets/fingerprint.ts`): store length, a rolling hash and a salted SHA-256, never
+  the value or an unsalted hash (a short value's plain SHA-256 is guessable); the scan slides one window per stored
+  length and confirms a rolling-hash hit with the salted hash. Values under 8 bytes get none (they match ordinary text).

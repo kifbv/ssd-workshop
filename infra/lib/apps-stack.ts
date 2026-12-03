@@ -25,11 +25,30 @@ import {
   DEPLOYER_ROLE_ARN,
   DEPLOYER_ROLE_ARN_WITHOUT_PATH,
   DISTRIBUTION_ARN,
+  APP_SERVER_POLICY_ARN,
+  APP_SERVER_ROLE_PREFIX,
+  BOUNDARY_ARN,
+  DEPLOYER_APP_SERVER_ATTRIBUTES,
+  DEPLOYER_SECRET_READ_ATTRIBUTES,
+  IAM_PATH,
+  REGION,
   TABLE_NAME,
 } from "./config.js";
 
 /** Ticket 3.25: the platform's data client, copied next to the deployer's bundled code as `workshop-data.js`. */
 export const DATA_CLIENT_FILE = fileURLToPath(new URL("../../templates/basic/workshop-data.js", import.meta.url));
+
+/** Ticket 3.32: what the deployer may do to app server functions (`ssd-workshop-app-server-*`), and nothing else in Lambda. */
+export const DEPLOYER_APP_SERVER_LAMBDA_ACTIONS = [
+  "lambda:CreateFunction",
+  "lambda:UpdateFunctionCode",
+  "lambda:UpdateFunctionConfiguration",
+  "lambda:GetFunctionConfiguration",
+  "lambda:PutFunctionConcurrency",
+  "lambda:PutFunctionEventInvokeConfig",
+  "lambda:DeleteFunction",
+  "lambda:TagResource",
+] as const;
 
 /** The deployer downloads (at most 25 MB), checks and uploads an app of at most 20 MB (ticket 3.30); 2 minutes leave a wide margin. */
 export const DEPLOYER_TIMEOUT_SECONDS = 120;
@@ -232,6 +251,78 @@ export class AppsStack extends Stack {
           "ForAllValues:StringEquals": { "dynamodb:Attributes": [...DEPLOYER_BUILD_UPDATE_ATTRIBUTES] },
           StringEqualsIfExists: { "dynamodb:ReturnValues": [...ATTRIBUTE_LIMITED_RETURN_VALUES] },
         },
+      }),
+    );
+    // Ticket 3.32 (criterion 4): the deploy check reads the app's stored secrets' names and fingerprints (projected:
+    // never a date, and the table never holds a value); it has no SSM read.
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:Query"],
+        resources: [tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...DEPLOYER_SECRET_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    // Ticket 3.32: each app's server code. The registry item (`APPSERVERS`, runtime and schedules; `lastSlot` is the
+    // tick's), the log group, the role and the function, all named `ssd-workshop-app-server-<nick>`. The role is made
+    // only with the boundary, gets only the access stack's `ssd-workshop-app-server` policy, and is passed only to Lambda.
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:UpdateItem", "dynamodb:DeleteItem"],
+        resources: [tableArn],
+        conditions: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...DEPLOYER_APP_SERVER_ATTRIBUTES] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      }),
+    );
+    // Whether the app has a function to remove: the registry item's key only.
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:GetItem"],
+        resources: [tableArn],
+        conditions: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk"] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:TagResource"],
+        resources: [`arn:aws:logs:${REGION}:${ACCOUNT}:log-group:${APP_SERVER_ROLE_PREFIX}*`],
+      }),
+    );
+    const appServerRoles = `arn:aws:iam::${ACCOUNT}:role${IAM_PATH}${APP_SERVER_ROLE_PREFIX}*`;
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["iam:CreateRole", "iam:AttachRolePolicy"],
+        resources: [appServerRoles],
+        conditions: { StringEquals: { "iam:PermissionsBoundary": BOUNDARY_ARN }, ArnEqualsIfExists: { "iam:PolicyARN": APP_SERVER_POLICY_ARN } },
+      }),
+    );
+    deployer.addToRolePolicy(new PolicyStatement({ effect: Effect.ALLOW, actions: ["iam:TagRole"], resources: [appServerRoles] }));
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["iam:PassRole"],
+        resources: [appServerRoles],
+        conditions: { StringEquals: { "iam:PassedToService": "lambda.amazonaws.com" } },
+      }),
+    );
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: [...DEPLOYER_APP_SERVER_LAMBDA_ACTIONS],
+        resources: [`arn:aws:lambda:${REGION}:${ACCOUNT}:function:${APP_SERVER_ROLE_PREFIX}*`],
       }),
     );
     // Ticket 3.4: a build that goes live or fails frees its slot.

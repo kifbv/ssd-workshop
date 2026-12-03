@@ -432,7 +432,7 @@ describe("AC2: reset --yes at any step", () => {
         "Deleted 2 photos and recordings; CloudFront stops serving the app's media within minutes.",
         "Repository ssd-workshop-apps/ssd-ada deleted.",
         "Kept: allow-list entry, nickname, sessions, AI usage totals and build records.",
-        "The app's published files stay online until the next build's deploy replaces them.",
+        "The app's published files and its server code stay online until the next build's deploy replaces them.",
         "Ada sees step 1 after reloading the page; the next approved spec builds into a new repository.",
       ]);
       expectNothingPrivate(s);

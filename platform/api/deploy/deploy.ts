@@ -16,6 +16,10 @@
  *    new version no longer has, invalidates `/apps/<nickname>/*` on CloudFront, writes the app's live
  *    marker (keeping the first `liveAt`) and marks the build `live` with the commit.
  *
+ * Ticket 3.32: before step 5, the check also refuses files that hold one of the app's stored secret values (by their
+ * fingerprints); an app with a `server/` folder gets its function created or updated (step 5 then publishes everything
+ * else; the folder is never published), and an app without one has any earlier function removed.
+ *
  * Ticket 3.25: the app's `workshop-data.js` (the data client and the workshop's sign-in to save) is always the
  * platform's current one, bundled with the deployer, whatever the repository holds (none, an older copy, a changed one,
  * a folder or a link of that name): it replaces the repository's before the check (`withPlatformDataClient`). A second
@@ -31,7 +35,10 @@
  * never change a finished build. Logs hold counts only: never a nickname, commit, file name, reason or error message.
  */
 import { createHash } from "node:crypto";
+import { isServerPath, readServerCode, serverZip, type ServerCode } from "../app-server/package.js";
 import { checkApp, type AppFile, type Problem } from "../build/check.js";
+import { specSecrets } from "../conversation/spec.js";
+import { secretInFileReason, secretsInFiles, type NamedFingerprint } from "../secrets/fingerprint.js";
 import { BUILD_ID_PATTERN } from "../keys.js";
 import { NICKNAME_PATTERN } from "../participant/participant.js";
 import { APPS_KEY_PREFIX, DEPLOY_MAX_RECEIVES, appMainArchiveUrl } from "../settings.js";
@@ -159,6 +166,22 @@ export interface DeployLogEntry {
   durationMs: number;
 }
 
+/**
+ * Ticket 3.32: the app's server code and its secrets' fingerprints, as the deployer uses them (./servers.ts on AWS).
+ * `signal` as for AppObjects.
+ */
+export interface AppServers {
+  /** The app's stored secrets: every name, and the fingerprints of those that have one (never a value). */
+  storedSecrets(nickname: string, signal?: AbortSignal): Promise<{ names: string[]; prints: NamedFingerprint[] }>;
+  /**
+   * Creates or updates the app's function `ssd-workshop-app-server-<nick>` (its role and log group first), with the
+   * limits of ../app-server/limits.ts, the secret names in its environment, and the registry item with its schedules.
+   */
+  deploy(nickname: string, code: ServerCode, zip: Uint8Array, secretNames: readonly string[], signal?: AbortSignal): Promise<void>;
+  /** The app has no server code (any more): its function and registry item go (nothing there is fine). */
+  remove(nickname: string, signal?: AbortSignal): Promise<void>;
+}
+
 export interface DeployDeps {
   /**
    * Downloads the tarball at the address (GitHub) within `timeoutMs`, stopping when `signal` is aborted, with redirects
@@ -172,6 +195,8 @@ export interface DeployDeps {
   log: (entry: DeployLogEntry) => void;
   /** Ticket 3.25: the platform's current templates/basic/workshop-data.js (bundled next to the deployer's code). */
   dataClient: Uint8Array;
+  /** Ticket 3.32: server code and secrets' fingerprints. */
+  servers: AppServers;
 }
 
 /**
@@ -403,11 +428,28 @@ export async function processDeploy(
     }
 
     const result = checkApp(files);
-    const published = files.filter((file) => file.kind === "file");
-    if (!result.ok) {
-      const marked = await deps.records.markFailed(job.buildId, storedReasons(result.problems), nowIso());
-      log({ outcome: marked ? "failed" : "no-build", files: published.length, bytes: result.totalBytes, problems: result.problems.length });
+    // Ticket 3.32 (criterion 4): a file holding one of the app's stored secret values, found by its fingerprint,
+    // refuses the build; the reason names the file and the secret, never the value.
+    const stored = await bounded((_, signal) => deps.servers.storedSecrets(job.nickname, signal));
+    const secretProblems: Problem[] = secretsInFiles(files, stored.prints).map((found) => ({ file: found.file, reason: secretInFileReason(found.name) }));
+    const problems = [...secretProblems, ...result.problems];
+    // Ticket 3.32: the server folder becomes the app's function and is never published on its page.
+    const published = files.filter((file) => file.kind === "file" && !isServerPath(file.path));
+    if (problems.length > 0) {
+      const marked = await deps.records.markFailed(job.buildId, storedReasons(problems), nowIso());
+      log({ outcome: marked ? "failed" : "no-build", files: published.length, bytes: result.totalBytes, problems: problems.length });
       return;
+    }
+
+    // Server code before the page, so a new page never calls server code that is not there yet.
+    const server = readServerCode(files);
+    if (server.kind === "ok") {
+      const spec = files.find((file) => file.path === "SPEC.md" && file.kind === "file");
+      const specNames = spec === undefined ? [] : specSecrets(new TextDecoder().decode(spec.bytes)).map((secret) => secret.name);
+      const names = [...new Set([...specNames, ...stored.names])].sort();
+      await bounded((_, signal) => deps.servers.deploy(job.nickname, server.code, serverZip(server.code), names, signal));
+    } else {
+      await bounded((_, signal) => deps.servers.remove(job.nickname, signal));
     }
 
     await putAll(published, prefix, deps.objects, bounded);

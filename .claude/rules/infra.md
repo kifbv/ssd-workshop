@@ -369,3 +369,22 @@ paths:
   `aws/ssm` key needs no `kms:` right (the key policy allows the account's principals via SSM). Bounded roles read no
   parameter while the boundary has no `ssm:GetParameter*` Allow; the one reader to come (3.32's
   `ssd-workshop-app-server-*`) gets a narrow Allow, and a synth test checks no other role names a read.
+- Boundary room (ticket 3.32, 6,144 characters): an action the boundary allows on no resource needs no explicit deny
+  there (no bounded role can call it): drop the deny, and test it as "never allowed" per resource (`allowsAction`, and
+  `allowedBy` on workshop-named ARNs for several principals) so a later Allow that covers it fails the test. An Allow
+  for everyone plus a Deny for all but one role is shorter as one Allow with an `ArnLike aws:PrincipalArn
+  role*/<name>` condition. Allow statements with no condition and `Resource "*"` merge into one.
+- A per-role scope without one statement per role: IAM policy variables. A role tagged `ssd-workshop-app=<nick>` reads
+  `parameter/ssd-workshop/apps/${aws:PrincipalTag/ssd-workshop-app}/*` only; an untagged role matches nothing. In a
+  CloudFormation `!Sub`, write `${!aws:PrincipalTag/...}` (else Sub fails on an unknown variable). The access test's
+  evaluator fills `${...}` from the request context (missing = no match) and knows `...IfExists` operators.
+- A role a workload creates at run time (3.32's app server roles): the creator may `iam:CreateRole` and
+  `iam:AttachRolePolicy` only on a name prefix and path, with `iam:PermissionsBoundary` equal to the boundary (both
+  carry the key) and `ArnEqualsIfExists iam:PolicyARN` naming the one access-stack policy it may attach (CreateRole has
+  no policy ARN); `iam:PassRole` with `iam:PassedToService` (StringEqualsIfExists when the statement also holds actions
+  without that key); no inline policies, so the boundary needs no cap on `PutRolePolicy`. CreateRole with tags also
+  needs `iam:TagRole`, Lambda `CreateFunction` with tags `lambda:TagResource`, and `CreateLogGroup` with tags
+  `logs:TagResource`.
+- A deploy step that calls a service only an access stack change allows (3.32's Lambda and IAM calls) makes no such call
+  when it has nothing to do (a registry item says whether the app ever had server code), so deploys keep working until
+  Franck applies the access stack.

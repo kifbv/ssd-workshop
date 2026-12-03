@@ -6,7 +6,8 @@
 // without decryption, and no account-wide `ssm:DescribeParameters`; decision "(3.31) Set-on dates").
 //
 // Rights (infra/lib/api-stack.ts): `ssm:PutParameter` and `ssm:DeleteParameter` on `parameter/ssd-workshop/apps/*`; in the
-// table, Query (`pk`, `sk`, `setAt` projected), PutItem and DeleteItem in `APPSECRET#*` only, returning nothing.
+// table, Query (`pk`, `sk`, `setAt` projected), PutItem and DeleteItem in `APPSECRET#*` only, returning nothing. Since
+// ticket 3.32 the item also holds the value's fingerprint (`bytes`, `window`, `salt`, `hash`), which only the deployer reads.
 import {
   DeleteItemCommand,
   PutItemCommand,
@@ -24,6 +25,7 @@ import {
 } from "@aws-sdk/client-ssm";
 import { APP_SECRET_PREFIX, appSecretKey, appSecretsPk } from "../keys.js";
 import { appSecretParameter } from "../settings.js";
+import { fingerprintOf } from "./fingerprint.js";
 import type { SecretStore, StoredSecret } from "./secrets.js";
 
 /** The methods of SSMClient this store uses, so tests can stub it. */
@@ -40,7 +42,7 @@ export interface SecretDateSender {
 }
 
 /** The table attributes the secrets function may write or read in `APPSECRET#*` (infra/lib/config.ts names the same). */
-export const SECRET_DATE_ATTRIBUTES = ["pk", "sk", "setAt"] as const;
+export const SECRET_DATE_ATTRIBUTES = ["pk", "sk", "setAt", "bytes", "window", "salt", "hash"] as const;
 
 /** A listing reads at most this many pages (an app keeps at most 20 secrets: one page). */
 const MAX_PAGES = 5;
@@ -87,10 +89,15 @@ export class AwsSecretStore implements SecretStore {
       new PutParameterCommand({ Name: appSecretParameter(nickname, name), Value: value, Type: "SecureString", Overwrite: true, Tier: "Standard" }),
     );
     const key = appSecretKey(nickname, name);
+    // Ticket 3.32: the value's fingerprint (length, rolling hash, salt, salted SHA-256; never the value) for the deploy
+    // check, which refuses a build whose files hold it (./fingerprint.ts). None for a value under 8 bytes.
+    const print = fingerprintOf(value);
+    const printItem: Record<string, AttributeValue> =
+      print === undefined ? {} : { bytes: { N: String(print.bytes) }, window: { N: String(print.window) }, salt: str(print.salt), hash: str(print.hash) };
     await this.table.send(
       new PutItemCommand({
         TableName: this.tableName,
-        Item: { pk: str(key.pk), sk: str(key.sk), setAt: str(setAtIso) },
+        Item: { pk: str(key.pk), sk: str(key.sk), setAt: str(setAtIso), ...printItem },
         ReturnValues: "NONE",
       }),
     );

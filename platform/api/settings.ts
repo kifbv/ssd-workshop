@@ -266,3 +266,15 @@ export function appSecretParameter(nickname: string, name: string): string {
   if (!SECRET_NAME_PATTERN.test(name)) throw new Error("Not a secret name");
   return `${appSecretFolder(nickname)}/${name}`;
 }
+
+/** Ticket 3.32: the IAM path of every workshop role, app server roles included. */
+export const IAM_ROLE_PATH = "/ssd-workshop/";
+/** Ticket 3.32: the permissions boundary every role carries (the deployer passes it on CreateRole; IAM requires it). */
+export const BOUNDARY_POLICY_ARN = `arn:aws:iam::${ACCOUNT}:policy/ssd-workshop-boundary`;
+/**
+ * Ticket 3.32: the one policy an app server role gets (access stack, `AppServerPolicy`): its own secrets folder and its
+ * own log group, by the role's `ssd-workshop-app` tag. The deployer may attach no other.
+ */
+export const APP_SERVER_POLICY_ARN = `arn:aws:iam::${ACCOUNT}:policy/ssd-workshop-app-server`;
+/** Ticket 3.32: the role tag that names the app (the policy's `${aws:PrincipalTag/ssd-workshop-app}`). */
+export const APP_SERVER_APP_TAG = "ssd-workshop-app";

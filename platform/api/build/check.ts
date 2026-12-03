@@ -15,12 +15,17 @@
  *   or `appid` (`"key"`, `OPENWEATHER_KEY`, `myKey`, `apiToken`), or such a name set with `.set(`/`.append(`, given a
  *   quoted value that `looksLikeKeyValue` (`"key": "AIzaSy..."`).
  *
+ * Ticket 3.32: an app may hold server code in `server/` (`.mjs` or `.py` besides the types above, scanned like text),
+ * with the rules of ../app-server/package.ts; that folder is deployed as the app's Lambda function, never published.
+ *
  * `checkApp` is pure: it takes the app's files as a list, so the deployer (ticket 2.5, a GitHub
  * tarball) and the builder (ticket 2.8, a working copy read with `readAppFolder`) share one check.
  * Reasons are plain English, written for participants and facilitators.
  */
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { SERVER_EXTENSIONS } from "../app-server/limits.js";
+import { isServerPath, readServerCode } from "../app-server/package.js";
 
 /** `other`: anything that is not a plain file, folder or symlink (a device, a socket, a pipe). */
 export type FileKind = "file" | "symlink" | "dir" | "other";
@@ -403,15 +408,20 @@ const QUERY_KEY = new RegExp(String.raw`[?&](key|token|appid)=(?:["'\`]\s*\+\s*[
  * finding that starts inside an earlier one (`api_key = "..."` is both a key's name and a name ending in `key`) is
  * reported once, as the earlier one.
  */
-function keyNamesIn(line: string): string[] {
+function keyNamesIn(line: string, server: boolean): string[] {
   const found: { at: number; end: number; name: string }[] = [];
   const add = (match: RegExpMatchArray, name: string): void => {
     const at = match.index ?? 0;
     found.push({ at, end: at + match[0].length, name });
   };
-  for (const match of line.matchAll(KEY_NAME)) add(match, match[0]);
-  for (const match of line.matchAll(CAMEL_KEY_NAME)) add(match, match[0]);
-  for (const match of line.matchAll(AUTHORIZATION)) add(match, match[0]);
+  // Ticket 3.32: server code names keys and sends Authorization headers with values read from its environment
+  // (`const apiKey = process.env.WEATHER_KEY`), so there only a key-like written value counts; the deploy check's
+  // fingerprints (../secrets/fingerprint.ts) also find the app's own stored values in any file.
+  if (!server) {
+    for (const match of line.matchAll(KEY_NAME)) add(match, match[0]);
+    for (const match of line.matchAll(CAMEL_KEY_NAME)) add(match, match[0]);
+    for (const match of line.matchAll(AUTHORIZATION)) add(match, match[0]);
+  }
   for (const match of line.matchAll(KEY_PROPERTY)) {
     if (looksLikeKeyValue(match[3] ?? "")) add(match, `${match[1] ?? ""}${match[2] ?? ""}`);
   }
@@ -433,9 +443,9 @@ function keyNamesIn(line: string): string[] {
  * The API keys or tokens one line of text seems to hold, shown by their name: those of the first reading (as
  * written, then decoded) that holds any. A key's value is never part of the result, so it is never stored or shown.
  */
-export function keysIn(line: string): string[] {
+export function keysIn(line: string, server = false): string[] {
   for (const reading of readings(line)) {
-    const found = keyNamesIn(reading);
+    const found = keyNamesIn(reading, server);
     if (found.length > 0) return found;
   }
   return [];
@@ -470,6 +480,8 @@ function pathProblem(file: AppFile): string | undefined {
   if (file.kind === "other") return "Only plain files and folders are allowed.";
   if (file.kind === "dir") return undefined;
   const extension = extensionOf(file.path);
+  // Ticket 3.32: server code (Node.js `.mjs`, Python `.py`) only in the server folder, which is never published.
+  if (isServerPath(file.path) && (SERVER_EXTENSIONS as readonly string[]).includes(extension)) return undefined;
   if (!(ALLOWED_EXTENSIONS as readonly string[]).includes(extension)) {
     const shown = extension === "" ? "A file without a type" : `"${extension}"`;
     return `${shown} is not an allowed file type. Allowed: ${ALLOWED_EXTENSIONS.join(" ")}.`;
@@ -586,7 +598,8 @@ export function checkApp(files: readonly AppFile[]): CheckResult {
       report({ file: file.path, reason });
       continue;
     }
-    if (tooBig || file.kind !== "file" || !(TEXT_EXTENSIONS as readonly string[]).includes(extensionOf(file.path))) continue;
+    const scanned = (TEXT_EXTENSIONS as readonly string[]).includes(extensionOf(file.path)) || (isServerPath(file.path) && (SERVER_EXTENSIONS as readonly string[]).includes(extensionOf(file.path)));
+    if (tooBig || file.kind !== "file" || !scanned) continue;
     const lines = textLines(file.bytes);
     if (!lines) {
       report({ file: file.path, reason: NOT_TEXT_REASON });
@@ -599,11 +612,15 @@ export function checkApp(files: readonly AppFile[]): CheckResult {
       for (const address of outsideAddresses(line)) {
         report({ file: file.path, line: index + 1, reason: outsideAddressReason(address) });
       }
-      for (const name of keysIn(line)) {
+      for (const name of keysIn(line, isServerPath(file.path))) {
         report({ file: file.path, line: index + 1, reason: keyReason(name) });
       }
     });
   }
+
+  // Ticket 3.32: the server folder's own rules (one entry file, 10 MB, schedules).
+  const server = readServerCode(files);
+  if (server.kind === "problems") for (const problem of server.problems) report(problem);
 
   const index = files.find((file) => file.path === "index.html" && file.kind === "file");
   if (index === undefined) {

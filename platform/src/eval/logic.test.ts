@@ -668,7 +668,7 @@ describe("scoreBuild", () => {
   it("ticket 3.19: the build file's media cases are specs of the right shape, one photo gallery and one voice-message app", () => {
     const parsed = parseReadinessExamples(readFileSync(new URL("../../api/eval/build.json", import.meta.url), "utf8"));
     if ("error" in parsed) throw new Error(parsed.error);
-    expect(parsed.map((example) => example.category)).toEqual(["photo", "voice", "ai-tags", "ai-receipt", "look-photo", "map", "ai-ask"]);
+    expect(parsed.map((example) => example.category)).toEqual(["photo", "voice", "ai-tags", "ai-receipt", "look-photo", "map", "ai-ask", "server-weather"]);
     for (const example of parsed.filter((e) => mediaKindOf(e.category) !== undefined)) {
       expect(example.expected).toBe("ready");
       expect(example.spec.toLowerCase()).toContain(`${MEDIA_FILTER[mediaKindOf(example.category) ?? "photo"]} filter`);
@@ -704,6 +704,7 @@ describe("scoreBuild", () => {
       ["look-photo", "ready", true],
       ["map", "ready", false],
       ["ai-ask", "ready", false],
+      ["server-weather", "ready", false],
     ]);
     expect(extra[0]?.spec).toMatch(/## Look\n- Background: a photo of the Pyrénées behind every screen/);
     expect(extra[1]?.spec).toMatch(/Leaflet/);
@@ -1131,6 +1132,7 @@ describe("ticket 3.20: the AI knows apps can keep photos and recordings", () => 
       ["look-photo", "ready"],
       ["map", "ready"],
       ["ai-ask", "ready"],
+      ["server-weather", "ready"],
     ]);
     expect(readinessSuiteExamples("nope", BUILD_FILE)).toEqual({ error: "readiness.json: the examples file is not JSON" });
     expect(readinessSuiteExamples(READINESS_FILE, '{"examples":[]}')).toEqual({ error: "build.json: the examples file has no examples list" });

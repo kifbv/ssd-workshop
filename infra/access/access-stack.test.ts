@@ -11,6 +11,8 @@ import {
   APP_AI_ROLE_ARN,
   APP_MEDIA_BUCKET_NAME,
   APP_SECRETS_PARAMETER_PATH,
+  APP_SERVER_APP_TAG,
+  APP_SERVER_POLICY_ARN,
   APP_SERVER_ROLE_PREFIX,
   APPS_BUCKET_NAME,
   ASSETS_BUCKET_NAME,
@@ -105,7 +107,7 @@ const DEPLOY_POLICIES = ["DeployPolicy", "DeployPolicyEdge", "DeployPolicyEc2", 
 // The Claude user's policies since ticket 2.12: the deploy reads (with the session denies) and the
 // session policy, never the deploy writes.
 const CLAUDE_POLICIES = ["DeployPolicyRead", "SessionPolicy"];
-const ALL_POLICIES = ["BoundaryPolicy", ...DEPLOY_POLICIES, "SessionPolicy"];
+const ALL_POLICIES = ["BoundaryPolicy", ...DEPLOY_POLICIES, "SessionPolicy", "AppServerPolicy"];
 const deployStatements = (t: Template) => DEPLOY_POLICIES.flatMap((id) => statements(t, id));
 const claudeStatements = (t: Template) => CLAUDE_POLICIES.flatMap((id) => statements(t, id));
 const boundaryStatements = (t: Template) => statements(t, "BoundaryPolicy");
@@ -184,8 +186,8 @@ const BOUNDARY_ALLOW_LIST: Record<string, string> = {
   "Transcribe/transcribe:GetTranscriptionJob": "this region only; the AI function's role names its own jobs, ssd-workshop-app-ai-* (ticket 3.21)",
   "Transcribe/transcribe:DeleteTranscriptionJob": "this region only; the AI function's role names its own jobs, ssd-workshop-app-ai-* (ticket 3.21)",
   "WorkshopMetrics/cloudwatch:PutMetricData": "limited by cloudwatch:namespace to ssd-workshop",
-  "K3sNodeChannels/ssmmessages:*": "Session Manager channels of the calling instance; no resource scope exists",
-  "K3sNodeChannels/ec2messages:*": "Run Command channel of the calling instance; no resource scope exists",
+  "AccountWideServiceCalls/ssmmessages:*": "Session Manager channels of the calling instance; no resource scope exists",
+  "AccountWideServiceCalls/ec2messages:*": "Run Command channel of the calling instance; no resource scope exists",
 };
 
 // Creates allowed on Resource "*" with only aws:RequestTag. A request tag is true for every
@@ -405,6 +407,8 @@ const IAM_WRITES = [
   "iam:AddUserToGroup", "iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion",
   "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:TagPolicy",
 ];
+/** The Allow statements whose actions cover `action`, on any resource (ticket 3.32: "never allowed" checks). */
+const allowsAction = (stmts: Statement[], action: string) => stmts.filter((s) => s.Effect === "Allow" && list(s.Action).some((p) => matches(p, action))).map((s) => s.Sid);
 const unconditionalDenies = (stmts: Statement[]) => stmts.filter((s) => s.Effect === "Deny" && s.Condition === undefined);
 function denied(stmts: Statement[], arn: string, action: string): boolean {
   return unconditionalDenies(stmts).some((s) => {
@@ -461,6 +465,9 @@ const SHARING = [
 // CDK's bucket notifications handler (a workshop role) calls PutBucketNotificationConfiguration,
 // so the boundary cannot deny it (accepted risk in the README).
 const BOUNDARY_SHARING = SHARING.filter((a) => a !== "s3:PutBucketNotification");
+// Ticket 3.32 (room in the boundary): sharing actions the boundary allows on no resource at all, so no workload role can
+// call them and their explicit deny left the boundary. A new Allow that covers one must bring its deny back.
+const BOUNDARY_SHARING_NEVER_ALLOWED = ["secretsmanager:PutResourcePolicy", "ecr:SetRepositoryPolicy", "lambda:AddLayerVersionPermission", "sns:AddPermission", "ssm:PutResourcePolicy"];
 const conditionalDeny = (stmts: Statement[], action: string, op: string, key: string) =>
   stmts.find((s) => s.Effect === "Deny" && list(s.Action).includes(action) && condValues(s.Condition, op, key).length > 0);
 
@@ -642,13 +649,25 @@ const expandList = (v: unknown): unknown[] => {
   return p?.Type === "CommaDelimitedList" ? String(p.Default).split(",").map((x) => x.trim()) : [v];
 };
 const live = (v: unknown): string =>
-  typeof v === "string" ? v : text(v as Value).replace(/\$\{([^}]+)\}/g, (_, k: string) => LIVE[k] ?? k);
+  typeof v === "string" ? v : text(v as Value).replace(/\$\{([^}]+)\}/g, (_, k: string) => (k.startsWith("!") ? `\${${k.slice(1)}}` : (LIVE[k] ?? k)));
+/** A resource with IAM policy variables (`${aws:PrincipalTag/x}`, ticket 3.32) filled from the request; undefined when one is missing. */
+function withVariables(resource: string, ctx: Ctx): string | undefined {
+  let missing = false;
+  const filled = resource.replace(/\$\{([^}]+)\}/g, (_, k: string) => {
+    const v = ctx[k];
+    if (typeof v !== "string") missing = true;
+    return typeof v === "string" ? v : "";
+  });
+  return missing ? undefined : filled;
+}
 function conditionHolds(c: Cond | undefined, ctx: Ctx): boolean {
   return Object.entries(c ?? {}).every(([op, keys]) =>
     Object.entries(keys).every(([key, raw]) => {
       const want = list(raw as unknown).flatMap(expandList).map(live);
       const got = key in ctx ? list(ctx[key]) : undefined;
-      const base = op.replace(/^ForAnyValue:|^ForAllValues:/, "");
+      // ...IfExists (ticket 3.32): a missing key passes; a present one is checked as without the suffix.
+      if (op.endsWith("IfExists") && got === undefined) return true;
+      const base = op.replace(/^ForAnyValue:|^ForAllValues:/, "").replace(/IfExists$/, "");
       const one = (v: string): boolean => {
         switch (base) {
           case "StringEquals": case "ArnEquals": return want.includes(v);
@@ -669,7 +688,7 @@ function conditionHolds(c: Cond | undefined, ctx: Ctx): boolean {
 }
 function statementApplies(s: Statement, action: string, resource: string, ctx: Ctx): boolean {
   const acts = s.Action !== undefined ? list(s.Action).some((p) => matches(p, action)) : !list(s.NotAction).some((p) => matches(p, action));
-  return acts && list(s.Resource).map(live).some((r) => matches(r, resource)) && conditionHolds(s.Condition, ctx);
+  return acts && list(s.Resource).map(live).some((r) => { const filled = withVariables(r, ctx); return filled !== undefined && matches(filled, resource); }) && conditionHolds(s.Condition, ctx);
 }
 function allowedBy(stmts: Statement[], action: string, resource: string, ctx: Ctx = {}): boolean {
   const hits = stmts.filter((s) => statementApplies(s, action, resource, ctx));
@@ -1075,9 +1094,10 @@ describe("access stack: ECS network placement (ticket 2.2)", () => {
   const boundary = boundaryStatements(template);
   const [subnetA, subnetB] = BUILDS_SUBNET_IDS;
 
-  it("denies StartTask in the deploy policies and the boundary, also on a workshop cluster", () => {
+  it("denies StartTask in the deploy policies; the boundary never allows it (its deny left in 3.32), also on a workshop cluster", () => {
+    expect(denied(deploy, "*", "ecs:StartTask")).toBe(true);
+    expect(allowsAction(boundary, "ecs:StartTask")).toEqual([]);
     for (const [name, stmts] of [["deploy", deploy], ["boundary", boundary]] as const) {
-      expect(denied(stmts, "*", "ecs:StartTask"), name).toBe(true);
       expect(allowedBy(stmts, "ecs:StartTask", BUILDER_TASK_DEFINITION, { "ecs:cluster": WORKSHOP_CLUSTER, "aws:PrincipalArn": BUILD_LAUNCHER_ROLE_ARN }), name).toBe(false);
     }
     // Old pattern: StartTask only under the cluster deny, so a deploy principal could start one.
@@ -1085,8 +1105,14 @@ describe("access stack: ECS network placement (ticket 2.2)", () => {
     expect(allowedBy(old, "ecs:StartTask", BUILDER_TASK_DEFINITION, { "ecs:cluster": WORKSHOP_CLUSTER })).toBe(true);
   });
 
-  it("denies every action carrying ecs:subnet with a subnet outside the two workshop subnets", () => {
-    for (const [name, stmts] of [["deploy", deploy], ["boundary", boundary]] as const) {
+  it("denies every action carrying ecs:subnet with a subnet outside the two workshop subnets (the boundary allows none of them)", () => {
+    // Ticket 3.32: the boundary's copy of the deny left to make room; no Allow there covers any of these actions, so no
+    // workload role can create or change a service anywhere, whatever its own policy says.
+    for (const action of ECS_SUBNET_ACTIONS) {
+      expect(allowsAction(boundary, action), action).toEqual([]);
+      expect(allowedBy(boundary, action, WORKSHOP_SERVICE, { "ecs:subnet": [...BUILDS_SUBNET_IDS], "aws:PrincipalArn": BUILD_LAUNCHER_ROLE_ARN }), action).toBe(false);
+    }
+    for (const [name, stmts] of [["deploy", deploy]] as const) {
       const deny = stmts.find((s) => s.Sid === "ServicesInWorkshopSubnetsOnly");
       expect(deny?.Effect, name).toBe("Deny");
       // Exactly the actions that carry the key: no more (a key an action lacks is never
@@ -1166,11 +1192,9 @@ describe("access stack: ECS network placement (ticket 2.2)", () => {
     // The README's CloudTrail check names them too.
     const readme = readFileSync(new URL("./README.md", import.meta.url), "utf8");
     expect([...new Set(readme.match(/subnet-[0-9a-f]{17}/g))].sort()).toEqual([...BUILDS_SUBNET_IDS].sort());
-    for (const stmts of [deploy, boundary]) {
-      const deny = stmts.find((s) => s.Sid === "ServicesInWorkshopSubnetsOnly");
-      expect(condValues(deny?.Condition, "ForAnyValue:StringNotEquals", "ecs:subnet")).toEqual([...BUILDS_SUBNET_IDS]);
-    }
-    expect(templateText.split(SERVICE_DENY_SUBNET_LIST)).toHaveLength(3);
+    const deny = deploy.find((s) => s.Sid === "ServicesInWorkshopSubnetsOnly");
+    expect(condValues(deny?.Condition, "ForAnyValue:StringNotEquals", "ecs:subnet")).toEqual([...BUILDS_SUBNET_IDS]);
+    expect(templateText.split(SERVICE_DENY_SUBNET_LIST)).toHaveLength(2);
     const pinned = boundary.filter((s) => s.Condition?.ArnEquals?.["aws:PrincipalArn"] !== undefined);
     expect(pinned.map((s) => s.Sid)).toEqual(["RunBuilds", "TagBuildsOnStart"]);
     for (const s of pinned) expect(condValues(s.Condition, "ArnEquals", "aws:PrincipalArn").map(live), s.Sid).toEqual([BUILD_LAUNCHER_ROLE_ARN]);
@@ -1218,12 +1242,38 @@ describe("access stack: sharing outside the account", () => {
     expect(SHARING.filter((a) => !denied(without, "*", a))).toEqual(SHARING);
   });
 
-  it("carries the same denies in the boundary, for workload roles (try 4)", () => {
+  it("carries the same denies in the boundary, for workload roles, or allows the action nowhere (try 4, ticket 3.32)", () => {
     const boundary = boundaryStatements(template);
-    expect(BOUNDARY_SHARING.filter((a) => !denied(boundary, "*", a))).toEqual([]);
+    expect(BOUNDARY_SHARING.filter((a) => !denied(boundary, "*", a))).toEqual(BOUNDARY_SHARING_NEVER_ALLOWED);
+    const arn = (service: string, resource: string) => `arn:aws:${service}:${REGION}:${ACCOUNT}:${resource}`;
+    const NEVER_ON: Record<string, string[]> = {
+      "secretsmanager:PutResourcePolicy": [arn("secretsmanager", "secret:ssd-workshop-github-AbCdEf"), arn("secretsmanager", "secret:ssd-workshop-x-AbCdEf")],
+      "ecr:SetRepositoryPolicy": [arn("ecr", "repository/ssd-workshop-builder")],
+      "lambda:AddLayerVersionPermission": [arn("lambda", "layer:ssd-workshop-x:1"), arn("lambda", `layer:${APP_SERVER_ROLE_PREFIX}ada:1`)],
+      "sns:AddPermission": [arn("sns", "ssd-workshop-x")],
+      "ssm:PutResourcePolicy": [arn("ssm", "parameter/ssd-workshop/apps/ada/K"), arn("ssm", "parameter/ssd-workshop/x")],
+    };
+    expect(Object.keys(NEVER_ON)).toEqual(BOUNDARY_SHARING_NEVER_ALLOWED);
+    const principals = [BUILD_LAUNCHER_ROLE_ARN, `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/${DEPLOYER_FUNCTION_NAME}`, `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/${APP_SERVER_ROLE_PREFIX}ada`];
+    for (const [action, resources] of Object.entries(NEVER_ON)) {
+      for (const resource of [...resources, "*"]) {
+        for (const principal of principals) {
+          const ctx = { "aws:PrincipalArn": principal, [`aws:PrincipalTag/${APP_SERVER_APP_TAG}`]: "ada" };
+          expect(allowedBy(boundary, action, resource, ctx), `${action} ${resource} ${principal}`).toBe(false);
+        }
+      }
+    }
+    // Only lambda:* (app server functions) names any of these actions, and it covers functions, never layers.
+    expect(BOUNDARY_SHARING_NEVER_ALLOWED.flatMap((a) => allowsAction(boundary, a))).toEqual(["AppServerFunctions"]);
     expect(denied(boundary, "*", "s3:PutBucketNotification")).toBe(false);
     const without = boundary.filter((s) => s.Sid !== "NoExternalSharing");
     expect(BOUNDARY_SHARING.filter((a) => !denied(without, "*", a))).toEqual(BOUNDARY_SHARING);
+    // 3.32: app server functions are in the boundary now, so nobody may add a resource policy to one.
+    expect(denied(boundary, "*", "lambda:AddPermission")).toBe(true);
+    expect(allowedBy(boundary, "lambda:AddPermission", `arn:aws:lambda:${REGION}:${ACCOUNT}:function:${APP_SERVER_ROLE_PREFIX}ada`, { "aws:PrincipalArn": `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/${DEPLOYER_FUNCTION_NAME}` })).toBe(false);
+    // The wildcards cover exactly the actions they replace.
+    for (const a of ["s3:PutBucketAcl", "s3:PutObjectAcl", "s3:PutObjectVersionAcl", "lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"]) expect(denied(boundary, "*", a), a).toBe(true);
+    for (const a of ["s3:PutObject", "s3:PutBucketPolicy", "lambda:UpdateFunctionCode", "lambda:GetFunction"]) expect(denied(boundary, "*", a), a).toBe(false);
   });
 
   it("denies workload roles setting queue attributes (a queue Policy), deleting or purging queues (access review)", () => {
@@ -1374,10 +1424,22 @@ describe("access stack: permissions boundary (criterion 4)", () => {
     expect(boundaryGaps(heartbeat)).toEqual(["K3sNodeHeartbeat/ssm:UpdateInstanceInformation"]);
   });
 
-  it("lets a workload role pass only /ssd-workshop/ roles, and only to ECS tasks (M4)", () => {
-    expect(passRoleGaps(boundaryStatements(template), ["ecs-tasks.amazonaws.com"])).toEqual([]);
+  it("lets a workload role pass only /ssd-workshop/ roles, and only to ECS tasks, or app server roles to Lambda (M4, ticket 3.32)", () => {
+    const boundary = boundaryStatements(template);
+    expect(passRoleGaps(boundary.filter((s) => s.Sid !== "AppServerFunctions"), ["ecs-tasks.amazonaws.com"])).toEqual([]);
+    expect(allowsAction(boundary, "iam:PassRole")).toEqual(["PassWorkshopRoles", "AppServerFunctions"]);
+    const appRole = `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/${APP_SERVER_ROLE_PREFIX}ada`;
+    const pass = (resource: string, service: string) => allowedBy(boundary, "iam:PassRole", resource, { "iam:PassedToService": service });
+    expect(pass(appRole, "lambda.amazonaws.com")).toBe(true);
+    for (const service of ["ecs-tasks.amazonaws.com", "ec2.amazonaws.com", "scheduler.amazonaws.com"]) expect(pass(appRole, service), service).toBe(service === "ecs-tasks.amazonaws.com");
+    for (const other of [WORKLOAD_ROLE, `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/${DEPLOYER_FUNCTION_NAME}`, `arn:aws:iam::${ACCOUNT}:role/${APP_SERVER_ROLE_PREFIX}ada`]) {
+      expect(pass(other, "lambda.amazonaws.com"), other).toBe(false);
+    }
     const old = withText("              StringEquals: {iam:PassedToService: ecs-tasks.amazonaws.com}\n", "");
-    expect(passRoleGaps(boundaryStatements(old), ["ecs-tasks.amazonaws.com"])).toEqual(["PassWorkshopRoles"]);
+    expect(passRoleGaps(boundaryStatements(old).filter((s) => s.Sid !== "AppServerFunctions"), ["ecs-tasks.amazonaws.com"])).toEqual(["PassWorkshopRoles"]);
+    // Without its condition an app server role could be passed to any service.
+    const anyService = withText("              StringEqualsIfExists: {iam:PassedToService: lambda.amazonaws.com}\n", "");
+    expect(allowedBy(boundaryStatements(anyService), "iam:PassRole", appRole, { "iam:PassedToService": "ec2.amazonaws.com" })).toBe(true);
   });
 
   it("names every boundary data resource with an ssd-workshop- prefix", () => {
@@ -1410,7 +1472,7 @@ describe("policy sizes", () => {
   it("prints the size of each managed policy", () => {
     const sizes = Object.fromEntries(ALL_POLICIES.map((id) => [id, policySize(template, id)]));
     console.log(`policy sizes (limit 6144): ${JSON.stringify(sizes)}`);
-    expect(Object.keys(sizes)).toHaveLength(6);
+    expect(Object.keys(sizes)).toHaveLength(7);
   });
 });
 
@@ -1609,11 +1671,11 @@ describe("access stack: Claude sessions read-only (ticket 2.12)", () => {
     expect(allowedBy(claude, "cloudformation:DescribeStacks", `arn:aws:cloudformation:${REGION}:${ACCOUNT}:stack/ssd-workshop-access/1234abcd`, CLAUDE)).toBe(true);
   });
 
-  it("names all six managed policies in ProtectAccessIdentities", () => {
+  it("names all seven managed policies in ProtectAccessIdentities", () => {
     const protect = statements(template, "DeployPolicy").find((s) => s.Sid === "ProtectAccessIdentities");
     const policies = list(protect?.Resource).map(text).filter((r) => r.includes(":policy/"));
     expect(policies).toEqual(ALL_POLICIES.map((id) => `arn:aws:iam::\${AWS::AccountId}:policy/${String(template.Resources[id]?.Properties.ManagedPolicyName)}`));
-    expect(policies).toHaveLength(6);
+    expect(policies).toHaveLength(7);
   });
 
   it("refuses the session the live writes of the README check, and allows its reads (request by request)", () => {
@@ -1971,9 +2033,19 @@ describe("access stack: the GitHub App's key (ticket 2.6)", () => {
     expect(allowedBy(boundary, read, SECRET, { "aws:PrincipalArn": WORKLOAD_ROLE })).toBe(false);
     expect(allowedBy(boundary, read, SECRET, { "aws:PrincipalArn": BUILD_LAUNCHER_ROLE_ARN })).toBe(true);
     expect(allowedBy(boundary, read, SECRET, { "aws:PrincipalArn": LAUNCHER_WITHOUT_PATH })).toBe(true);
-    expect(allowedBy(boundary, read, OTHER, { "aws:PrincipalArn": WORKLOAD_ROLE })).toBe(true);
-    const old = boundary.filter((s) => s.Sid !== "GitHubKeyForTheLauncherOnly");
-    expect(allowedBy(old, read, SECRET, { "aws:PrincipalArn": WORKLOAD_ROLE })).toBe(true);
+    // Ticket 3.32: the read is an Allow for the launcher only, so no workload role reads any other workshop secret
+    // either (none does), and the launcher reads only the key.
+    expect(allowedBy(boundary, read, OTHER, { "aws:PrincipalArn": WORKLOAD_ROLE })).toBe(false);
+    expect(allowedBy(boundary, read, OTHER, { "aws:PrincipalArn": BUILD_LAUNCHER_ROLE_ARN })).toBe(false);
+    expect(allowsAction(boundary, read)).toEqual(["GitHubKeyForTheLauncherOnly"]);
+    for (const lookalike of [`arn:aws:iam::${ACCOUNT}:role/ssd-workshop/x-${BUILD_LAUNCHER_FUNCTION_NAME}`, `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/${BUILD_LAUNCHER_FUNCTION_NAME}x`]) {
+      expect(allowedBy(boundary, read, SECRET, { "aws:PrincipalArn": lookalike }), lookalike).toBe(false);
+    }
+    // No other Secrets Manager action is allowed to any workload role.
+    for (const action of SECRETSMANAGER_ACTIONS.filter((a) => a !== read)) expect(allowsAction(boundary, action), action).toEqual([]);
+    // Without its condition every workload role could read the key.
+    const old = withText('              ArnLike: {aws:PrincipalArn: !Sub "arn:aws:iam::${AWS::AccountId}:role*/ssd-workshop-builds-launcher"}\n          # RunTask with tags', "          # RunTask with tags");
+    expect(allowedBy(boundaryStatements(old), read, SECRET, { "aws:PrincipalArn": WORKLOAD_ROLE })).toBe(true);
   });
 
   describe("Claude sessions cannot reach the key through the launcher (Franck, 2026-11-24)", () => {
@@ -2255,8 +2327,10 @@ describe("access stack: the GitHub App's key (ticket 2.6)", () => {
         for (const other of [...LOOKALIKES, role(BUILDER_TASK_ROLE_NAME), role(AI_WORKER_FUNCTION_NAME)]) {
           expect(allowedBy(boundary, action, BUILD_TASK, { "aws:PrincipalArn": other }), `${action} ${other}`).toBe(false);
         }
-        // Without the deny any workload role could (WatchBuilds).
-        expect(allowedBy(boundary.filter((s) => s.Sid !== "WatchBuildsLauncherOnly"), action, BUILD_TASK, { "aws:PrincipalArn": WORKLOAD_ROLE }), action).toBe(true);
+        // Ticket 3.32: the launcher-only rule is the Allow's own condition; without it any workload role could.
+        expect(allowsAction(boundary, action), action).toEqual(["WatchBuildsLauncherOnly"]);
+        const loose = boundary.map((s) => (s.Sid === "WatchBuildsLauncherOnly" ? (Object.fromEntries(Object.entries(s).filter(([k]) => k !== "Condition")) as Statement) : s));
+        expect(allowedBy(loose, action, BUILD_TASK, { "aws:PrincipalArn": WORKLOAD_ROLE }), action).toBe(true);
       }
     });
 
@@ -2286,9 +2360,10 @@ describe("access stack: the GitHub App's key (ticket 2.6)", () => {
     });
 
     it("names the roles of infra/lib/config.ts", () => {
-      const names = (sid: string) => condValues(boundary.find((s) => s.Sid === sid)?.Condition, "ArnNotLike", "aws:PrincipalArn").map(live);
+      const names = (sid: string, op = "ArnNotLike") => condValues(boundary.find((s) => s.Sid === sid)?.Condition, op, "aws:PrincipalArn").map(live);
       const either = (name: string) => `arn:aws:iam::${ACCOUNT}:role*/${name}`;
-      expect(names("WatchBuildsLauncherOnly")).toEqual([either(BUILD_LAUNCHER_FUNCTION_NAME)]);
+      expect(names("WatchBuildsLauncherOnly", "ArnLike")).toEqual([either(BUILD_LAUNCHER_FUNCTION_NAME)]);
+      expect(names("GitHubKeyForTheLauncherOnly", "ArnLike")).toEqual([either(BUILD_LAUNCHER_FUNCTION_NAME)]);
       expect(names("DeploysFromTheBuilderOnly")).toEqual([either(BUILDER_TASK_ROLE_NAME)]);
       expect(names("BuildsFromTheirSendersOnly")).toEqual([either(AI_WORKER_FUNCTION_NAME), either(BUILD_CHECK_SCHEDULER_ROLE_NAME)]);
     });
@@ -2415,7 +2490,7 @@ describe("ticket 3.31: apps' secrets in SSM (criterion 1: no role but the secret
     role(AI_WORKER_FUNCTION_NAME),
     role(DEPLOYER_FUNCTION_NAME),
     role("ssd-workshop-api-conversation"),
-    // Ticket 3.32's app-server roles get their read with that ticket's access stack change; none reads them yet.
+    // Ticket 3.32's app server roles read only through their ssd-workshop-app tag (next describe): untagged, nothing.
     role(`${APP_SERVER_ROLE_PREFIX}ada`),
     role(`${APP_SERVER_ROLE_PREFIX}ada`, "/"),
   ];
@@ -2429,10 +2504,11 @@ describe("ticket 3.31: apps' secrets in SSM (criterion 1: no role but the secret
           expect(allowedBy(boundary, action, resource, { "aws:PrincipalArn": principal }), `${principal} ${action} ${resource}`).toBe(false);
         }
       }
-      // No parameter read at all is left in the boundary (none was used), so a new one needs its own reviewed statement.
+      // No other parameter read is in the boundary, so a new one needs its own reviewed statement.
       expect(allowedBy(boundary, "ssm:GetParameter", parameter("/ssd-workshop/alert-email"), { "aws:PrincipalArn": principal })).toBe(false);
     }
-    expect(boundary.filter((st) => st.Effect === "Allow" && list(st.Action).some((a) => READS.some((r) => matches(a, r))))).toEqual([]);
+    // Ticket 3.32: the one read, GetParameters, only below the caller's own ssd-workshop-app tag (ticket 3.32's describe).
+    expect(READS.flatMap((r) => allowsAction(boundary, r))).toEqual(["AppServerSecrets"]);
   });
 
   it("WHEN the secrets function saves or removes a secret THEN the boundary lets it, under /ssd-workshop/apps/ only, and grants no KMS right", () => {
@@ -2502,5 +2578,120 @@ describe("ticket 3.31: apps' secrets in SSM (criterion 1: no role but the secret
       Action: ["ssm:PutParameter", "ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:AddTagsToResource"],
       Resource: { "Fn::Sub": "arn:aws:ssm:*:${AWS::AccountId}:parameter/ssd-workshop/apps/*" },
     });
+  });
+});
+
+describe("ticket 3.32: apps' server code (criterion 1: an app's server code role reaches only its own secrets)", () => {
+  const boundary = boundaryStatements(template);
+  const deploy = deployStatements(template);
+  const appServer = statements(template, "AppServerPolicy");
+  const parameter = (path: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${path}`;
+  const role = (name: string, path = IAM_PATH) => `arn:aws:iam::${ACCOUNT}:role${path}${name}`;
+  const fn = (name: string) => `arn:aws:lambda:${REGION}:${ACCOUNT}:function:${name}`;
+  const TAG = `aws:PrincipalTag/${APP_SERVER_APP_TAG}`;
+  const ADA = { "aws:PrincipalArn": role(`${APP_SERVER_ROLE_PREFIX}ada`), [TAG]: "ada" };
+  const DEPLOYER = { "aws:PrincipalArn": role(DEPLOYER_FUNCTION_NAME) };
+  const BOUNDARY_ARN = `arn:aws:iam::${ACCOUNT}:policy/ssd-workshop-boundary`;
+  // What the role may do: its boundary and its one policy, both must allow.
+  const appCan = (action: string, resource: string, ctx: Ctx = ADA) => allowedBy(boundary, action, resource, ctx) && allowedBy(appServer, action, resource, ctx);
+
+  it("WHEN an app's server code reads secrets THEN it gets its own app's only, and only with GetParameters", () => {
+    expect(appCan("ssm:GetParameters", parameter("/ssd-workshop/apps/ada/WEATHER_KEY"))).toBe(true);
+    for (const other of ["/ssd-workshop/apps/bob/WEATHER_KEY", "/ssd-workshop/apps/ada", "/ssd-workshop/apps/adam/K", "/ssd-workshop/apps/", "/ssd-workshop/alert-email", "/other/ada/K"]) {
+      expect(appCan("ssm:GetParameters", parameter(other)), other).toBe(false);
+      // Each layer refuses on its own.
+      expect(allowedBy(boundary, "ssm:GetParameters", parameter(other), ADA), `boundary ${other}`).toBe(false);
+      expect(allowedBy(appServer, "ssm:GetParameters", parameter(other), ADA), `policy ${other}`).toBe(false);
+    }
+    for (const action of ["ssm:GetParameter", "ssm:GetParametersByPath", "ssm:GetParameterHistory", "ssm:PutParameter", "ssm:DeleteParameter"]) {
+      expect(appCan(action, parameter("/ssd-workshop/apps/ada/WEATHER_KEY")), action).toBe(false);
+    }
+    // Without the tag (any other role, or a role a session might make) the variable is missing and nothing matches.
+    expect(allowedBy(boundary, "ssm:GetParameters", parameter("/ssd-workshop/apps/ada/WEATHER_KEY"), { "aws:PrincipalArn": ADA["aws:PrincipalArn"] })).toBe(false);
+    expect(allowedBy(boundary, "ssm:GetParameters", parameter("/ssd-workshop/apps/ada/WEATHER_KEY"), DEPLOYER)).toBe(false);
+    // Old pattern (the plan before the tag): any role could read every app's folder.
+    const loose = withText("parameter/ssd-workshop/apps/${!aws:PrincipalTag/ssd-workshop-app}/*\n          # ECS network", "parameter/ssd-workshop/apps/*\n          # ECS network");
+    expect(allowedBy(boundaryStatements(loose), "ssm:GetParameters", parameter("/ssd-workshop/apps/bob/K"), DEPLOYER)).toBe(true);
+  });
+
+  it("WHEN an app's server code touches the workshop's data, media, files, AI or other functions THEN its policy refuses it (its own log group aside)", () => {
+    const TRIES: [string, string][] = [
+      ["dynamodb:GetItem", `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${TABLE_NAME}`],
+      ["dynamodb:Query", `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${TABLE_NAME}`],
+      ["s3:GetObject", "arn:aws:s3:::ssd-workshop-apps-x/ada/index.html"],
+      ["s3:PutObject", "arn:aws:s3:::ssd-workshop-app-media-x/ada/1"],
+      ["sqs:SendMessage", `arn:aws:sqs:${REGION}:${ACCOUNT}:ssd-workshop-deploys`],
+      ["bedrock:InvokeModel", `arn:aws:bedrock:${REGION}:${ACCOUNT}:inference-profile/eu.anthropic.x`],
+      ["lambda:InvokeFunction", fn(`${APP_SERVER_ROLE_PREFIX}bob`)],
+      ["lambda:UpdateFunctionCode", fn(`${APP_SERVER_ROLE_PREFIX}ada`)],
+      ["iam:PassRole", role(`${APP_SERVER_ROLE_PREFIX}ada`)],
+      ["logs:PutLogEvents", `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:${APP_SERVER_ROLE_PREFIX}bob:log-stream:x`],
+      ["logs:PutLogEvents", `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/${APP_SERVER_ROLE_PREFIX}ada:log-stream:x`],
+      ["secretsmanager:GetSecretValue", `arn:aws:secretsmanager:${REGION}:${ACCOUNT}:secret:ssd-workshop-github-AbCdEf`],
+    ];
+    for (const [action, resource] of TRIES) expect(appCan(action, resource), `${action} ${resource}`).toBe(false);
+    expect(appCan("logs:PutLogEvents", `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:${APP_SERVER_ROLE_PREFIX}ada:log-stream:x`)).toBe(true);
+    expect(appServer.map((st) => [st.Sid, st.Effect, list(st.Action)])).toEqual([
+      ["OwnSecrets", "Allow", ["ssm:GetParameters"]],
+      ["OwnLogs", "Allow", ["logs:CreateLogStream", "logs:PutLogEvents"]],
+    ]);
+    expect(template.Resources.AppServerPolicy?.Properties.ManagedPolicyName).toBe(APP_SERVER_POLICY_ARN.split("/").pop());
+  });
+
+  it("WHEN a workload role makes an app server role THEN only ssd-workshop-app-server-* on the workshop path, with the boundary, and only the app server policy attached", () => {
+    const create = (resource: string, boundaryArn?: string) => allowedBy(boundary, "iam:CreateRole", resource, { ...DEPLOYER, ...(boundaryArn === undefined ? {} : { "iam:PermissionsBoundary": boundaryArn }) });
+    const appRole = role(`${APP_SERVER_ROLE_PREFIX}ada`);
+    expect(create(appRole, BOUNDARY_ARN)).toBe(true);
+    expect(create(appRole)).toBe(false);
+    expect(create(appRole, `arn:aws:iam::${ACCOUNT}:policy/other`)).toBe(false);
+    for (const other of [role(`${APP_SERVER_ROLE_PREFIX}ada`, "/"), role("ssd-workshop-builder-task"), role("ssd-workshop-app-serverx"), `arn:aws:iam::${ACCOUNT}:user/ssd-workshop/${APP_SERVER_ROLE_PREFIX}ada`]) {
+      expect(create(other, BOUNDARY_ARN), other).toBe(false);
+    }
+    const attach = (policy: string, boundaryArn = BOUNDARY_ARN) => allowedBy(boundary, "iam:AttachRolePolicy", appRole, { ...DEPLOYER, "iam:PermissionsBoundary": boundaryArn, "iam:PolicyARN": policy });
+    // The condition names the policy by `!Ref AppServerPolicy` (the evaluator reads it as "Ref:AppServerPolicy"); its
+    // name is checked against APP_SERVER_POLICY_ARN below.
+    expect(attach("Ref:AppServerPolicy")).toBe(true);
+    for (const policy of ["arn:aws:iam::aws:policy/AdministratorAccess", `arn:aws:iam::${ACCOUNT}:policy/ssd-workshop-deploy`, `arn:aws:iam::${ACCOUNT}:policy/ssd-workshop-app-server-x`]) {
+      expect(attach(policy), policy).toBe(false);
+    }
+    expect(attach("Ref:AppServerPolicy", `arn:aws:iam::${ACCOUNT}:policy/other`)).toBe(false);
+    // No other IAM write: inline policies, boundary changes, trust changes, deletes.
+    for (const action of ["iam:PutRolePolicy", "iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary", "iam:UpdateAssumeRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRole", "iam:CreatePolicyVersion", "iam:CreateUser"]) {
+      expect(allowsAction(boundary, action), action).toEqual([]);
+    }
+    expect(boundary.filter((st) => st.Effect === "Allow" && list(st.Action).some((a) => a.startsWith("iam:"))).map((st) => st.Sid)).toEqual(["PassWorkshopRoles", "AppServerFunctions", "AppServerRoles"]);
+  });
+
+  it("WHEN a workload role changes or calls Lambda THEN only app server functions, and never adds an invoke permission or a URL to one", () => {
+    expect(allowedBy(boundary, "lambda:CreateFunction", fn(`${APP_SERVER_ROLE_PREFIX}ada`), DEPLOYER)).toBe(true);
+    expect(allowedBy(boundary, "lambda:InvokeFunction", fn(`${APP_SERVER_ROLE_PREFIX}ada`), DEPLOYER)).toBe(true);
+    for (const other of [fn(DEPLOYER_FUNCTION_NAME), fn(BUILD_LAUNCHER_FUNCTION_NAME), fn("ssd-workshop-app-serverx"), `arn:aws:lambda:us-east-1:${ACCOUNT}:function:${APP_SERVER_ROLE_PREFIX}ada`]) {
+      for (const action of ["lambda:UpdateFunctionCode", "lambda:InvokeFunction", "lambda:CreateFunction"]) expect(allowedBy(boundary, action, other, DEPLOYER), `${action} ${other}`).toBe(false);
+    }
+    for (const action of ["lambda:AddPermission", "lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"]) {
+      expect(allowedBy(boundary, action, fn(`${APP_SERVER_ROLE_PREFIX}ada`), DEPLOYER), action).toBe(false);
+    }
+  });
+
+  it("keeps the 3.31 denies: the deploy role and the Claude user read no app secret, whatever the new statements say", () => {
+    const claude = [...statements(template, "DeployPolicyRead"), ...statements(template, "SessionPolicy")];
+    const SECRET = parameter("/ssd-workshop/apps/ada/WEATHER_KEY");
+    const tagged = { [TAG]: "ada" };
+    for (const action of ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]) {
+      expect(deniedBy(deploy, action, SECRET, tagged), action).toBe(true);
+      expect(deniedBy(claude, action, SECRET, { ...tagged, "aws:PrincipalArn": `arn:aws:iam::${ACCOUNT}:user/ssd-workshop-claude` }), action).toBe(true);
+    }
+    // The app server policy is the access stack's, so the deploy role cannot change it.
+    const protect = statements(template, "DeployPolicy").find((st) => st.Sid === "ProtectAccessIdentities");
+    expect(list(protect?.Resource).map(live)).toContain(APP_SERVER_POLICY_ARN);
+    expect(allowedBy(deploy, "iam:CreatePolicyVersion", APP_SERVER_POLICY_ARN)).toBe(false);
+  });
+
+  it("names the policy, tag and prefix of infra/lib/config.ts", () => {
+    expect(APP_SERVER_APP_TAG).toBe("ssd-workshop-app");
+    expect(APP_SERVER_ROLE_PREFIX).toBe("ssd-workshop-app-server-");
+    expect(templateText).toContain(`\${!aws:PrincipalTag/${APP_SERVER_APP_TAG}}`);
+    const roles = boundary.find((st) => st.Sid === "AppServerRoles");
+    expect(condValues(roles?.Condition, "ArnEqualsIfExists", "iam:PolicyARN")).toEqual([{ Ref: "AppServerPolicy" }]);
   });
 });

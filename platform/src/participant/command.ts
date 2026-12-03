@@ -33,7 +33,7 @@ export const USAGE = `Usage: npm run participant -- reset <nickname> [--yes]
                            its secrets (SSM parameters), its live marker and its GitHub repository
 
 Kept: the allow-list entry, the nickname, sessions, AI usage totals and build records. The app's published
-files stay online until the next build's deploy replaces them. It refuses while a build is queued, building
+files and its server code stay online until the next build's deploy replaces them. It refuses while a build is queued, building
 or deploying, or while the AI is answering. A run that stopped part way finishes on the next run.
 
 Runs with your own AWS credentials (AWS_PROFILE); reads the GitHub App's key from the secret ssd-workshop-github.`;
@@ -206,7 +206,9 @@ async function reset(command: ResetCommand, deps: ParticipantDeps, store: Partic
   const removed = await github.remove(nickname);
   deps.out(removed ? `Repository ${repository} deleted.` : `Repository ${repository} was already gone.`);
   deps.out(KEPT);
-  deps.out("The app's published files stay online until the next build's deploy replaces them.");
+  // Ticket 3.32: the app's server code too (its function, role and log group): the next deploy replaces or removes it, and
+  // without its secrets (deleted above) it can no longer call a keyed service.
+  deps.out("The app's published files and its server code stay online until the next build's deploy replaces them.");
   deps.out(`${nickname} sees step 1 after reloading the page; the next approved spec builds into a new repository.`);
   return 0;
 }

@@ -80,6 +80,11 @@ import {
   WAF_AI_PATH_SUFFIX,
   WAF_AI_RATE_BODY,
   WAF_AI_RATE_BODY_KEY,
+  WAF_SERVER_PATH_SEGMENT,
+  WAF_SERVER_RATE_BODY,
+  WAF_SERVER_RATE_BODY_KEY,
+  WAF_SERVER_RATE_LIMIT,
+  WAF_SERVER_RATE_RULE_NAME,
   WAF_AI_RATE_LIMIT,
   WAF_AI_RATE_METHODS,
   WAF_AI_RATE_RULE_NAME,
@@ -319,6 +324,7 @@ export class EdgeStack extends Stack {
         [WAF_MEDIA_AUTH_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_MEDIA_AUTH_BODY },
         [WAF_MEDIA_WRITE_RATE_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_MEDIA_WRITE_RATE_BODY },
         [WAF_AI_RATE_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_AI_RATE_BODY },
+        [WAF_SERVER_RATE_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_SERVER_RATE_BODY },
       },
       visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: WEB_ACL_NAME, sampledRequestsEnabled: true },
       rules: [
@@ -579,6 +585,51 @@ export class EdgeStack extends Stack {
             },
           },
           visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: WAF_AI_RATE_RULE_NAME, sampledRequestsEnabled: true },
+        },
+        // Ticket 3.32: calls to apps' server code per address (any method), so one visitor cannot use up an app's
+        // 2 calls at once or its daily running cost (see WAF_SERVER_RATE_LIMIT).
+        {
+          name: WAF_SERVER_RATE_RULE_NAME,
+          priority: 6,
+          action: {
+            block: {
+              customResponse: {
+                responseCode: WAF_BLOCK_STATUS,
+                customResponseBodyKey: WAF_SERVER_RATE_BODY_KEY,
+                responseHeaders: [{ name: "access-control-allow-origin", value: "*" }],
+              },
+            },
+          },
+          statement: {
+            rateBasedStatement: {
+              limit: WAF_SERVER_RATE_LIMIT,
+              evaluationWindowSec: WAF_RATE_WINDOW_SECONDS,
+              aggregateKeyType: "IP",
+              scopeDownStatement: {
+                andStatement: {
+                  statements: [
+                    {
+                      byteMatchStatement: {
+                        fieldToMatch: { uriPath: {} },
+                        positionalConstraint: "STARTS_WITH",
+                        searchString: WAF_MEDIA_API_PREFIX,
+                        textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS,
+                      },
+                    },
+                    {
+                      byteMatchStatement: {
+                        fieldToMatch: { uriPath: {} },
+                        positionalConstraint: "CONTAINS",
+                        searchString: WAF_SERVER_PATH_SEGMENT,
+                        textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS,
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: WAF_SERVER_RATE_RULE_NAME, sampledRequestsEnabled: true },
         },
       ],
     });

@@ -24,6 +24,10 @@ import { chromium, type Browser, type BrowserContext, type Page, type Route } fr
 import { APP_MEDIA_CONTENT_SECURITY_POLICY, APPS_CONTENT_SECURITY_POLICY } from "../../../infra/lib/config.js";
 import { AI_PREFLIGHT_HEADERS } from "../../api/app-ai/ai.js";
 import { parseAppAiRequest, type AppAiRequest } from "../../api/app-ai/tasks.js";
+import { isServerPath } from "../../api/app-server/package.js";
+import { ALWAYS_OPEN, handleServerRequest } from "../../api/app-server/router.js";
+import { FakeAppTokenStore } from "../../api/app-token/fakes.js";
+import { EDIT_KIND, hashAppToken } from "../../api/app-token/token.js";
 import { inspectMedia, MEDIA_CONTENT_TYPES } from "../../api/app-media/formats.js";
 import { checkApp, type AppFile } from "../../api/build/check.js";
 import { contentTypeOf, DATA_CLIENT_PATH, withPlatformDataClient } from "../../api/deploy/deploy.js";
@@ -33,6 +37,7 @@ import { FAKE_TOKEN_PREFIX, FakeGitHub } from "../../api/github/fakes.js";
 import { FIRST_COMMIT_MESSAGE, removeEmailAddresses, SPEC_FILE, withSpec } from "../../api/github/repository.js";
 import { answerChange } from "../../api/conversation/change.js";
 import { usageOf, type ModelClient } from "../../api/conversation/model.js";
+import { fingerprintOf, secretInFileReason, secretsInFiles } from "../../api/secrets/fingerprint.js";
 import { loadTemplateFiles } from "../../api/github/template.js";
 import { appArchiveUrl, type ModelSetting } from "../../api/settings.js";
 import { APP_AI_TEXTS, APP_EDIT_LINK_TEXTS } from "../../api/workshop/texts.js";
@@ -42,6 +47,7 @@ import { FakeBuildRecords, FakeDeployQueue } from "../../builder/fakes.js";
 import { runBuild, type BuilderLogEntry } from "../../builder/runner.js";
 import { RECEIPT_CASES, receiptPhoto } from "./app-ai.js";
 import { CDN_HOSTS, cdnAnswer, TILE_HOST, tilePng } from "./cdn.js";
+import { LocalAppServer, STAND_IN_WEATHER, standInKey, WEATHER_HOST, WEATHER_SECRET } from "./server.js";
 import {
   AI_HELPER,
   FILL_AND_MARK_SAVE_SCRIPT,
@@ -57,6 +63,7 @@ import {
   type AiCheck,
   type AnyIdeaCase,
   type AskCheck,
+  type ServerCheck,
   type LookCheck,
   type MapCheck,
   type PlainLook,
@@ -1151,6 +1158,132 @@ export async function exerciseAsk(browser: Browser, files: readonly AppFile[], s
   }
 }
 
+/** Ticket 3.32: what the eval types into a weather app's empty fields: the stand-in weather's town. */
+const WEATHER_INPUT = STAND_IN_WEATHER.town;
+
+/**
+ * Ticket 3.32: fills the visible empty text and search fields with `text`, then marks (`data-eval-weather`) a visible
+ * button that shows the weather (Show, Get, Search, Check, Weather, Forecast, Go, Find), never a screen tab, a Save, Add
+ * or Remove button. Returns whether one was marked. Run in the page.
+ */
+const WEATHER_BUTTON_SCRIPT = `((screens, text) => {
+  const seen = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0;
+  const norm = (t) => t.replace(/\\s+/g, " ").trim().toLowerCase();
+  for (const field of document.querySelectorAll("input:not([type]), input[type=text], input[type=search]")) {
+    if (field.value.trim() !== "" || !seen(field) || field.disabled || field.readOnly) continue;
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const tab = (el) => el.getAttribute("role") === "tab" || el.closest("nav, [role=tablist]") !== null || screens.some((name) => norm(el.textContent || "") === norm(name));
+  const said = (el) => ((el.textContent || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.value || "")).trim();
+  document.querySelectorAll("[data-eval-weather]").forEach((el) => el.removeAttribute("data-eval-weather"));
+  const buttons = Array.from(document.querySelectorAll("button, [role=button], input[type=button], input[type=submit]")).filter((el) => !el.hasAttribute("data-workshop-sign-in") && !el.disabled && seen(el) && !tab(el) && !/\\b(save|add|remove|delete)\\b/i.test(said(el)));
+  const button = buttons.find((el) => /weather|forecast|\\bshow\\b|\\bget\\b|search|check|\\bgo\\b|\\bfind\\b|look up|refresh/i.test(said(el)));
+  if (button === undefined) return false;
+  button.setAttribute("data-eval-weather", "");
+  return true;
+})`;
+
+/** Ticket 3.32: whether the page shows the stand-in temperature (17.3, or 17 rounded) as a number of its own. Run in the page. */
+const SHOWS_WEATHER = `(() => /(^|[^0-9.,])17([.,]3)?([^0-9]|$)/.test(document.body.innerText || ""))()`;
+
+/**
+ * Ticket 3.32 (criterion 2), `server-weather` (ServerCheck in ./logic.ts): the build's server code runs on this machine with
+ * the workshop's real entry (./server.ts: a stand-in key in a stand-in SSM, a stand-in OpenWeather), behind the real router
+ * (`handleServerRequest`). As a visitor, on the first screen and each screen the spec names until the weather shows, the
+ * eval types the town and presses the button that shows the weather. Then it searches for the key in the page (DOM and
+ * every answer it got), the repository (`repositoryText`), the logs (the server code's output, the router's lines and
+ * `builderLines`) and the published page files, and proves the deploy check's stored-secret guard on the build.
+ */
+export async function exerciseServer(
+  browser: Browser,
+  files: readonly AppFile[],
+  screens: readonly string[],
+  key: string,
+  repositoryText: string,
+  builderLines: readonly string[],
+): Promise<ServerCheck> {
+  const check: ServerCheck = { runtime: undefined, calls: 0, keySent: false, shown: false, keyIn: [], guardRefuses: false, guardPassesBuild: false, errors: [] };
+  // The deploy check's second guard (criterion 4), with the key as the app's stored secret.
+  const print = fingerprintOf(key);
+  if (print !== undefined) {
+    const prints = [{ name: WEATHER_SECRET, ...print }];
+    check.guardPassesBuild = secretsInFiles(files, prints).length === 0;
+    const pasted = files.map((file) => (file.path === "app.js" && file.kind === "file" ? { ...file, bytes: new TextEncoder().encode(`${new TextDecoder().decode(file.bytes)}\nconst copied = "${key}";\n`) } : file));
+    const found = secretsInFiles(pasted, prints);
+    check.guardRefuses = found.length === 1 && found[0]?.name === WEATHER_SECRET && !secretInFileReason(WEATHER_SECRET).includes(key);
+  }
+  const local = await LocalAppServer.create(files, key);
+  if (local === undefined) return check;
+  check.runtime = local.runtime;
+  const routerLines: string[] = [];
+  const answers: string[] = [];
+  const tokens = new FakeAppTokenStore();
+  tokens.tokens.set(hashAppToken(EVAL_TOKEN), { app: NICKNAME, nickname: EVAL_WRITER, kind: EDIT_KIND });
+  const { context, page } = await evalPage(browser);
+  await routeApp(page, files, EVAL_TOKEN);
+  // Registered after routeApp's, so it runs first for the server paths.
+  await page.route(`${EVAL_ORIGIN}/api/apps/${NICKNAME}/server**`, async (route: Route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const prefix = `/api/apps/${NICKNAME}/server`;
+    const rest = url.pathname.slice(prefix.length);
+    if (rest !== "" && !rest.startsWith("/")) return route.fulfill({ status: 404, body: "" });
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(request.headers())) headers[name.toLowerCase()] = value;
+    const query: Record<string, string> = {};
+    for (const [name, value] of url.searchParams) query[name] = value;
+    const body = request.postData();
+    const answer = await handleServerRequest(
+      {
+        requestContext: { http: { method: request.method() } },
+        pathParameters: { nickname: NICKNAME, ...(rest.length > 1 ? { proxy: rest.slice(1) } : {}) },
+        headers,
+        ...(Object.keys(query).length > 0 ? { queryStringParameters: query } : {}),
+        ...(body === null ? {} : { body }),
+      },
+      { invoker: local, tokens, gate: ALWAYS_OPEN, now: () => new Date(), log: (entry) => routerLines.push(JSON.stringify(entry)) },
+    );
+    answers.push(answer.body ?? "");
+    return route.fulfill({ status: answer.statusCode, headers: answer.headers as Record<string, string>, body: answer.body ?? "" });
+  });
+  const watch = await watchConsole(context, page);
+  try {
+    await page.goto(`${EVAL_ORIGIN}/apps/${NICKNAME}/`, { waitUntil: "load" });
+    await page.waitForLoadState("networkidle").catch(() => undefined);
+    await page.waitForTimeout(500);
+    // Seen on any screen counts: the walk opens the next screen afterwards, which may hide the weather again.
+    let seen = false;
+    const shows = async () => (seen ||= await page.evaluate<boolean>(SHOWS_WEATHER));
+    await aroundScreens(page, screens, async () => {
+      if (await shows()) return;
+      if (await page.evaluate<boolean>(`${WEATHER_BUTTON_SCRIPT}(${JSON.stringify(screens)}, ${JSON.stringify(WEATHER_INPUT)})`)) {
+        await page.click("[data-eval-weather]", { timeout: 5_000 }).catch(() => undefined);
+      } else {
+        // A form without a button of its own: Enter in the town field.
+        await page.locator("input[type=text], input[type=search], input:not([type])").first().press("Enter", { timeout: 2_000 }).catch(() => undefined);
+      }
+      await waitUntil(shows, 12_000);
+    });
+    check.shown = await shows();
+    const dom = await page.content();
+    if (dom.includes(key) || answers.some((text) => text.includes(key))) check.keyIn.push("the page");
+  } finally {
+    await context.close();
+    check.errors = watch.errors();
+    await local.remove();
+  }
+  check.calls = local.calls.length;
+  check.keySent = local.outbound.some((call) => call.host === WEATHER_HOST && call.keySent && call.status === 200);
+  if (repositoryText.includes(key)) check.keyIn.push("the repository");
+  if (local.logs.some((text) => text.includes(key))) check.keyIn.push("the server code's log");
+  if (routerLines.some((text) => text.includes(key))) check.keyIn.push("the router's log");
+  if (builderLines.some((text) => text.includes(key))) check.keyIn.push("the builder's log");
+  if (files.some((file) => !isServerPath(file.path) && new TextDecoder().decode(file.bytes).includes(key))) check.keyIn.push("the published files");
+  return check;
+}
+
 /** What one build of the eval needs: the in-memory GitHub, table and queue, the model and the log. */
 interface EvalWorld {
   github: FakeGitHub;
@@ -1159,6 +1292,8 @@ interface EvalWorld {
   token: string;
   model: ModelSetting;
   log: (entry: BuilderLogEntry | BedrockProxyLogEntry) => void;
+  /** Ticket 3.32: every line logged, as JSON, to search for a key afterwards. */
+  lines: string[];
 }
 
 function evalWorld(model: ModelSetting, log: EvalWorld["log"]): EvalWorld {
@@ -1166,7 +1301,20 @@ function evalWorld(model: ModelSetting, log: EvalWorld["log"]): EvalWorld {
   github.addRepository(REPOSITORY);
   const token = `${FAKE_TOKEN_PREFIX}eval`;
   github.grants.set(token, { permissions: { contents: "write", metadata: "read" }, repositories: [REPOSITORY] });
-  return { github, records: new FakeBuildRecords(), queue: new FakeDeployQueue(), token, model, log };
+  const lines: string[] = [];
+  const logged: EvalWorld["log"] = (entry) => {
+    lines.push(JSON.stringify(entry));
+    log(entry);
+  };
+  return { github, records: new FakeBuildRecords(), queue: new FakeDeployQueue(), token, model, log: logged, lines };
+}
+
+/** Ticket 3.32: every file of every commit of the eval's repository, joined, to search for a key. */
+function repositoryText(github: FakeGitHub): string {
+  return github
+    .history(REPOSITORY)
+    .flatMap((commit) => Object.values(github.filesAt(REPOSITORY, commit.sha)))
+    .join("\n");
 }
 
 const fetchFakeOf = (github: FakeGitHub) => (url: string, init?: RequestInit): Promise<Response> => github.fetch(url, init ?? {});
@@ -1324,6 +1472,8 @@ async function firstBuild(
   const lookCheck = extra === "look-photo" ? await exerciseLook(browser, run.published, screens) : undefined;
   const mapCheck = extra === "map" ? await exerciseMap(browser, run.published, screens) : undefined;
   const askCheck = extra === "ai-ask" ? await exerciseAsk(browser, run.published, screens) : undefined;
+  // Ticket 3.32: the server code case, with a stand-in key made for this run.
+  const serverCheck = extra === "server-weather" ? await exerciseServer(browser, run.published, screens, standInKey(), repositoryText(world.github), world.lines) : undefined;
   return {
     outcome: {
       ...run.outcome,
@@ -1338,6 +1488,7 @@ async function firstBuild(
       ...(lookCheck === undefined ? {} : { look: lookCheck }),
       ...(mapCheck === undefined ? {} : { map: mapCheck }),
       ...(askCheck === undefined ? {} : { ask: askCheck }),
+      ...(serverCheck === undefined ? {} : { server: serverCheck }),
       ...(checked.plainLook === undefined ? {} : { plainLook: checked.plainLook }),
       lookAsked: asksForLook(spec),
       usesAi: callsAi(run.published),

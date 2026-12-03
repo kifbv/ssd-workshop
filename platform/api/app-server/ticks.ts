@@ -1,0 +1,103 @@
+/**
+ * Ticket 3.32: the schedule tick. EventBridge Scheduler sends `{"tick": "<scheduled time>"}` every 15 minutes to the
+ * `ssd-workshop-app-schedules` queue (a schedule cannot invoke a Lambda under the boundary, .claude/rules/infra.md);
+ * this function lists the apps with server code (`APPSERVERS`), and for each schedule due in the tick's 15-minute slot
+ * starts the app's function without waiting (`Event`; the deployer sets its retries to 0).
+ *
+ * At most as often as the cap allows (criterion 3): only `dueSchedules` of the stored, checked schedules run (at most 3
+ * per app, every 15 minutes at most), and each app's slot is claimed first with one conditional write (`lastSlot` only
+ * moves forward), so a tick delivered twice, a late tick or two ticks at once never run a slot twice. A tick older than
+ * one slot is dropped. Ticket 3.33's cap plugs in as `gate`.
+ *
+ * Logs: counts and an outcome only.
+ */
+import { errorName } from "../sign-in/code-request.js";
+import { dueSchedules, SCHEDULE_TICK_MINUTES, slotOf, type Schedule } from "./limits.js";
+import { scheduledRequest, type AppServerInvoker, type RunGate } from "./router.js";
+import { appServerName } from "./limits.js";
+
+/** An app with server code as the tick sees it. */
+export interface RegisteredServer {
+  nickname: string;
+  schedules: Schedule[];
+}
+
+export interface ServerRegistry {
+  /** Every app with server code and schedules. */
+  withSchedules(): Promise<RegisteredServer[]>;
+  /** Moves the app's `lastSlot` to `slot` only when it is lower (or missing); false when another run already took it. */
+  claimSlot(nickname: string, slot: number): Promise<boolean>;
+}
+
+export interface TickLogEntry {
+  event: "app-schedules";
+  outcome: "ran" | "stale" | "invalid" | "error";
+  apps?: number;
+  started?: number;
+  skipped?: number;
+  error?: string;
+}
+
+export interface TickDeps {
+  registry: ServerRegistry;
+  invoker: AppServerInvoker;
+  gate: RunGate;
+  now: () => Date;
+  log: (entry: TickLogEntry) => void;
+}
+
+/** The tick's time: the scheduled time it carries, else now. */
+export function tickTime(body: string | undefined, now: Date): number | undefined {
+  if (typeof body !== "string") return undefined;
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const tick = (parsed as Record<string, unknown>)["tick"];
+    if (typeof tick !== "string") return undefined;
+    const time = Date.parse(tick);
+    return Number.isFinite(time) && time <= now.getTime() + 60_000 ? time : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function processTick(body: string | undefined, deps: TickDeps): Promise<void> {
+  const now = deps.now();
+  const time = tickTime(body, now);
+  if (time === undefined) {
+    deps.log({ event: "app-schedules", outcome: "invalid" });
+    return;
+  }
+  // A tick delivered more than one slot late is dropped: the next one comes within 15 minutes.
+  if (now.getTime() - time > SCHEDULE_TICK_MINUTES * 60_000) {
+    deps.log({ event: "app-schedules", outcome: "stale" });
+    return;
+  }
+  const slot = slotOf(time + 30_000); // a tick sent a little before the quarter hour still counts for it
+  let started = 0;
+  let skipped = 0;
+  try {
+    const apps = await deps.registry.withSchedules();
+    for (const app of apps) {
+      const due = dueSchedules(app.schedules, slot);
+      if (due.length === 0) continue;
+      if (!(await deps.gate.allows(app.nickname))) {
+        skipped += due.length;
+        continue;
+      }
+      if (!(await deps.registry.claimSlot(app.nickname, slot))) {
+        skipped += due.length;
+        continue;
+      }
+      for (const schedule of due) {
+        const result = await deps.invoker.start(appServerName(app.nickname), scheduledRequest(schedule.name));
+        if (result.kind === "ok") started += 1;
+        else skipped += 1;
+      }
+    }
+    deps.log({ event: "app-schedules", outcome: "ran", apps: apps.length, started, skipped });
+  } catch (error) {
+    // Nothing to retry: the next tick comes within 15 minutes, and a slot already claimed never runs twice.
+    deps.log({ event: "app-schedules", outcome: "error", started, skipped, error: errorName(error) });
+  }
+}

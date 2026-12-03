@@ -153,8 +153,18 @@ describe("PUT /api/secrets/{name} (criterion 1: the value reaches SSM only)", ()
     expect(bodyOf(answer)).toEqual({ name: "WEATHER_KEY", setAt: START.toISOString() });
     expect([...parameters.parameters.entries()]).toEqual([["/ssd-workshop/apps/ada-runner/WEATHER_KEY", { value: VALUE, type: "SecureString", tier: "Standard" }]]);
     expect(parameters.commands).toEqual([{ Name: "/ssd-workshop/apps/ada-runner/WEATHER_KEY", Value: VALUE, Type: "SecureString", Overwrite: true, Tier: "Standard" }]);
-    // The table keeps the date only.
-    expect([...(dates.items.get("APPSECRET#ada-runner")?.values() ?? [])]).toEqual([{ pk: { S: "APPSECRET#ada-runner" }, sk: { S: "SECRET#WEATHER_KEY" }, setAt: { S: START.toISOString() } }]);
+    // The table keeps the date and, since ticket 3.32, the value's fingerprint for the deploy check (never the value).
+    expect([...(dates.items.get("APPSECRET#ada-runner")?.values() ?? [])]).toEqual([
+      {
+        pk: { S: "APPSECRET#ada-runner" },
+        sk: { S: "SECRET#WEATHER_KEY" },
+        setAt: { S: START.toISOString() },
+        bytes: { N: String(Buffer.byteLength(VALUE)) },
+        window: { N: expect.stringMatching(/^\d+$/) as unknown as string },
+        salt: { S: expect.stringMatching(/^[0-9a-f]{32}$/) as unknown as string },
+        hash: { S: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown as string },
+      },
+    ]);
     expect(logs).toEqual([{ event: "secrets", route: "save", outcome: "saved", status: 200, name: "WEATHER_KEY" }]);
     expect(everywhereButSsm()).not.toContain(VALUE);
     expect(everywhereButSsm()).not.toContain(VALUE.slice(0, 8));

@@ -1,9 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CloudFrontClient } from "@aws-sdk/client-cloudfront";
+import { CloudWatchLogsClient } from "@aws-sdk/client-cloudwatch-logs";
+import { IAMClient } from "@aws-sdk/client-iam";
+import { LambdaClient } from "@aws-sdk/client-lambda";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
+import { AwsAppServers } from "../app-server/aws.js";
 import { clientSettings } from "../aws.js";
 import { CloudFrontCdn, DynamoDeployRecords, S3AppObjects } from "../deploy/aws.js";
 import { DATA_CLIENT_PATH, processDeploy, type DeployDeps, type DeployLogEntry } from "../deploy/deploy.js";
@@ -64,6 +68,16 @@ export async function handler(event: DeployEvent, context?: DeployContext): Prom
       DISTRIBUTION_ID,
     ),
     records: new DynamoDeployRecords(new DynamoDBClient(clientSettings()), TABLE_NAME),
+    // Ticket 3.32: server code (IAM is global: its client takes us-east-1's endpoint from the SDK).
+    servers: new AwsAppServers(
+      {
+        logs: new CloudWatchLogsClient({ region: REGION, maxAttempts: 3 }),
+        iam: new IAMClient({ region: REGION, maxAttempts: 3 }),
+        lambda: new LambdaClient({ region: REGION, maxAttempts: 3, requestHandler: new NodeHttpHandler({ connectionTimeout: 3000, requestTimeout: 20_000 }) }),
+        table: new DynamoDBClient(clientSettings()),
+      },
+      TABLE_NAME,
+    ),
     now: () => new Date(),
     log: logEntry,
     dataClient: new Uint8Array(readFileSync(join(process.env.LAMBDA_TASK_ROOT ?? ".", DATA_CLIENT_PATH))),
