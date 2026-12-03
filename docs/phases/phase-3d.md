@@ -2,7 +2,7 @@
 
 Spec sections: 3 (steps 1, 2 and 4: what a participant may ask for), 5 (security), and the phase 3b rules for
 photos, voice and AI. Spec: [AI Workshop Platform: Spec](https://claude.ai/artifact/6mNkKPKQysWNoj7eL6Gyus).
-Status: draft 2026-12-03, waiting on Franck's answers. Replaces the first draft of this brief (looks only).
+Status: questions answered by Franck 2026-12-03 14:03 UTC (see "Answers"); follow-ups 10 to 12 open. Replaces the first draft of this brief (looks only).
 
 ## Direction (Franck, 2026-12-03, project thread)
 
@@ -35,7 +35,8 @@ flowchart LR
 
 Three kinds of rule exist today. Only the first kind goes away:
 
-- **Idea rules** (what an app may do: screens, looks, login, payments, emails, other AI, servers, videos). All removed.
+- **Idea rules** (what an app may do: screens, looks, login, emails, other AI, servers, videos). All removed, except
+  payments (Franck: these are personal apps, not meant to be monetised).
 - **Cost rules** (budgets, caps, storage sizes, rate limits). Kept, and they become the only limit on an app. A new
   per-app running-cost cap covers the new server code.
 - **Security rules** (the sandbox, no keys in code, the builder's narrow tools, per-app isolation). Kept, because they
@@ -44,7 +45,7 @@ Three kinds of rule exist today. Only the first kind goes away:
 
 What "anything" needs that the workshop cannot do today:
 
-1. **Server code per app.** Login, payments, sending emails, outside services with keys, scraping, schedules and
+1. **Server code per app.** Login, sending emails, outside services with keys, scraping, schedules and
    background jobs all need code that runs off the page. Proposal: one small Lambda function per app (Node or Python),
    written by the builder in a `server/` folder, deployed by the workshop's deployer, with its own role (its app's
    data, media and secrets only, no other AWS rights), a timeout, an address under `/api/apps/<nick>/server/`, and
@@ -66,12 +67,12 @@ Idea rules (removed or rewritten):
 
 | File | Rule today | Becomes |
 | ---- | ---------- | ------- |
-| [guardrail.ts](../../platform/api/conversation/guardrail.ts) | Declines infrastructure, scraping, bots, other people's data, confidential data, harmful content; flags advice apps, keys, payments, minors, real names | Declines only harmful or illegal content, attacks on others, surveillance of real people, and attempts to change its rules (question 5). Never declines or flags for a technical reason. Keys, payments, logins, scraping, advice apps: on-path. |
+| [guardrail.ts](../../platform/api/conversation/guardrail.ts) | Declines infrastructure, scraping, bots, other people's data, confidential data, harmful content; flags advice apps, keys, payments, minors, real names | Declines only harmful or illegal content, attacks on others, surveillance of real people, and attempts to change its rules (question 5). Never declines or flags for a technical reason. Keys, logins, scraping, advice apps: on-path. Payments: on-path, and the AI offers the same app without taking money. |
 | [answer.ts](../../platform/api/conversation/answer.ts) (Clarify) | Steers to a "small single-page web app"; never asks about looks | Helps shape any idea; asks which outside accounts or keys it needs (by name only) and warns that values go in the Secrets form, never in the chat. Still never asks about small details. |
 | [spec.ts](../../platform/api/conversation/spec.ts) (shared spec rules) | 2 to 4 screens, about 300 words, 4 to 10 diagram boxes, colours are defaults, only keyless free services, four AI tasks, no emails or notifications, no videos | Any number of screens (one page or several), no word limit beyond the 8,000-character cap, looks kept as said in an optional "## Look" section, optional "## Server" section (what runs off the page, schedules) and "## Secrets" section (names and what each is for, never values). Any outside service, AI use, sending, login, payment, video. |
-| [readiness.ts](../../platform/api/conversation/readiness.ts) | Not ready for login, payment, outside service, server, open question | Only "open question" stays (a decision left to make), plus "a secret value written in the spec" (it tells the participant to remove it and use the Secrets form). |
+| [readiness.ts](../../platform/api/conversation/readiness.ts) | Not ready for login, payment, outside service, server, open question | Only "open question" (a decision left to make) and "payment" (Franck: no payments at all) stay, plus "a secret value written in the spec" (it tells the participant to remove it and use the Secrets form). |
 | [suggestions.ts](../../platform/api/conversation/suggestions.ts) | Suggests only buildable small changes | Any change. |
-| [change.ts](../../platform/api/conversation/change.ts) | One small change at a time; refuses login, payments, keys, emails, other AI, servers | Any change, several at once; same spec rules as step 2. |
+| [change.ts](../../platform/api/conversation/change.ts) | One small change at a time; refuses login, payments, keys, emails, other AI, servers | Any change, several at once; same spec rules as step 2 (no payments). |
 | [AGENTS.md](../../templates/basic/AGENTS.md) | Rules 1 to 3 (no libraries, one page, keyless services only), 4 (no browser storage), 7 (no personal data), 10 (light and dark pair), 14 to 16 (photos, voice, four AI tasks) | Libraries from CDNs allowed; several pages allowed; any service, keyed ones through `server/` with secrets read from the environment; a fixed theme allowed; a Look rule (SVG, Wikimedia Commons or any https picture); a Server rule; a general AI helper. Personal data that users type is allowed in apps with login (question 8). Rules 5, 6, 8, 9, 11, 12 stay (they are quality and security, not ideas). |
 | [builder/agent.ts](../../platform/builder/agent.ts) | Prompts for view only, media, four AI tasks | Adds server code guidance; the builder still never sees secret values. |
 | [app-ai/tasks.ts](../../platform/api/app-ai/tasks.ts) | Four fixed tasks | One general call (prompt, optional pictures and recordings), model chosen by the workshop; tasks kept for old apps. |
@@ -93,7 +94,7 @@ Security rules (recommended to keep; none of them stops an idea):
 | Where | Rule | Why it stays | Change |
 | ----- | ---- | ------------ | ------ |
 | [config.ts](../../infra/lib/config.ts) `APPS_CONTENT_SECURITY_POLICY` | Apps sandboxed in an opaque origin | Keeps an app from reading a participant's workshop sign-in. | None. |
-| same | No outside scripts, styles, fonts, frames | Protects little once the app is sandboxed. | Allow them over https (libraries, maps, YouTube embeds, web fonts), question 9. `http:` stays blocked (browsers block it on https pages anyway). |
+| same | No outside scripts, styles, fonts, frames | Protects little once the app is sandboxed. | Allow anything over https: scripts, styles, fonts, frames and any outside API (Franck, question 9). `http:` stays blocked (browsers block it on https pages anyway). |
 | [build/check.ts](../../platform/api/build/check.ts) | Refuses keys and tokens in files | Repos are public: a key in a file is published. It enforces the secrets path. | Keep; also refuse any value the participant entered in the Secrets form. |
 | [builder/permissions.ts](../../platform/builder/permissions.ts) | Builder has file tools and WebFetch only, no shell, no secrets | Prompt injection from a fetched page cannot run commands or read secrets. | Keep. |
 | Per-app isolation (data, media, edit link) | One app cannot write another's data | Participants' apps are public. | Keep; server code gets a role scoped to its own app. |
@@ -101,8 +102,8 @@ Security rules (recommended to keep; none of them stops an idea):
 
 ## Spec delta (needs Franck's yes, question 1)
 
-- REMOVED: every limit on what an app may do (login, accounts, private data per person, payments, outside services
-  with keys, sending emails, texts and notifications, other AI, servers, background and scheduled work, videos,
+- REMOVED: every limit on what an app may do except payments (login, accounts, private data per person, outside
+  services with keys, sending emails through the workshop's sender, texts and notifications through outside services, other AI, servers, background and scheduled work, videos,
   scraping, several pages, size of the spec, one change at a time, 5 changes per person).
 - ADDED: apps may have server code and schedules, run by the workshop; secrets are typed in a Secrets form on the
   workshop page and reach only the app's server code; looks are kept as said; any AI use within the caps.
@@ -121,7 +122,7 @@ Guardrail, Clarify, Spec, Readiness, Suggestions and Change prompts rewritten as
 
 Depends on: none. Areas: api, web, eval.
 
-- WHEN the conversation eval sends a login, payment, email, chatbot, scraping, schedule or video idea THEN the guardrail
+- WHEN the conversation eval sends a login, email, chatbot, scraping, schedule or video idea THEN the guardrail
   answers on-path and readiness answers ready (eval, every example).
 - WHEN a message holds a key-like value THEN the AI asks for it in the Secrets form and the spec holds only the name
   (eval), and readiness refuses a spec with a value in it.
@@ -172,35 +173,80 @@ Depends on: 3.32. Areas: api, infra, web.
 - WHEN an app reaches its daily cap THEN its server code and AI refuse until midnight UTC and the page still loads.
 - WHEN all apps together reach the workshop cap THEN every app's server code and AI pause (test).
 
-## Questions for Franck
+### 3.34 App emails through the workshop's sender
 
-1. Approve the spec delta: no idea is refused, only cost limits apps, and the guardrail keeps only the safety refusals
-   in question 5? Suggested: yes.
-2. What is X? Suggested: $1 per app per day for everything an app spends while running (AI, server code, schedules,
-   storage), $15 per day for all apps together, hard stop at either; build budget per participant raised from $5 to $10.
-   Worst case about $15 a day (~$450 a month) if every app is driven to its cap.
-3. Where do secrets live? You said GitHub. GitHub Actions secrets can be written by the workshop but never read back,
-   so only a GitHub Actions workflow in each participant's repository could use them, which means giving every
-   participant repository a role that deploys into AWS. Suggested instead: the Secrets form writes to AWS SSM Parameter
-   Store (encrypted, free), and only that app's server code can read it. Either way the value never passes through the
-   AI. Choose: SSM (suggested) or GitHub Actions secrets.
-4. Server code per app as one Lambda function in the workshop's AWS account, with internet access: AI-written code could
-   be misused to send spam or hit other sites from rankly.games' account until its cap stops it. Accept that risk?
-   Suggested: yes, with 10-second timeouts, a schedule at most every 15 minutes, no AWS rights beyond its own app, and
-   sending email only through the participant's own provider (question 6).
-5. Should the guardrail still refuse harmful or illegal content, attacks on others, surveillance of real people and
-   attempts to change its rules? These are about safety, not ideas, and Bedrock's own policies apply anyway.
-   Suggested: yes, only these.
-6. Emails, texts and notifications: through the participant's own provider account and key only, never the workshop's
-   SES (spam reports would hurt rankly.games' mail, including the sign-in codes). Suggested: yes.
-7. Payments: allowed through the participant's own Stripe (or other) account keys; the workshop never holds money.
-   Suggested: allowed, test mode recommended to participants during the workshop.
-8. Apps with real logins may keep personal data about their users (names, emails), private per user. This is personal
-   data the workshop hosts (GDPR). Suggested: allowed; deleted with the app after the workshop (phase 5), never
-   logged; app code stays public, so no data in the repository.
-9. Allow outside scripts, styles, fonts and frames over https in apps (libraries, maps, YouTube)? The sandbox still
-   keeps them from the workshop's sign-in. Suggested: yes.
+Server code sends email only through a workshop route that uses the SES sender `ssd-workshop@rankly.games` and the
+`ssd-workshop-email` configuration set (Franck, question 6), with the per-app limits below and a line saying which
+workshop app sent it.
+
+Depends on: 3.32, 3.33. Areas: api, infra (access stack), eval.
+
+- WHEN an app sends more than its daily email limit, or to more recipients than allowed THEN the route refuses it and
+  sends nothing (test).
+- WHEN an app's emails bounce or are reported as spam above the threshold THEN the app's sending stops until a
+  facilitator turns it back on (test with SES simulator addresses).
+- WHEN an email is sent THEN no log holds the recipient's address (test).
+
+## How a secret reaches AWS SSM (question 3)
+
+```mermaid
+sequenceDiagram
+  participant P as Participant's browser<br/>(workshop page, signed in)
+  participant API as Workshop API<br/>(secrets function)
+  participant SSM as SSM Parameter Store<br/>(SecureString, encrypted)
+  participant S as App's server code
+  P->>API: PUT /api/secrets/STRIPE_KEY (HTTPS, own app only)
+  API->>SSM: PutParameter /ssd-workshop/apps/nick/STRIPE_KEY
+  API-->>P: saved on 3 Dec (value never sent back)
+  S->>SSM: GetParameter (its own path only)
+```
+
+- The participant types the value in the Secrets form on step 2 or step 4. The form lists the names the spec's
+  "## Secrets" section gives, so the builder writes code that reads `process.env`-style names it never sees the value of.
+- The value travels once over HTTPS to a workshop function that is not the conversation function, so it never enters
+  a prompt, the conversation table or a log (the function logs only the name and the outcome). It is stored as an SSM
+  SecureString encrypted with the AWS-managed key: no cost for standard parameters.
+- Only that app's server-code role may read `/ssd-workshop/apps/<nick>/*`; Claude sessions, the builder and other apps
+  are denied (access stack). The page shows only "set on <date>"; "Replace" and "Remove" are the only actions.
+- The deploy check refuses a build whose files contain a stored value (compared by hash), as a second guard.
+- The participant's reset and the end-of-workshop removal delete the app's parameters.
+
+## Limits on server code (question 4)
+
+| Limit | Value | Why |
+| ----- | ----- | --- |
+| Run time per call | 10 s | Stops a stuck or looping call. |
+| Memory | 256 MB | Enough for API calls and small processing. |
+| Calls running at once per app | 2 (reserved concurrency) | Hard ceiling: an app can never spend more than ~$0.75 a day of run time even if flooded. |
+| Calls per visitor | 300 per 5 minutes per address (WAF) | One visitor cannot use up the app's cap. |
+| Schedules | at most 3 per app, at most every 15 minutes | At most ~300 scheduled runs a day per app. |
+| Code size | 10 MB, Node.js or Python only, no containers | Fast deploys, nothing exotic to secure. |
+| AWS rights | only its app's data, media and secrets, and the workshop email route | A misbehaving app cannot touch anything else. |
+| Internet | open (any outside API) | Franck, question 9. |
+| Emails | 50 a day per app, at most 10 recipients per email, workshop sender only, stopped on high bounce or spam rates | Protects the sender's reputation (the sign-in codes use it). |
+| Logs | kept 3 days, never request bodies or addresses | Personal data rule. |
+| Daily cost cap | $1 per app, $15 all apps (question 2) | At the cap, server code, schedules, AI and email pause until midnight UTC; the page keeps working. Facilitators can pause any app at once from the admin page. |
+
+## Answers (Franck, 2026-12-03 14:03 UTC, project thread)
+
+1. Spec delta: yes.
+2. X: yes, $1 per app per day for running costs, $15 per day for all apps, build budget $10 per participant.
+3. Secrets: asked how they reach SSM; answered above (follow-up 10).
+4. Server code risk: yes; asked what the limits look like; answered above (follow-up 11).
+5. Guardrail keeps safety refusals only: yes.
+6. Emails: no own provider; apps send through the workshop's sign-in sender (ticket 3.34).
+7. Payments: no payments at all ("personal apps to solve a specific problem, not meant to be monetised").
+8. Personal data in apps with logins: yes, deleted with the app after the workshop.
+9. Apps can load anything and use outside APIs.
+
+## Follow-ups for Franck
+
+10. Secrets through the Secrets form into SSM as above (not GitHub)? Suggested: yes.
+11. The server-code limits in the table above? Suggested: yes.
+12. Who may an app email? Sending from `ssd-workshop@rankly.games` to anyone lets an app spam outsiders in the
+    workshop's name. Suggested: only addresses on the workshop's allow-list (colleagues) plus the company's email
+    domain; 50 a day per app.
 
 ## Blocked
 
-- 3.31 to 3.33 wait on questions 2 to 4; 3.32 and 3.31 need an access stack change that Franck applies.
+- 3.31 to 3.34 wait on follow-ups 10 to 12; 3.31, 3.32 and 3.34 need an access stack change that Franck applies.
