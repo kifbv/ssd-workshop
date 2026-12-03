@@ -2,7 +2,7 @@
 
 Spec sections: 3 (steps 1, 2 and 4: what a participant may ask for), 5 (security), and the phase 3b rules for
 photos, voice and AI. Spec: [AI Workshop Platform: Spec](https://claude.ai/artifact/6mNkKPKQysWNoj7eL6Gyus).
-Status: questions answered by Franck 2026-12-03 14:03 UTC (see "Answers"); follow-ups 10 to 12 open. Replaces the first draft of this brief (looks only).
+Status: all questions answered by Franck 2026-12-03 (14:03 and 14:13 UTC, see "Answers"); ready for approval. Replaces the first draft of this brief (looks only).
 
 ## Direction (Franck, 2026-12-03, project thread)
 
@@ -239,7 +239,7 @@ sequenceDiagram
 8. Personal data in apps with logins: yes, deleted with the app after the workshop.
 9. Apps can load anything and use outside APIs.
 
-## Follow-ups for Franck
+## Follow-ups for Franck (answered 2026-12-03 14:13 UTC: yes to all three)
 
 10. Secrets through the Secrets form into SSM as above (not GitHub)? Suggested: yes.
 11. The server-code limits in the table above? Suggested: yes.
@@ -249,4 +249,4 @@ sequenceDiagram
 
 ## Blocked
 
-- 3.31 to 3.34 wait on follow-ups 10 to 12; 3.31, 3.32 and 3.34 need an access stack change that Franck applies.
+- 3.31, 3.32 and 3.34 need an access stack change that Franck applies.
