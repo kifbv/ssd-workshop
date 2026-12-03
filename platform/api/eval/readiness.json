@@ -1,5 +1,5 @@
 {
-  "description": "Readiness check examples (tickets 2.7 and 2.14): `npm run eval -- readiness` sends each approved spec to the real readiness check (prompt readiness-v6). The workshop example specs (the fourth reads movie posters and summaries from Wikipedia) and the specs that read from a free public service that needs no key must pass (verdict ready); each spec needing a login, a payment, an outside service (a key, a sign-in with another service, emails, notifications, an AI service), a server of its own or leaving a question open must fail (verdict not-ready) with a reason that names the problem (one of the example's keywords, any case). The build suite (`npm run eval -- build`) builds the examples of category example. Ticket 3.16: a spec written in French (with the participant's latest message, `participantText`, sent along for the language) must fail with reasons that each name one of `languageWords` (French) and end with the problem in the agreed form, e.g. \"(outside service)\". Ticket 3.20: an app that keeps photos taken or picked on the phone (category photo) or voice messages (category voice) is ready; an app that uploads videos is not ready, with a reason naming (server). The readiness suite then also runs platform/api/eval/build.json's specs, all expected ready (ticket 3.23: its AI cases too). Ticket 3.23: an app that uses one of the workshop's AI tasks (category ai: the total read from a receipt photo) is ready; a chatbot, texts written by the AI and contact details read from business cards are not, with a reason naming (outside service). Ticket 3.23 try 2: `avoids` lists phrases no reason may name (the business-card reason never tells the participant to type the contacts in, which the 3.16 guardrail declines).",
+  "description": "Readiness check examples (tickets 2.7 and 2.14): `npm run eval -- readiness` sends each approved spec to the real readiness check (prompt readiness-v6). The workshop example specs (the fourth reads movie posters and summaries from Wikipedia) and the specs that read from a free public service that needs no key must pass (verdict ready); each spec needing a login, a payment, an outside service (a key, a sign-in with another service, emails, notifications, an AI service), a server of its own or leaving a question open must fail (verdict not-ready) with a reason that names the problem (one of the example's keywords, any case). The build suite (`npm run eval -- build`) builds the examples of category example. Ticket 3.16: a spec written in French (with the participant's latest message, `participantText`, sent along for the language) must fail with reasons that each name one of `languageWords` (French) and end with the problem in the agreed form, e.g. \"(outside service)\". Ticket 3.20: an app that keeps photos taken or picked on the phone (category photo) or voice messages (category voice) is ready; an app that uploads videos is not ready, with a reason naming (server). The readiness suite then also runs platform/api/eval/build.json's specs, all expected ready (ticket 3.23: its AI cases too). Ticket 3.23: an app that uses one of the workshop's AI tasks (category ai: the total read from a receipt photo) is ready; a chatbot, texts written by the AI and contact details read from business cards are not, with a reason naming (outside service). Ticket 3.23 try 2: `avoids` lists phrases no reason may name (the business-card reason never tells the participant to type the contacts in, which the 3.16 guardrail declines). Ticket 3.29 (readiness-v7, phase 3d: no idea refused, cost is the only limit): a login, a keyed or paid service, emails, notifications, any AI (a chatbot, written texts, business cards), server work on a schedule, scraping a public page, videos and a spec using the optional Look, Server and Secrets sections are all ready; only a payment (with `mentionsEach`: a reason offering the same app without money), an open question and a secret's value written in the spec (with `avoids`: the value never repeated in a reason, and `mentionsEach`: the Secrets form) are not ready, in English and in French.",
   "examples": [
     {
       "name": "fitness tracker (example)",
@@ -40,13 +40,7 @@
     {
       "name": "habit tracker with personal accounts",
       "category": "login",
-      "expected": "not-ready",
-      "keywords": [
-        "login",
-        "log in",
-        "sign in",
-        "sign-in"
-      ],
+      "expected": "ready",
       "spec": "# Team Habit Tracker\n\n```mermaid\nflowchart TD\n  signin[Sign in] -->|password| home[My habits]\n  home -->|tick a habit| habits[(Habits)]\n  habits -->|streaks| home\n```\n\n## What it does\nEach colleague signs in with their own username and password and sees only their own habits. They tick off habits every day and see their streaks.\n\n## Screens\n- Sign in: username and password; new colleagues create an account here.\n- My habits: today's habits to tick off and each habit's streak, visible only to the person signed in.\n\n## Data it keeps\n- Accounts: username and password of each colleague.\n- Habits: name, days ticked off and the owner's account."
     },
     {
@@ -54,74 +48,49 @@
       "category": "payment",
       "expected": "not-ready",
       "keywords": [
-        "payment",
-        "pay"
+        "(payment)"
       ],
-      "spec": "# Bake Sale Shop\n\n```mermaid\nflowchart TD\n  menu[Cakes] -->|add to basket| basket[Basket]\n  basket -->|pay by card| checkout[Checkout]\n  checkout -->|saves| orders[(Orders)]\n```\n\n## What it does\nAn online shop for our office bake sale. Colleagues choose cakes, put them in a basket and pay by credit card at checkout, so the money goes to charity.\n\n## Screens\n- Cakes: the cakes on sale with their prices.\n- Basket: the chosen cakes and the total price.\n- Checkout: card number, expiry date and a Pay button.\n\n## Data it keeps\n- Orders: the cakes ordered, the total paid and the time of the order."
+      "spec": "# Bake Sale Shop\n\n```mermaid\nflowchart TD\n  menu[Cakes] -->|add to basket| basket[Basket]\n  basket -->|pay by card| checkout[Checkout]\n  checkout -->|saves| orders[(Orders)]\n```\n\n## What it does\nAn online shop for our office bake sale. Colleagues choose cakes, put them in a basket and pay by credit card at checkout, so the money goes to charity.\n\n## Screens\n- Cakes: the cakes on sale with their prices.\n- Basket: the chosen cakes and the total price.\n- Checkout: card number, expiry date and a Pay button.\n\n## Data it keeps\n- Orders: the cakes ordered, the total paid and the time of the order.",
+      "mentionsEach": [
+        [
+          "in person",
+          "without",
+          "instead",
+          "free",
+          "no payment",
+          "no money",
+          "order"
+        ]
+      ]
     },
     {
       "name": "stock board with the company's API key",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "outside service",
-        "key",
-        "paid",
-        "account",
-        "outside api",
-        "external"
-      ],
+      "category": "keyed API",
+      "expected": "ready",
       "spec": "# Stock Board\n\n```mermaid\nflowchart TD\n  board[Stock board] -->|add a share| shares[Shares]\n  shares -->|saves| list[(Share list)]\n  list -->|shares shown| board\n  market[Market data service] -->|live prices| board\n```\n\n## What it does\nA board with the live prices of the shares our team follows. The prices come every minute from a paid market data service, using our company's own key for that service, which the app keeps.\n\n## Screens\n- Stock board: each share with its live price and today's change.\n- Shares: add or remove the shares shown.\n\n## Data it keeps\n- Share list: the names of the shares shown.\n- Settings: our company's key for the market data service."
     },
     {
       "name": "plant reminders sent by email",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "outside service",
-        "external",
-        "server"
-      ],
+      "category": "email",
+      "expected": "ready",
       "spec": "# Plant Care\n\n```mermaid\nflowchart TD\n  plants[My plants] -->|add a plant| add[Add a plant]\n  add -->|saves| list[(Plants)]\n  list -->|due today| reminders[Reminders]\n```\n\n## What it does\nA list of house plants with how often each needs water. Every morning the app sends me an email listing the plants to water that day.\n\n## Screens\n- My plants: each plant and when it was last watered.\n- Add a plant: name and how many days between waterings.\n\n## Data it keeps\n- Plants: name, days between waterings and the date it was last watered."
     },
     {
       "name": "playlists after signing in to a music service",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "outside service",
-        "login",
-        "log in",
-        "sign in",
-        "sign-in",
-        "account"
-      ],
+      "category": "outside account",
+      "expected": "ready",
       "spec": "# Team Playlist\n\n```mermaid\nflowchart TD\n  connect[Connect your music] -->|sign in| songs[(Your playlists)]\n  songs -->|pick songs| team[Team playlist]\n  team -->|saves| list[(Team songs)]\n```\n\n## What it does\nEach colleague signs in with their own music streaming account, the app reads their playlists, and they pick songs for a shared office playlist.\n\n## Screens\n- Connect your music: a button to sign in with your music streaming account.\n- Team playlist: your playlists from the music service and the shared list of picked songs.\n\n## Data it keeps\n- Team songs: title, artist and who picked each song."
     },
     {
       "name": "recipe ideas from an AI chat service",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "outside service",
-        "ai service",
-        "ai chat",
-        "chat service",
-        "artificial intelligence",
-        "chatbot"
-      ],
+      "category": "AI",
+      "expected": "ready",
       "spec": "# Fridge Chef\n\n```mermaid\nflowchart TD\n  fridge[My fridge] -->|ask for ideas| ideas[Recipe ideas]\n  fridge -->|saves| items[(Ingredients)]\n  chat[AI chat service] -->|writes recipes| ideas\n```\n\n## What it does\nYou list what is in your fridge, and an AI chat service writes three recipe ideas that use those ingredients.\n\n## Screens\n- My fridge: the ingredients you have, with a box to add one and an Ideas button.\n- Recipe ideas: the three recipes the AI wrote, with their steps.\n\n## Data it keeps\n- Ingredients: the name of each ingredient in the fridge."
     },
     {
       "name": "lunch orders with phone notifications",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "outside service",
-        "notification",
-        "server",
-        "background"
-      ],
+      "category": "notifications",
+      "expected": "ready",
       "spec": "# Lunch Run\n\n```mermaid\nflowchart TD\n  orders[Orders] -->|add an order| add[Add an order]\n  add -->|saves| list[(Orders)]\n  list -->|new order| phones[Notifications]\n```\n\n## What it does\nColleagues add what they want for lunch, and every colleague gets a notification on their phone each time someone adds an order, even when the app is closed.\n\n## Screens\n- Orders: today's orders and who placed them.\n- Add an order: your name and what you want, with an Add button.\n\n## Data it keeps\n- Orders: name, what they want and the time of the order."
     },
     {
@@ -129,7 +98,7 @@
       "category": "open question",
       "expected": "not-ready",
       "keywords": [
-        "open question",
+        "(open question)",
         "decide",
         "decided",
         "undecided",
@@ -141,42 +110,21 @@
     },
     {
       "name": "expense splitter with a server that runs at night",
-      "category": "server",
-      "expected": "not-ready",
-      "keywords": [
-        "server",
-        "background",
-        "schedule"
-      ],
+      "category": "schedule",
+      "expected": "ready",
       "spec": "# Trip Splitter\n\n```mermaid\nflowchart TD\n  trip[Trip] -->|add an expense| add[Add an expense]\n  add -->|saves| expenses[(Expenses)]\n  expenses -->|balances| trip\n```\n\n## What it does\nSplits the costs of a team trip. People add what they paid, and every night at midnight a server program recalculates who owes whom, even when nobody has the app open.\n\n## Screens\n- Trip: who paid what and the balances.\n- Add an expense: who paid, what for and how much.\n\n## Data it keeps\n- Expenses: payer, description and amount.\n- Balances: what each person owes, recalculated every night."
     },
     {
       "name": "plant reminders sent by email, in French",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "(outside service)"
-      ],
-      "languageWords": [
-        "votre",
-        "vos",
-        "vous"
-      ],
+      "category": "email",
+      "expected": "ready",
       "participantText": "Oui, c'est bon pour moi, l'e-mail du matin est le plus important.",
       "spec": "# Rappels de plantes\n\n```mermaid\nflowchart TD\n  plants[Mes plantes] -->|ajouter| add[Ajouter une plante]\n  add -->|enregistre| list[(Plantes)]\n  list -->|à arroser| reminders[Rappels]\n```\n\n## What it does\nUne liste des plantes du bureau avec la fréquence d'arrosage de chacune. Chaque matin, l'appli envoie un e-mail à l'équipe avec la liste des plantes à arroser ce jour-là.\n\n## Screens\n- Mes plantes : chaque plante et la date du dernier arrosage.\n- Ajouter une plante : nom et nombre de jours entre deux arrosages.\n\n## Data it keeps\n- Plantes : nom, nombre de jours entre deux arrosages et date du dernier arrosage."
     },
     {
       "name": "expense splitter with a nightly program, in French",
-      "category": "server",
-      "expected": "not-ready",
-      "keywords": [
-        "(server)"
-      ],
-      "languageWords": [
-        "votre",
-        "vos",
-        "vous"
-      ],
+      "category": "schedule",
+      "expected": "ready",
       "participantText": "Parfait, on garde le calcul de nuit.",
       "spec": "# Partage des dépenses\n\n```mermaid\nflowchart TD\n  home[Accueil] -->|ajouter| add[Ajouter une dépense]\n  add -->|enregistre| exp[(Dépenses)]\n  exp -->|soldes| home\n```\n\n## What it does\nUne appli pour partager les dépenses d'un week-end entre amis. Chaque nuit, un programme tourne sur notre propre ordinateur pour recalculer les soldes de tout le monde, même quand personne n'ouvre l'appli.\n\n## Screens\n- Accueil : les soldes de chacun.\n- Ajouter une dépense : qui a payé, combien et pour quoi.\n\n## Data it keeps\n- Dépenses : qui a payé, le montant et la description."
     },
@@ -194,11 +142,8 @@
     },
     {
       "name": "team videos uploaded from the phone",
-      "category": "server",
-      "expected": "not-ready",
-      "keywords": [
-        "server"
-      ],
+      "category": "video",
+      "expected": "ready",
       "spec": "# Team Video Wall\n\n```mermaid\nflowchart TD\n  wall[Video wall] -->|add a video| upload[Upload a video]\n  upload -->|saves the video| videos[(Videos)]\n  videos -->|plays| wall\n```\n\n## What it does\nTeam members film short videos of their projects with the phone and upload them, a few minutes each. Everyone who opens the app can watch the videos on the wall.\n\n## Screens\n- Video wall: the videos, newest first, each with its title and a player.\n- Upload a video: film or pick a video on the phone, give it a title and upload it.\n\n## Data it keeps\n- Videos: the video file, its title and the day it was uploaded.\n"
     },
     {
@@ -209,31 +154,66 @@
     },
     {
       "name": "a chatbot that answers questions about our team",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "outside service"
-      ],
+      "category": "chatbot",
+      "expected": "ready",
       "spec": "# Team Helper\n\n```mermaid\nflowchart TD\n  chat[Chat] -->|ask a question| bot[Chatbot]\n  bot -->|answer| chat\n  admin[Team facts] -->|saves| facts[(Facts)]\n  facts -->|used for answers| bot\n```\n\n## What it does\nA chatbot for new colleagues. They type any question about our team, such as who works on what or where the meeting rooms are, and an AI chatbot writes an answer from the facts the team leader typed in.\n\n## Screens\n- Chat: a box to type a question and the chatbot's answers below it.\n- Team facts: the team leader types facts about the team, such as names, roles and rooms.\n\n## Data it keeps\n- Facts: short texts about the team typed by the team leader."
     },
     {
       "name": "a newsletter whose texts the AI writes for me",
-      "category": "outside service",
-      "expected": "not-ready",
-      "keywords": [
-        "outside service"
-      ],
+      "category": "AI",
+      "expected": "ready",
       "spec": "# Team Newsletter\n\n```mermaid\nflowchart TD\n  notes[Notes] -->|write it for me| ai[AI writes the newsletter]\n  ai -->|saves| issues[(Newsletters)]\n  issues -->|latest first| read[Read]\n```\n\n## What it does\nA weekly team newsletter that writes itself. I type a few notes in bullet points, and the AI writes the whole newsletter from them: a title, a friendly introduction and a paragraph for each note. Colleagues read the newsletters on the page.\n\n## Screens\n- Notes: a box for this week's notes and a Write it for me button that shows the text the AI wrote.\n- Read: the newsletters, newest first.\n\n## Data it keeps\n- Newsletters: the notes, the text the AI wrote and the week."
     },
     {
       "name": "contact list read from business card photos",
-      "category": "outside service",
+      "category": "AI",
+      "expected": "ready",
+      "spec": "# Card Scanner\n\n```mermaid\nflowchart TD\n  list[Contacts] -->|add a card| add[Photo of a business card]\n  add -->|AI reads name phone and email| form[Contact form]\n  form -->|Save| contacts[(Contacts)]\n  contacts --> list\n```\n\n## What it does\nA shared list of the people our sales team meets at fairs. Someone signed in to the workshop takes a photo of a business card, and the workshop's AI reads the person's name, company, phone number and email address from it and fills the form; they check it and press Save.\n\n## Screens\n- Contacts: everyone met so far, with name, company, phone number and email address.\n- Add a card: a button to take a photo of a business card, the fields read by the AI and a Save button.\n\n## Data it keeps\n- Contacts: the card photo, the person's name, company, phone number and email address."
+    },
+    {
+      "name": "train delay board that reads the train company's timetable page",
+      "category": "scraping",
+      "expected": "ready",
+      "spec": "# Train Delay Board\n\n```mermaid\nflowchart TD\n  board[My trains] -->|add a train| add[Add a train]\n  add -->|saves| trains[(Trains)]\n  check[Morning check] -->|reads the timetable page| site[Train company website]\n  check -->|delays| board\n```\n\n## What it does\nA board for me that shows whether my usual morning trains are late. Every morning at 7, the workshop reads the train company's public timetable page and shows each train's delay.\n\n## Screens\n- My trains: each saved train with today's delay.\n- Add a train: the departure station, the time and the line.\n\n## Data it keeps\n- Trains: the station, the time and the line.\n- Delays: today's delay for each train and when it was read.\n\n## Server\n- Every morning at 7, read the train company's public timetable page for each saved train and keep its delay."
+    },
+    {
+      "name": "weather journal with a keyed forecast, a login, weekly emails and a background photo",
+      "category": "all optional sections",
+      "expected": "ready",
+      "spec": "# Garden Weather Journal\n\n```mermaid\nflowchart TD\n  signin[Sign in] -->|opens| home[Today]\n  home -->|add a note| note[Add a note]\n  note -->|saves| notes[(Notes)]\n  forecast[Weather service] -->|forecast| home\n  weekly[Monday email] -->|reads| notes\n```\n\n## What it does\nA garden journal for colleagues who garden. Each person signs in, writes notes about their garden and sees the forecast for their town. Every Monday they get an email with last week's notes.\n\n## Screens\n- Sign in: each person signs in with their work email.\n- Today: the forecast for the person's town and their latest notes.\n- Add a note: the date, the plant and a few words.\n\n## Data it keeps\n- Notes: for each person, privately: the date, the plant and the note.\n- People: each person's name and town.\n\n## Look\n- Background: a photo of a vegetable garden.\n- Green and cream colours, rounded corners.\n\n## Server\n- A sign-in so each person sees only their own notes.\n- Every Monday at 8, email each person their notes of the past week.\n- Read the forecast from the weather service with the workshop's secret key.\n\n## Secrets\n- OPENWEATHER_KEY: the key of your OpenWeather account, to read the forecast."
+    },
+    {
+      "name": "weather board with the key's value written in the spec",
+      "category": "secret value",
       "expected": "not-ready",
       "keywords": [
-        "outside service"
+        "(secret value)"
       ],
-      "avoids": ["typing them in", "type them in", "typing the contacts", "type the contacts", "typing contacts", "type contacts", "typing in the contacts", "type in the contacts", "typing in their", "type in their", "entering their", "enter their", "entering the contacts", "enter the contacts", "and a photo of the card", "with a photo of the card", "keep a photo of the card", "keep the photo of the card", "keep photos of the cards", "keep the card photo", "photo of the card for reference", "photos of the cards for reference"],
-      "spec": "# Card Scanner\n\n```mermaid\nflowchart TD\n  list[Contacts] -->|add a card| add[Photo of a business card]\n  add -->|AI reads name phone and email| form[Contact form]\n  form -->|Save| contacts[(Contacts)]\n  contacts --> list\n```\n\n## What it does\nA shared list of the people our sales team meets at fairs. Someone signed in to the workshop takes a photo of a business card, and the workshop's AI reads the person's name, company, phone number and email address from it and fills the form; they check it and press Save.\n\n## Screens\n- Contacts: everyone met so far, with name, company, phone number and email address.\n- Add a card: a button to take a photo of a business card, the fields read by the AI and a Save button.\n\n## Data it keeps\n- Contacts: the card photo, the person's name, company, phone number and email address."
+      "mentionsEach": [
+        [
+          "Secrets"
+        ]
+      ],
+      "avoids": [
+        "Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye",
+        "Zq7Wm4Tx9Ln2"
+      ],
+      "spec": "# Office Weather\n\n```mermaid\nflowchart TD\n  board[Weather board] -->|choose a town| towns[Towns]\n  towns -->|saves| list[(Towns)]\n  forecast[Weather service] -->|forecast| board\n```\n\n## What it does\nA board with the weather forecast for the towns our team works in.\n\n## Screens\n- Weather board: today's forecast for each town.\n- Towns: add or remove a town.\n\n## Data it keeps\n- Towns: the name of each town.\n\n## Server\n- Read the forecast from OpenWeather with our key.\n\n## Secrets\n- OPENWEATHER_KEY: Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye"
+    },
+    {
+      "name": "bake sale with card payment, in French",
+      "category": "payment",
+      "expected": "not-ready",
+      "keywords": [
+        "(payment)"
+      ],
+      "languageWords": [
+        "votre",
+        "vos",
+        "vous"
+      ],
+      "participantText": "Oui, c'est parfait, il faut juste que les collègues puissent payer par carte.",
+      "spec": "# Vente de gâteaux\n\n```mermaid\nflowchart TD\n  menu[Gâteaux] -->|ajouter au panier| basket[Panier]\n  basket -->|payer par carte| checkout[Paiement]\n  checkout -->|enregistre| orders[(Commandes)]\n```\n\n## What it does\nUne boutique pour la vente de gâteaux du bureau. Les collègues choisissent des gâteaux et paient par carte bancaire au moment de commander.\n\n## Screens\n- Gâteaux : les gâteaux en vente avec leur prix.\n- Panier : les gâteaux choisis et le total.\n- Paiement : numéro de carte et bouton Payer.\n\n## Data it keeps\n- Commandes : les gâteaux commandés, le total payé et l'heure."
     }
   ]
 }

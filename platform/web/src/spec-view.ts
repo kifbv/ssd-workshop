@@ -19,7 +19,7 @@ export const SPEC_TEXTS = {
   approveHint: "Happy with it? Approve your spec. You can still ask questions or ask for changes until you do.",
   /** Ticket 2.7: while the readiness check runs (the same words are in index.html). */
   approved:
-    "Spec approved. Next comes the build: first the AI checks that your spec is ready to build (no login, no payments, no service that needs a key or an account, and no open questions). This takes a few seconds.",
+    "Spec approved. Next comes the build: first the AI checks that your spec is ready to build (no payments, no key or password written in it, and no open questions). This takes a few seconds.",
   checking: "The AI is checking your spec…",
   drawing: "Drawing the diagram…",
   noDiagram: "The diagram could not be drawn. Ask the AI to fix it, or read it as text below.",

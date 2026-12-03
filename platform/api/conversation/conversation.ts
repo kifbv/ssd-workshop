@@ -37,6 +37,7 @@ import { errorName } from "../sign-in/code-request.js";
 import type { ConversationState, MessageStatus, Step } from "../types.js";
 import { budgetOf } from "../workshop/budget.js";
 import { APP_EDIT_LINK_TEXTS, changesUsedText, PHASE_3_TEXTS } from "../workshop/texts.js";
+import { changeLimitReached } from "../workshop/settings.js";
 import type { BudgetFacts } from "../workshop/budget.js";
 import { CHANGE_BUILD_REQUEST, CHANGE_FAILURE_REPLY } from "./change.js";
 import { MAX_SPEC_VERSION } from "../keys.js";
@@ -253,7 +254,7 @@ async function changeGate(
   if (build.status === "failed" && build.kind !== "change") return { refusal: refused("not-live", 409) };
   const facts = await deps.store.getBudgetFacts(participantId);
   const cap = facts.settings.changeRequestsPerPerson;
-  if (facts.limits.changeRequestsUsed >= cap) {
+  if (changeLimitReached(facts.limits.changeRequestsUsed, cap)) {
     return { refusal: { outcome: "no-changes-left", response: jsonResponse(409, { message: changesUsedText(cap), reason: "no-changes-left" }) } };
   }
   return { buildId: build.buildId, build, facts };

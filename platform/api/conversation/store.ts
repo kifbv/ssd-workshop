@@ -33,7 +33,7 @@ import {
 import { isStep } from "../session/session.js";
 import type { BuildStatus, ConversationState, MessageStatus, TokenUsage } from "../types.js";
 import type { BudgetFacts } from "../workshop/budget.js";
-import { limitsFromItem, type WorkshopSettings } from "../workshop/settings.js";
+import { limitsFromItem, NO_CHANGE_LIMIT, type WorkshopSettings } from "../workshop/settings.js";
 import { readSettings } from "../workshop/store.js";
 import { countQueuedAhead } from "../build/slots.js";
 import type { Exchange } from "./answer.js";
@@ -1088,15 +1088,9 @@ export class DynamoConversationStore implements ConversationStore {
   ): TransactWriteItem[] {
     return [
       // The change counts here, in the transaction that queues its build: from exactly `used` (no lost update), and
-      // only below the cap. A retry of the build (npm run builds -- retry) never writes the profile.
-      setItem(this.tableName, participantKey(participantId), { changeRequestsUsed: num(used + 1) }, {
-        expression:
-          used === 0
-            ? "#step = :building AND (attribute_not_exists(#changeRequestsUsed) OR (#changeRequestsUsed = :used AND #changeRequestsUsed < :cap))"
-            : "#step = :building AND #changeRequestsUsed = :used AND #changeRequestsUsed < :cap",
-        names: { "#step": "step" },
-        values: { ":building": str("building"), ":used": num(used), ":cap": num(cap) },
-      }),
+      // only below the cap (ticket 3.29: no cap condition when the cap is NO_CHANGE_LIMIT). A retry of the build (npm run
+      // builds -- retry) never writes the profile.
+      setItem(this.tableName, participantKey(participantId), { changeRequestsUsed: num(used + 1) }, changeCountCondition(used, cap)),
       // Nothing of theirs is running: the build the change follows is live (or a change build that failed).
       {
         ConditionCheck: {
@@ -1275,4 +1269,21 @@ export class DynamoConversationStore implements ConversationStore {
       { add: { inputTokens: num(usage.inputTokens), outputTokens: num(usage.outputTokens), costUsd: num(usage.costUsd) } },
     );
   }
+}
+
+/**
+ * Ticket 3.6 (3.29): the profile condition of a counted change: the step, exactly `used` changes so far (none stored when
+ * 0) and, unless the cap is NO_CHANGE_LIMIT, fewer than the cap.
+ */
+export function changeCountCondition(used: number, cap: number): { expression: string; names: Record<string, string>; values: Record<string, AttributeValue> } {
+  const limited = cap !== NO_CHANGE_LIMIT;
+  const below = limited ? " AND #changeRequestsUsed < :cap" : "";
+  return {
+    expression:
+      used === 0
+        ? `#step = :building AND (attribute_not_exists(#changeRequestsUsed) OR (#changeRequestsUsed = :used${below}))`
+        : `#step = :building AND #changeRequestsUsed = :used${below}`,
+    names: { "#step": "step" },
+    values: { ":building": str("building"), ":used": num(used), ...(limited ? { ":cap": num(cap) } : {}) },
+  };
 }

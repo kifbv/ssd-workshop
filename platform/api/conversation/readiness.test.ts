@@ -54,7 +54,7 @@ A log of your runs that shows this week's total distance.
 ## Data it keeps
 - Runs: date, distance in km and time.`;
 
-const LOGIN_REASON = "Your spec needs a login so each person sees only their own runs; the template has no login.";
+const PAYMENT_REASON = "Your spec asks visitors to pay for each cake by card; let them order and settle in person instead (payment).";
 
 /** Ada (nickname typed "Ada-Runner") and Bob, both at step 2 with one spec version. */
 function setup() {
@@ -106,25 +106,26 @@ const buildOf = (t: string = MINE): HttpRequest => ({ routeKey: BUILD_ROUTE, coo
 const historyOf = (t: string = MINE): HttpRequest => ({ routeKey: HISTORY_ROUTE, cookies: cookie(t) });
 const json = (res: HttpResponse): Record<string, unknown> => JSON.parse(res.body ?? "") as Record<string, unknown>;
 
-const FRENCH_REASON = "Votre spec envoie un e-mail chaque soir ; affichez plutôt les rappels sur la page de l'app (outside service).";
+const FRENCH_REASON = "Votre spec fait payer chaque gâteau par carte ; laissez plutôt commander et régler en personne (payment).";
 
 describe("parseReadinessAnswer", () => {
   it("WHEN the check refuses a spec written in French THEN its French reasons are kept as written and name a problem in the agreed form (ticket 3.16, criterion 6)", () => {
-    const reasons = [FRENCH_REASON, "Votre spec demande un programme qui tourne la nuit sur un ordinateur à vous (server)", "Le calcul des points reste à décider (Open Question)."];
+    const reasons = [FRENCH_REASON, "Votre spec contient la valeur d'une clé : retirez-la et tapez-la dans le formulaire Secrets (secret value)", "Le calcul des points reste à décider (Open Question)."];
     const parsed = parseReadinessAnswer(JSON.stringify({ verdict: "not-ready", reasons }));
     expect(parsed).toEqual({ verdict: "not-ready", reasons });
-    expect(parsed.reasons.map(readinessProblem)).toEqual(["outside service", "server", "open question"]);
+    expect(parsed.reasons.map(readinessProblem)).toEqual(["payment", "secret value", "open question"]);
   });
 
-  it("reads the problem from the agreed form at the end, else from an English word, else none", () => {
+  it("reads the problem from the agreed form at the end, else from an English word, else none (ticket 3.29: payment, open question, secret value)", () => {
+    expect(READINESS_PROBLEMS).toEqual(["payment", "open question", "secret value"]);
     for (const problem of READINESS_PROBLEMS) expect(readinessProblem(`Texte en français (${problem})`)).toBe(problem);
-    expect(readinessProblem(LOGIN_REASON)).toBe("login");
-    expect(readinessProblem("Your spec sends emails: that needs an outside service.")).toBe("outside service");
-    // The bracket must be one of the five, at the end.
-    expect(readinessProblem("Votre spec demande une connexion (connexion)")).toBeUndefined();
-    expect(readinessProblem("Votre spec demande un serveur")).toBeUndefined();
-    expect(readinessProblem("(server) Votre spec demande un programme de nuit")).toBe("server");
-    expect(readinessProblem("Votre spec (serveur) demande un programme de nuit")).toBeUndefined();
+    expect(readinessProblem(PAYMENT_REASON)).toBe("payment");
+    expect(readinessProblem("Your spec holds a secret value: remove it and use the Secrets form.")).toBe("secret value");
+    // The bracket must be one of the three, at the end: the problems of readiness-v6 are no longer named.
+    for (const gone of ["login", "outside service", "server"]) expect(readinessProblem(`Your spec needs a thing (${gone})`)).toBeUndefined();
+    expect(readinessProblem("Votre spec demande un paiement (paiement)")).toBeUndefined();
+    expect(readinessProblem("(payment) Votre spec fait payer")).toBe("payment");
+    expect(readinessProblem("Votre spec (paiement) fait payer")).toBeUndefined();
   });
 
   it("reads ready, not-ready with reasons (one line each, at most 5), and anything else as unreadable", () => {
@@ -151,70 +152,41 @@ describe("parseReadinessAnswer", () => {
       maxTokens: 600,
       temperature: 0,
     });
-    for (const word of ["login", "payment", "outside service", "open question", "strict JSON"]) expect(READINESS_SYSTEM_PROMPT).toContain(word);
+    for (const word of ["payment", "open question", "secret value", "strict JSON"]) expect(READINESS_SYSTEM_PROMPT).toContain(word);
   });
 
-  it("lets a spec read from a free public service that needs no key, and still refuses keys, accounts, sending and AI (readiness-v2, ticket 2.14)", () => {
-    expect(READINESS_PROMPT_VERSION).toBe("readiness-v6");
-    expect(READINESS_SYSTEM_PROMPT).toContain("information read from a free public service that needs no key and no account");
-    for (const service of ["Wikipedia", "Open Library", "Open-Meteo", "Frankfurter", "TVMaze", "REST Countries"]) expect(READINESS_SYSTEM_PROMPT).toContain(service);
-    expect(READINESS_SYSTEM_PROMPT).toContain(
-      "outside service: a service that needs a key, a password, an account or a sign-in with another site, or that costs money; sending anything out: emails, text messages, push notifications or other notifications, sharing to social media; AI other than the workshop's four AI tasks above",
-    );
-    expect(READINESS_SYSTEM_PROMPT).not.toContain("anything from another website or service");
-  });
-
-  it("states the data API's room as 10 MB per app (readiness-v4, ticket 3.17)", () => {
-    expect(READINESS_PROMPT_VERSION).toBe("readiness-v6");
-    expect(READINESS_SYSTEM_PROMPT).toContain("kept by the workshop's own small storage service: up to 10 MB per app, shared by everyone");
-    expect(READINESS_SYSTEM_PROMPT).not.toContain("1 MB");
+  it("builds any idea and is not ready only for a payment, an open question or a secret value written in the spec (readiness-v7, ticket 3.29)", () => {
+    expect(READINESS_PROMPT_VERSION).toBe("readiness-v7");
+    for (const part of [
+      "any number of screens, on one page or on several pages, and a spec of any length",
+      'a background picture or photo, drawings, fonts, animations (the "## Look" section)',
+      "its own sign-in or accounts, so each person keeps their own private data, personal details included",
+      'work run by the workshop away from the page (the "## Server" section): sending emails, work on a schedule or in the background, reading or scraping other websites',
+      'any outside service or website, free or paid, with or without a key, a password or an account: each key or password is named in the "## Secrets" section',
+      "emails sent from the workshop's own sender to colleagues",
+      "AI for anything: a chat, writing or rewriting texts, answering questions",
+      "photos, voice messages, videos and any other files",
+      "anything loaded from the web",
+    ]) {
+      expect(READINESS_SYSTEM_PROMPT).toContain(part);
+    }
+    expect(READINESS_SYSTEM_PROMPT).toContain("The spec is not ready only for these problems:");
+    expect(READINESS_SYSTEM_PROMPT).toContain("payment: the app takes money");
+    expect(READINESS_SYSTEM_PROMPT).toContain("the reason suggests the same app without payments");
+    expect(READINESS_SYSTEM_PROMPT).toContain("open question: the spec leaves a decision to be made later");
+    expect(READINESS_SYSTEM_PROMPT).toContain("secret value: the spec contains what looks like the value of a key, a password or a token");
+    expect(READINESS_SYSTEM_PROMPT).toContain("The reason tells the participant to remove the value from the spec and type it in the Secrets form on the workshop page instead. It never repeats the value, not even in quotes or in part");
+    expect(READINESS_SYSTEM_PROMPT).toContain("a login, a server, an outside service, emails, AI, videos, scraping, a big app or a secret that is only named are never problems");
+    expect(READINESS_SYSTEM_PROMPT).toContain("A kind of service named without its brand (a music service, a weather service, a market data service) is not an open question");
+    // Personal data is allowed now; inventing it is still not the readiness check's business to forgive.
+    expect(READINESS_SYSTEM_PROMPT).not.toContain("Business cards are the exception");
+    for (const gone of ["four AI tasks", "free public service that needs no key", "is not a login problem", "up to 500 MB"]) expect(READINESS_SYSTEM_PROMPT).not.toContain(gone);
     expect(READINESS_SYSTEM_PROMPT).toContain("when one part of the spec has two problems, write two reasons, one bracket each");
-  });
-
-  it("knows apps take, keep and show photos and voice messages, and still refuses videos as a server (readiness-v5, ticket 3.20)", () => {
-    expect(READINESS_PROMPT_VERSION).toBe("readiness-v6");
-    expect(READINESS_SYSTEM_PROMPT).toContain("photos taken with the phone's camera or picked from the phone, and voice messages recorded with the phone (up to 5 minutes each)");
-    expect(READINESS_SYSTEM_PROMPT).toContain("up to 500 MB of photos and voice messages per app");
-    expect(READINESS_SYSTEM_PROMPT).toContain("everyone who opens the app's address can see the photos and hear the recordings");
-    expect(READINESS_SYSTEM_PROMPT).toContain("up to 10 MB per app");
-    // The workshop's own sign-in to save (3.24) is built in, so a spec naming it is not a login problem.
-    expect(READINESS_SYSTEM_PROMPT).toContain("the workshop's own sign-in to save, which every app already has, is not a login problem");
-    expect(READINESS_SYSTEM_PROMPT).toContain("server: a server or database of its own, programs running in the background or on a schedule when nobody has the page open, videos");
-    expect(READINESS_SYSTEM_PROMPT).toContain("files other than photos and voice messages");
-    expect(READINESS_SYSTEM_PROMPT).not.toContain("uploads of large files or videos");
-    expect(READINESS_SYSTEM_PROMPT).toContain("a spec that keeps its data, photos or voice messages in the app");
-  });
-
-  it("knows the workshop's four AI tasks and refuses every other AI as an outside service (readiness-v6, ticket 3.23)", () => {
-    expect(READINESS_PROMPT_VERSION).toBe("readiness-v6");
-    expect(READINESS_SYSTEM_PROMPT).toContain(
-      "the workshop's AI, for four tasks only: suggest tags for a photo, read named fields from a photo (for example the shop, date and total of a receipt, or the text of a label), sort a text into categories, and turn a voice recording into text",
-    );
-    // The 3.22 rule (shown for the visitor to accept), the 3.24 sign-in and the admin switch.
-    expect(READINESS_SYSTEM_PROMPT).toContain("shown to the person, who keeps or changes it before it is saved");
-    expect(READINESS_SYSTEM_PROMPT).toContain("AI tasks need the workshop's own sign-in, like saving, and the workshop can switch them off");
-    expect(READINESS_SYSTEM_PROMPT).toContain("the app still works without them");
-    // Answer 7's CHANGED rule: "AI or chat services" became "AI other than these tasks".
-    expect(READINESS_SYSTEM_PROMPT).not.toContain("AI or chat services");
-    expect(READINESS_SYSTEM_PROMPT).toContain(
-      "AI other than the workshop's four AI tasks above: a chat or chatbot, answering free questions, writing or rewriting texts, reading business cards or other people's contact details from a photo",
-    );
-    // Do not invent problems: a spec silent on the AI being off is not an open question.
-    expect(READINESS_SYSTEM_PROMPT).toContain("A spec that does not say what happens when the AI is not available is not an open question");
-    expect(READINESS_SYSTEM_PROMPT).toContain("uses the workshop's AI only for these four tasks");
-    // Run 1 (e1232d8) let a business-card reader through as a fields-from-a-photo task: named as the exception.
-    expect(READINESS_SYSTEM_PROMPT).toContain("Business cards are the exception to reading fields from a photo: a spec whose AI reads a business card, or people's names, phone numbers or email addresses from a photo, is not ready (outside service)");
-    // Try 1's reason said to type the contacts in by hand, which the 3.16 guardrail declines (other people's contact
-    // details): the reason must suggest a version that keeps none.
-    expect(READINESS_SYSTEM_PROMPT).toContain(
-      "its reason suggests a version that keeps no contact details (for example the companies met and notes about each meeting, without names, phone numbers, email addresses or photos of the cards), never typing the contacts in",
-    );
-    expect(READINESS_SYSTEM_PROMPT).not.toContain("typing them in by hand");
   });
 
   it("asks for reasons in the participant's language, each ending with the problem's English word in brackets (readiness-v3, ticket 3.16)", () => {
     expect(READINESS_SYSTEM_PROMPT).toContain("Write each reason in the participant's language");
-    expect(READINESS_SYSTEM_PROMPT).toContain("exactly one of: (login), (payment), (outside service), (server), (open question)");
+    expect(READINESS_SYSTEM_PROMPT).toContain("exactly one of: (payment), (open question), (secret value)");
     expect(READINESS_SYSTEM_PROMPT).toContain("Keep that bracket in English whatever language the reason is in");
     // A quoted message inside a reason broke the JSON in the live eval (bake sale example): single quotes only.
     expect(READINESS_SYSTEM_PROMPT).toContain("Never put double quotes inside a reason (use single quotes to quote a message)");
@@ -408,7 +380,7 @@ describe("criterion 3: WHEN the check fails THEN the step is spec, the reasons a
   it("the reasons are the reply, the approval is cleared, no build, and approving again runs a new check", async () => {
     const s = setup();
     const id = json(await s.call(approve(1)))["id"] as string;
-    s.model.push(readinessReply("not-ready", [LOGIN_REASON]));
+    s.model.push(readinessReply("not-ready", [PAYMENT_REASON]));
     expect(await s.drain()).toEqual(["not-ready"]);
     expect(s.table.profiles.get("me-1")?.step).toBe("spec");
     expect(s.table.conversations.get("me-1")?.approvedSpecVersion).toBeUndefined();
@@ -419,10 +391,10 @@ describe("criterion 3: WHEN the check fails THEN the step is spec, the reasons a
     expect(history["messages"]).toEqual(
       expect.arrayContaining([
         { id, author: "participant", text: READINESS_REQUEST, step: "approved", status: "done" },
-        { id: `${id}-r`, author: "assistant", text: notReadyReply([LOGIN_REASON]), step: "approved" },
+        { id: `${id}-r`, author: "assistant", text: notReadyReply([PAYMENT_REASON]), step: "approved" },
       ]),
     );
-    expect(notReadyReply([LOGIN_REASON])).toContain(`- ${LOGIN_REASON}`);
+    expect(notReadyReply([PAYMENT_REASON])).toContain(`- ${PAYMENT_REASON}`);
     // The version shows as not approved any more, and the participant can talk and approve again.
     expect(json(await s.call({ routeKey: SPEC_ROUTE, cookies: cookie(MINE) }))).toMatchObject({ version: 1, approved: false });
     const again = await s.call(approve(1));
@@ -483,7 +455,7 @@ describe("criterion 4: WHEN the check's tokens are spent THEN they are added to 
   it("adds the tokens of a pass and of a fail, and of a check whose final write failed for good", async () => {
     const s = setup();
     await s.call(approve(1));
-    s.model.push(readinessReply("not-ready", [LOGIN_REASON], { input: 1000, output: 100 }));
+    s.model.push(readinessReply("not-ready", [PAYMENT_REASON], { input: 1000, output: 100 }));
     await s.drain();
     expect(s.table.usage.get("me-1")).toEqual(usageOf({ inputTokens: 1000, outputTokens: 100 }));
     await s.call(approve(1));

@@ -394,6 +394,9 @@ paths:
   alternative for that case (a version that keeps no contact details, and no photo of the card either: the model offered
   one for reference) and give the eval case `avoids` for the forbidden fallback as phrases; readiness examples take
   `avoids` too (checked on every reason). Check new `avoids` against earlier logged replies that should fail them.
+- A checker prompt told "never repeat a secret's value" still quotes it to name what is wrong (3.29 readiness run 1):
+  say "not even in quotes or in part: call it by its name", and give the eval case the value itself as `avoids`. A checker
+  told "do not invent problems" still invents an open question when a service is named only by its kind: say so.
 - Bedrock Converse tool schemas (ticket 3.21): property names must match `^[a-zA-Z0-9_-]{1,64}$`, so names an app
   chooses (read-photo's fields) go to the model as `f1`..`fn` and are mapped back; force the tool with `toolChoice`,
   set `temperature: 0`, and check the tool input against the request (never trust an enum to hold). A per-call budget

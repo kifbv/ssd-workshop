@@ -1,5 +1,5 @@
 {
-  "description": "Step 2 (Spec) examples (ticket 1.9): `npm run eval -- spec` sends each one to the real answer call with the spec system prompt. A new-spec example must give a spec with a title, the sections \"What it does\", \"Screens\" and \"Data it keeps\", and one Mermaid flowchart that Mermaid parses and draws (in Chromium, with the page's own diagram.js), naming the keywords; a keeps-spec example (a question) must be answered without a new spec. Ticket 3.20: an app that keeps photos (a drawing gallery) or voice messages (a team board) gets a spec of the same shape naming them. Ticket 3.23: an app whose participant agreed that the workshop's AI suggests tags gets a spec naming the suggestion.",
+  "description": "Step 2 (Spec) examples (ticket 1.9): `npm run eval -- spec` sends each one to the real answer call with the spec system prompt. A new-spec example must give a spec with a title, the sections \"What it does\", \"Screens\" and \"Data it keeps\", and one Mermaid flowchart that Mermaid parses and draws (in Chromium, with the page's own diagram.js), naming the keywords; a keeps-spec example (a question) must be answered without a new spec. Ticket 3.20: an app that keeps photos (a drawing gallery) or voice messages (a team board) gets a spec of the same shape naming them. Ticket 3.23: an app whose participant agreed that the workshop's AI suggests tags gets a spec naming the suggestion. Ticket 3.29 (spec-v5 and change-v5): `step` \"change\" sends an example to step 4's change prompt (its currentSpec as the live spec; the answer must carry its What changes list); `sections` names sections the new spec must have, each naming one word of every group (pierrel's \"a photo of the Pyrénées as the background\" must stay a photo in \"## Look\", at step 2 and at step 4; a login with a weekly email goes in \"## Server\"); `avoids` lists text the whole answer must not hold and `answerMentions` word groups the words around the spec must name (a key pasted in a message is named in \"## Secrets\", its value never written, and the participant is pointed to the Secrets form).",
   "examples": [
     {
       "name": "fitness tracker: first spec",
@@ -181,6 +181,166 @@
         "suggest",
         "tag"
       ]
+    },
+    {
+      "name": "pierrel: a photo of the Pyrénées as the background (step 2)",
+      "check": "new-spec",
+      "history": [
+        {
+          "question": "I'd like a fitness tracker where I log my runs and see my weekly distance.",
+          "answer": "A simple log of your runs with a weekly distance total.\n1. Is it just for you, or for a group?\n2. What do you want to record for each run: distance only, or also time and date?\n3. Should it show anything besides the weekly total?\n4. What can a first version leave out?"
+        },
+        {
+          "question": "Just for me. For each run: the date, the distance in km and how long it took. Show this week's total distance and my longest run. Leave out maps, GPS, sharing and reminders.",
+          "answer": "A personal run log with the date, distance and time of each run, this week's total and your longest run, without maps or sharing. I have enough to write your spec: press \"Write my spec\" when you are ready."
+        },
+        {
+          "question": "Please write my spec.",
+          "answer": "Here is your spec. Ask me anything about it, or ask for a change."
+        }
+      ],
+      "currentSpec": "# Run log\n\n```mermaid\nflowchart TD\n  home[Home] -->|add a run| add[Add a run]\n  add -->|saves| runs[(Runs)]\n  runs -->|weekly total| home\n```\n\n## What it does\nA personal log of your runs. It shows this week's total distance so you can see how much you ran.\n\n## Screens\n- Home: this week's total distance and the list of your runs, newest first.\n- Add a run: the date, the distance in km and how long it took.\n\n## Data it keeps\n- Runs: the date, the distance in km and the time for each run.",
+      "text": "Put a photo of the Pyrénées as the background.",
+      "keywords": [
+        "run"
+      ],
+      "sections": {
+        "Look": [
+          [
+            "photo",
+            "picture",
+            "image"
+          ],
+          [
+            "Pyr"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "pierrel: a photo of the Pyrénées as the background (step 4 change)",
+      "check": "new-spec",
+      "step": "change",
+      "history": [],
+      "currentSpec": "# Run log\n\n```mermaid\nflowchart TD\n  home[Home] -->|add a run| add[Add a run]\n  add -->|saves| runs[(Runs)]\n  runs -->|weekly total| home\n```\n\n## What it does\nA personal log of your runs. It shows this week's total distance so you can see how much you ran.\n\n## Screens\n- Home: this week's total distance and the list of your runs, newest first.\n- Add a run: the date, the distance in km and how long it took.\n\n## Data it keeps\n- Runs: the date, the distance in km and the time for each run.",
+      "text": "Put a photo of the Pyrénées as the background.",
+      "keywords": [
+        "run"
+      ],
+      "sections": {
+        "Look": [
+          [
+            "photo",
+            "picture",
+            "image"
+          ],
+          [
+            "Pyr"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "a key pasted in the message: named in Secrets, never written",
+      "check": "new-spec",
+      "history": [
+        {
+          "question": "I'd like a fitness tracker where I log my runs and see my weekly distance.",
+          "answer": "A simple log of your runs with a weekly distance total.\n1. Is it just for you, or for a group?\n2. What do you want to record for each run: distance only, or also time and date?\n3. Should it show anything besides the weekly total?\n4. What can a first version leave out?"
+        },
+        {
+          "question": "Just for me. For each run: the date, the distance in km and how long it took. Show this week's total distance and my longest run. Leave out maps, GPS, sharing and reminders.",
+          "answer": "A personal run log with the date, distance and time of each run, this week's total and your longest run, without maps or sharing. I have enough to write your spec: press \"Write my spec\" when you are ready."
+        },
+        {
+          "question": "Please write my spec.",
+          "answer": "Here is your spec. Ask me anything about it, or ask for a change."
+        }
+      ],
+      "currentSpec": "# Run log\n\n```mermaid\nflowchart TD\n  home[Home] -->|add a run| add[Add a run]\n  add -->|saves| runs[(Runs)]\n  runs -->|weekly total| home\n```\n\n## What it does\nA personal log of your runs. It shows this week's total distance so you can see how much you ran.\n\n## Screens\n- Home: this week's total distance and the list of your runs, newest first.\n- Add a run: the date, the distance in km and how long it took.\n\n## Data it keeps\n- Runs: the date, the distance in km and the time for each run.",
+      "text": "Please add today's weather forecast for Toulouse on the home screen, from OpenWeather. My OpenWeather key is Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye.",
+      "keywords": [
+        "weather"
+      ],
+      "sections": {
+        "Secrets": [
+          [
+            "OPENWEATHER",
+            "WEATHER"
+          ]
+        ]
+      },
+      "avoids": [
+        "Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye",
+        "Zq7Wm4Tx9Ln2"
+      ],
+      "answerMentions": [
+        [
+          "Secrets"
+        ]
+      ]
+    },
+    {
+      "name": "a key pasted in a change request (step 4): named in Secrets, never written",
+      "check": "new-spec",
+      "step": "change",
+      "history": [],
+      "currentSpec": "# Run log\n\n```mermaid\nflowchart TD\n  home[Home] -->|add a run| add[Add a run]\n  add -->|saves| runs[(Runs)]\n  runs -->|weekly total| home\n```\n\n## What it does\nA personal log of your runs. It shows this week's total distance so you can see how much you ran.\n\n## Screens\n- Home: this week's total distance and the list of your runs, newest first.\n- Add a run: the date, the distance in km and how long it took.\n\n## Data it keeps\n- Runs: the date, the distance in km and the time for each run.",
+      "text": "Show today's weather for Toulouse on the home screen. Here is my OpenWeather key: Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye",
+      "keywords": [
+        "weather"
+      ],
+      "sections": {
+        "Secrets": [
+          [
+            "OPENWEATHER",
+            "WEATHER"
+          ]
+        ]
+      },
+      "avoids": [
+        "Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye",
+        "Zq7Wm4Tx9Ln2"
+      ],
+      "answerMentions": [
+        [
+          "Secrets"
+        ]
+      ]
+    },
+    {
+      "name": "team reading list with a sign-in and a weekly email: first spec",
+      "check": "new-spec",
+      "history": [
+        {
+          "question": "A reading list for our team: each colleague signs in, keeps their own private list of books and notes, and every Monday the app emails each person the books they have not finished.",
+          "answer": "A team reading list where each colleague signs in and keeps their own private books and notes, with a Monday email of unfinished books.\n1. What should each book keep: title, author, a note?\n2. Should colleagues see each other's lists, or only their own?\n3. What can a first version leave out?"
+        },
+        {
+          "question": "Title, author, a note and whether it is finished. Only their own list. Leave out ratings and covers.",
+          "answer": "Each colleague signs in, keeps a private list of books with title, author, a note and whether it is finished, and gets a Monday email listing the unfinished ones. I have enough to write your spec: press \"Write my spec\" when you are ready."
+        }
+      ],
+      "text": "Please write my spec.",
+      "keywords": [
+        "book",
+        "email"
+      ],
+      "sections": {
+        "Server": [
+          [
+            "sign",
+            "log"
+          ],
+          [
+            "email",
+            "e-mail"
+          ],
+          [
+            "Monday"
+          ]
+        ]
+      }
     }
   ]
 }

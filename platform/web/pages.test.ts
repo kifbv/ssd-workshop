@@ -847,6 +847,23 @@ const SPEC_2 = SPEC_1.replace("- Add a run: date, distance and time.", "- Add a 
   "runs -->|weekly total| home",
   "runs -->|weekly total| home\n  runs -->|longest| longest[Longest run]",
 );
+/** Ticket 3.29: a spec with the three optional sections, after the required ones. */
+const SPEC_OPTIONAL = `${SPEC_1}
+
+## Look
+- Background: a photo of the Pyrénées.
+
+## Server
+- Every Monday at 8, the workshop emails the week's total to the team.
+
+## Secrets
+- STRAVA_KEY: the key of your Strava account, to read your runs.`;
+const OPTIONAL_HEADINGS = ["What it does", "Screens", "Data it keeps", "Look", "Server", "Secrets"];
+const OPTIONAL_ITEMS = [
+  "Background: a photo of the Pyrénées.",
+  "Every Monday at 8, the workshop emails the week's total to the team.",
+  "STRAVA_KEY: the key of your Strava account, to read your runs.",
+];
 const CLARIFY_DONE: MockMessage[] = [
   { id: "m1", author: "participant", text: "A run log", status: "done", step: "clarify" },
   { id: "m1-r", author: "assistant", text: QUESTIONS, step: "clarify" },
@@ -972,6 +989,22 @@ async function expectDiagramPicture(viewportWidth: number): Promise<void> {
 }
 
 describe("step 2: Spec and approval (ticket 1.9)", () => {
+  it("ticket 3.29 criterion 7: WHEN step 2 shows a spec with Look, Server and Secrets THEN each renders under its heading, after the three required ones", async () => {
+    const api = fakeSpecApi("spec", [SPEC_OPTIONAL]);
+    await mockApi(api.handlers);
+    await page.setViewportSize(PHONE);
+    await page.goto(origin);
+    await expect.poll(() => screen("spec").isVisible()).toBe(true);
+    await expect.poll(() => page.locator("#spec-sections h4").allTextContents()).toEqual(OPTIONAL_HEADINGS);
+    const items = await page.locator("#spec-sections li").allTextContents();
+    expect(items.slice(-3)).toEqual(OPTIONAL_ITEMS);
+    // Each item sits right after its own heading.
+    for (const [heading, item] of [["Look", OPTIONAL_ITEMS[0]], ["Server", OPTIONAL_ITEMS[1]], ["Secrets", OPTIONAL_ITEMS[2]]] as const) {
+      expect(await page.locator(`#spec-sections h4:text-is("${heading}") + ul li`).allTextContents()).toEqual([item]);
+    }
+    await expectNoSideScroll(PHONE.width);
+  }, 30_000);
+
   it("WHEN the spec is shown THEN the diagram is drawn as a picture at laptop and phone widths, above the sections (criterion 3)", async () => {
     const api = fakeSpecApi();
     const calls = await mockApi(api.handlers);
@@ -1905,6 +1938,8 @@ function fakeStepFour(used = 1) {
     live: 1,
     liveText: SPEC_1,
     editAnswer: undefined as Reply | undefined,
+    /** Ticket 3.29: the proposed version's text. */
+    proposedText: SPEC_2,
   };
   const lastMessage = () => must(convo.state.messages.at(-1));
   const handlers: Record<string, Handler> = {
@@ -1933,7 +1968,7 @@ function fakeStepFour(used = 1) {
       const version = Number(new URLSearchParams(call.search).get("version"));
       if (version === step4.live) return { status: 200, body: { version, text: step4.liveText, createdAt: "x", approved: true } };
       if (step4.proposed === undefined || version !== step4.proposed) return { status: 404, body: { message: "Not found." } };
-      return { status: 200, body: { version, text: SPEC_2, createdAt: "x", approved: false, whatChanges: step4.whatChanges } };
+      return { status: 200, body: { version, text: step4.proposedText, createdAt: "x", approved: false, whatChanges: step4.whatChanges } };
     },
     "POST /api/conversation/messages": (call) => {
       if (step4.used >= step4.cap) return { status: 409, body: { reason: "no-changes-left", message: "You've used your 5 changes." } };
@@ -2013,6 +2048,26 @@ async function openStepFour(): Promise<void> {
 }
 
 describe("step 4: change requests (ticket 3.8)", () => {
+  it("ticket 3.29 criterion 7: WHEN step 4 shows a spec update with Look, Server and Secrets THEN each renders under its heading", async () => {
+    const api = fakeStepFour(1);
+    api.step4.proposedText = SPEC_OPTIONAL;
+    await mockApi(api.handlers);
+    await openStepFour();
+    await page.getByRole("textbox", { name: "Describe a change" }).fill("Put a photo of the Pyrénées as the background");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => api.convo.state.pendingId).toBe("m1");
+    await settle();
+    api.propose();
+    await pollAfter(2000);
+    await expect.poll(() => page.locator("#proposal").isVisible()).toBe(true);
+    await page.locator("#proposal-spec summary").click();
+    expect(await page.locator("#proposal-spec-body h5").allTextContents()).toEqual(OPTIONAL_HEADINGS);
+    for (const [heading, item] of [["Look", OPTIONAL_ITEMS[0]], ["Server", OPTIONAL_ITEMS[1]], ["Secrets", OPTIONAL_ITEMS[2]]] as const) {
+      expect(await page.locator(`#proposal-spec-body h5:text-is("${heading}") + ul li`).allTextContents()).toEqual([item]);
+    }
+    await expectNoSideScroll();
+  }, 30_000);
+
   it("criterion 1: WHEN the app is live with changes left THEN step 4 shows the count, three suggestions and the text box, the change loop diagram first in Behind the scenes, at 375 px", async () => {
     const api = fakeStepFour(1);
     api.convo.state.budgetLeft = 3.2;

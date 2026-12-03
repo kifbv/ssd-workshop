@@ -101,70 +101,60 @@ describe("the ready marker (clarify-v2 and later)", () => {
   });
 
   it("asks for numbered questions about a new idea, follows a changed idea and names the marker in the prompt", () => {
-    expect(CLARIFY_PROMPT_VERSION).toBe("clarify-v7");
+    expect(CLARIFY_PROMPT_VERSION).toBe("clarify-v8");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("3 to 5 questions as a numbered list");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("drop the old idea completely");
     expect(CLARIFY_SYSTEM_PROMPT).toContain(`end your reply with this exact line on its own: ${READY_MARKER}`);
     expect(CLARIFY_SYSTEM_PROMPT).toContain('"Write my spec"');
   });
 
-  it("welcomes free keyless services, explains the keyed or paid ones kindly and keeps going (clarify-v4, ticket 2.14)", () => {
-    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("Apps cannot reach other websites or services");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Apps can show information from free public services that need no key");
-    for (const service of ["Wikipedia", "Open Library", "Open-Meteo", "Frankfurter", "TVMaze", "REST Countries"]) expect(CLARIFY_SYSTEM_PROMPT).toContain(service);
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Apps cannot use services that need a key, an account or a sign-in, or that cost money");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("suggest a free service that needs no key or that people type the information in themselves");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never send them away or stop because of it.");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never ask technical questions about services, addresses, keys or APIs");
+  it("helps shape any idea: outside services with or without keys, named by account only, never a technical question (clarify-v8, ticket 3.29; was clarify-v4's keyless services only)", () => {
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Any idea is welcome");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never turn an idea down or make it smaller because of how it would be built");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("use any outside service (free or paid, with or without a key or an account)");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("you may ask in one of your numbered questions which account or service they want to use, by its name only");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never ask about addresses, APIs or other technical details");
+    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("Apps cannot use services that need a key");
+    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("too big");
+    // Infrastructure is on-path: the workshop runs what the app needs.
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("say in one short sentence that the workshop provides and runs what the app needs");
   });
 
-  it("tells the real storage facts, offers an in-page version of sending ideas and replies in the participant's language (clarify-v5, ticket 3.16)", () => {
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("offer a version people read on the app's own page instead");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("a message board on the page");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never ask for email addresses, phone numbers or contact lists");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("the workshop keeps it for the app, in the workshop's own storage, and everyone who has the app's link");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Nothing stays only on the participant's phone or browser");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never promise that anything stays on their phone");
+  it("sends secret values to the Secrets form and never repeats them (clarify-v8, ticket 3.29)", () => {
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("its key or password will go in the Secrets form on the workshop page, never in this chat");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("never repeat it, not even in part: tell them to type it in the Secrets form on the workshop page instead, where it never goes through the AI");
+  });
+
+  it("knows apps send emails to colleagues, keep data per person behind a sign-in, and never take money (clarify-v8, ticket 3.29; was clarify-v5's in-page version)", () => {
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("apps can send emails from the workshop's own sender to colleagues on the workshop's list or with the company's email address, up to 50 a day");
+    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("offer a version people read on the app's own page instead");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never ask for anyone's email address or phone number in the chat");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("the workshop keeps it for the app, in the workshop's own storage; nothing stays only on the participant's phone or browser");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Without a sign-in of its own, everyone who has the app's link (its address) sees the same information and can change it; with one, each person sees and keeps their own");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never promise that anything stays only on their phone");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("The one thing apps never do is take money");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("offer the same app without payments");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("always reply in the language the participant writes in");
     expect(CLARIFY_SYSTEM_PROMPT).not.toContain("plain English");
-    // Everything clarify-v4 said about services stays (checked above), and still no technical talk.
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("never discuss servers, hosting, programming languages or code");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never discuss hosting, programming languages or code");
   });
 
-  it("knows apps keep photos and voice messages, not videos, and reminds once about people and confidential papers (clarify-v6, ticket 3.20)", () => {
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("apps can take a photo with the phone's camera or pick one from the phone, and record a voice message with the phone (up to 5 minutes)");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("everyone who has the app's link can see the photos and hear the recordings");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Apps cannot keep videos");
+  it("knows apps keep photos, voice messages and videos, and reminds once about people and confidential papers (clarify-v8; 3.20's reminder kept)", () => {
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("apps can take a photo with the phone's camera or pick one from the phone, record voice messages and keep videos and other files");
+    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("Apps cannot keep videos");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("your reply must say, right after your restatement, in one short sentence in the participant's language, that anyone with the app's link can see the photos, so it is best not to photograph people or confidential papers");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("never say it needs a login or personal accounts of its own (the workshop's own sign-in to save is already built in)");
-    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("never say it needs a sign-in");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("never say it needs a login of its own unless they ask for privacy");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("if an earlier reply already said it, do not say it again");
-    // The storage facts of clarify-v5 stay.
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("Nothing stays only on the participant's phone or browser");
-    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("plain English");
   });
 
-  it("may offer the workshop's four AI tasks, as suggestions the person keeps or changes, and nothing else with AI (clarify-v7, ticket 3.23)", () => {
-    expect(CLARIFY_SYSTEM_PROMPT).toContain(
-      "apps may use it for four tasks only: suggest tags for a photo, read named fields from a photo (a receipt's shop, date and total, a label's text), sort a text into categories, and turn a voice recording into text",
-    );
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("the person sees the suggestion and keeps or changes it before it is saved");
-    // Run 1 (3cb7d0b): "you may offer this" let a tagged gallery go without the offer.
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("offer it in one of your numbered questions");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("offer it only once, and when they say no, the app has no AI");
+  it("lets apps use AI for anything, may offer it once, and still never asks about small details or looks (clarify-v8, ticket 3.29; was clarify-v7's four tasks)", () => {
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("AI: apps may use AI for anything");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("Should the AI suggest tags for each photo, which you can keep or change?");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("no chat or chatbot, no writing or rewriting texts, no answering free questions, and it never reads business cards or other people's contact details");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("when the AI is not available, people type it themselves");
-    // Try 1 suggested "details people type in" for business cards too, which the 3.16 guardrail declines (other people's
-    // contact details): typed details are for receipts and labels; contact details get a version that keeps none.
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("or details from receipts or labels that people type in");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain(
-      "For business cards or other people's contact details, never suggest typing them in: suggest a version that keeps no contact details, for example the companies met and notes about each meeting, without names, phone numbers, email addresses or photos of the cards",
-    );
-    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("or details people type in)");
-    // 3.20's lessons stay: no sign-in claim of its own, the photo reminder and the storage facts.
-    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("never say it needs a sign-in");
-    expect(CLARIFY_SYSTEM_PROMPT).toContain("it is best not to photograph people or confidential papers");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("offer it only once, and when they say no, the app has no AI");
+    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("four tasks only");
+    expect(CLARIFY_SYSTEM_PROMPT).not.toContain("business cards");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never ask about small details (units, the first day of the week, whether old entries are kept, wording, colours, looks, sorting, edge cases)");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never invent personal data about real people");
   });
 
   it("treats a reply that is only the marker as empty (the worker then fails it with the neutral reply)", async () => {
@@ -179,7 +169,7 @@ describe("the ready marker (clarify-v2 and later)", () => {
     const replies = [...must(s.table.replies.get("me-1")).values()];
     expect(replies.map((r) => r.offersSpec)).toEqual([undefined, true]);
     expect(replies[1]?.text).not.toContain("READY");
-    expect(replies.map((r) => r.promptVersion)).toEqual(["clarify-v7", "clarify-v7"]);
+    expect(replies.map((r) => r.promptVersion)).toEqual(["clarify-v8", "clarify-v8"]);
     // The history sent to the model holds the stored text, never the marker.
     s.model.push(verdictReply("on-path"), { text: "Sure.", inputTokens: 1, outputTokens: 1 });
     await s.call(send("one more thing"));
@@ -206,14 +196,14 @@ describe("criterion 4: GET /api/conversation shows the conversation so far", () 
         { id: `${second}-r`, author: "assistant", text: parseReadyMarker(OFFER).text, step: "clarify", offersSpec: true },
       ],
       // Ticket 3.3: the $5 budget less the four calls' few cents, rounded down to whole cents.
-      budgetLeft: 4.99,
+      budgetLeft: 9.99,
     });
     expect(s.logs.at(-1)).toEqual({ event: "conversation", route: "history", outcome: "ok" });
   });
 
   it("names the message in flight while it is pending or flagged, so the page polls it or shows the facilitator notice", async () => {
     const s = setup();
-    expect(json(await s.call(historyOf()))).toEqual({ step: "clarify", state: "open", messages: [], budgetLeft: 5 });
+    expect(json(await s.call(historyOf()))).toEqual({ step: "clarify", state: "open", messages: [], budgetLeft: 10 });
     const id = json(await s.call(send("a quiz about our office plants")))["id"] as string;
     expect(json(await s.call(historyOf()))).toMatchObject({ state: "open", pendingId: id, messages: [{ id, status: "pending" }] });
     s.model.push(verdictReply("flag", "", "unsure"));

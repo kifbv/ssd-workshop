@@ -4,6 +4,7 @@
 // Personal data: the list holds no participant id and no email address (the API never sends them); participants are
 // named by their nickname, which is also the handle of every action route.
 import { DASHBOARD_TEXTS, PHASE_3_TEXTS, budgetNowText } from "../../api/workshop/texts.js";
+import { NO_CHANGE_LIMIT } from "../../api/workshop/settings.js";
 import { messageOf, type ApiAnswer, type Tone } from "./flow.js";
 
 /** The brief: the dashboard asks for the list every 5 seconds while its tab is visible. */
@@ -205,10 +206,11 @@ export function buildText(row: Row): string {
 
 const dollars = (value: number): string => `$${value.toFixed(2)}`;
 
-/** "AI $1.20 of $7.00 (+$2.00 added) · Changes 2 of 5". */
+/** "AI $1.20 of $7.00 (+$2.00 added) · Changes 2 of 5", or "· Changes 2" without a limit on changes (ticket 3.29). */
 export function usageText(row: Row): string {
   const extra = row.extraBudgetUsd > 0 ? ` (+${dollars(row.extraBudgetUsd)} added)` : "";
-  return `AI ${dollars(row.spentUsd)} of ${dollars(row.budgetUsd)}${extra} · Changes ${row.changeRequestsUsed} of ${row.changeRequestsPerPerson}`;
+  const cap = row.changeRequestsPerPerson === NO_CHANGE_LIMIT ? "" : ` of ${row.changeRequestsPerPerson}`;
+  return `AI ${dollars(row.spentUsd)} of ${dollars(row.budgetUsd)}${extra} · Changes ${row.changeRequestsUsed}${cap}`;
 }
 
 /** The groups on the list, sorted, for the filter (a row without a group is not one). */

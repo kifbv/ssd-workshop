@@ -51,12 +51,12 @@ describe("admin settings routes (ticket 3.2)", () => {
     expect([...ADMIN_ROUTES]).toEqual(["GET /api/admin/settings", "PUT /api/admin/settings", "POST /api/admin/stop", "POST /api/admin/resume", "PUT /api/admin/app-ai"]);
   });
 
-  it("WHEN no SETTINGS item exists THEN the admin reads the defaults $5, 5 and 15 with Stop off", async () => {
+  it("WHEN no SETTINGS item exists THEN the admin reads the defaults $10, no change limit (0, ticket 3.29) and 15 with Stop off", async () => {
     const { deps, logs } = setup();
     const res = await handleAdminRequest(get("admin"), deps);
     expect(res.statusCode).toBe(200);
     expect(res.headers).toMatchObject({ "content-type": "application/json", "cache-control": "no-store" });
-    expect(json(res.body)).toEqual({ aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
+    expect(json(res.body)).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
     expect(logs).toEqual([{ event: "admin", route: "settings-get", outcome: "ok" }]);
   });
 
@@ -150,7 +150,7 @@ describe("admin settings routes (ticket 3.2)", () => {
     }
     expect(settings.writes).toBe(0);
     expect(BAD_SETTINGS_MESSAGE).toBe(
-      "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20) and buildsAtOnce (1 to 30), as numbers.",
+      "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20, 0 for no limit) and buildsAtOnce (1 to 30), as numbers.",
     );
   });
 
@@ -184,13 +184,13 @@ describe("global Stop and Resume (ticket 3.5)", () => {
     settings.item = { aiBudgetUsd: { N: "8" } };
     const stopped = await handleAdminRequest(post(STOP_ROUTE, "admin"), deps);
     expect(stopped.statusCode).toBe(200);
-    expect(json(stopped.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: true, appAiEnabled: false });
+    expect(json(stopped.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: false });
     expect(settings.item).toMatchObject({ stopped: { BOOL: true }, stoppedAt: { S: NOW.toISOString() }, aiBudgetUsd: { N: "8" } });
     // Pressed twice: still on, no harm.
     expect((await handleAdminRequest(post(STOP_ROUTE, "admin"), deps)).statusCode).toBe(200);
     const resumed = await handleAdminRequest(post(RESUME_ROUTE, "admin"), deps);
     expect(resumed.statusCode).toBe(200);
-    expect(json(resumed.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
+    expect(json(resumed.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
     expect(settings.item).toMatchObject({ stopped: { BOOL: false }, resumedAt: { S: NOW.toISOString() } });
     expect(logs.map((l) => [l.route, l.outcome])).toEqual([
       ["stop", "stopped"],
@@ -245,7 +245,7 @@ describe("the switch Apps may use AI (ticket 3.21)", () => {
     settings.item = { aiBudgetUsd: { N: "8" }, stopped: { BOOL: true } };
     const on = await handleAdminRequest(appAi({ enabled: true }, "admin"), deps);
     expect(on.statusCode).toBe(200);
-    expect(json(on.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: true, appAiEnabled: true });
+    expect(json(on.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: true });
     expect(settings.item["appAiChangedAt"]).toEqual({ S: NOW.toISOString() });
     const off = await handleAdminRequest(appAi({ enabled: false }, "admin"), deps);
     expect(json(off.body)).toMatchObject({ stopped: true, appAiEnabled: false });

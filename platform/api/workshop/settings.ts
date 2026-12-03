@@ -7,7 +7,10 @@ import type { AttributeValue } from "@aws-sdk/client-dynamodb";
 export interface WorkshopSettings {
   /** US dollars of AI spend per participant (conversation and builds), before any extra budget. */
   aiBudgetUsd: number;
-  /** Change requests each participant may have built (ticket 3.6). */
+  /**
+   * Change requests each participant may have built (ticket 3.6). Ticket 3.29: NO_CHANGE_LIMIT (0, the default) means no
+   * limit by count: changes are limited by the dollar budget only; 1 to 20 is a facilitator's cap.
+   */
   changeRequestsPerPerson: number;
   /** Builds running at once (ticket 3.4). */
   buildsAtOnce: number;
@@ -29,10 +32,21 @@ export interface WorkshopSettings {
 /** The three caps the admin changes with `PUT /api/admin/settings` (Stop has its own routes, ticket 3.5). */
 export type WorkshopCaps = Omit<WorkshopSettings, "stopped" | "resumedAt" | "appAiEnabled">;
 
-/** What every reader gets when the item, or one of its values, is missing: $5, 5 changes, 15 builds, Stop off, apps' AI off. */
+/** Ticket 3.29: `changeRequestsPerPerson` with this value sets no limit by count (the dollar budget still applies). */
+export const NO_CHANGE_LIMIT = 0;
+
+/** Ticket 3.29: whether a participant has used every change their cap allows (never, when the cap is NO_CHANGE_LIMIT). */
+export function changeLimitReached(used: number, cap: number): boolean {
+  return cap !== NO_CHANGE_LIMIT && used >= cap;
+}
+
+/**
+ * What every reader gets when the item, or one of its values, is missing: $10 (ticket 3.29, Franck's answer 2; was $5),
+ * no limit on changes by count (ticket 3.29; was 5), 15 builds, Stop off, apps' AI off.
+ */
 export const DEFAULT_SETTINGS: Readonly<WorkshopSettings> = Object.freeze({
-  aiBudgetUsd: 5,
-  changeRequestsPerPerson: 5,
+  aiBudgetUsd: 10,
+  changeRequestsPerPerson: NO_CHANGE_LIMIT,
   buildsAtOnce: 15,
   stopped: false,
   appAiEnabled: false,

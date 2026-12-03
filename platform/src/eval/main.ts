@@ -7,6 +7,7 @@ import { Agent, type AgentOptions } from "node:https";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { answerMessage, answerRequest } from "../../api/conversation/answer.js";
+import { changeRequest } from "../../api/conversation/change.js";
 import { extractSpec, parseSpec } from "../../api/conversation/spec.js";
 import { checkGuardrail, declineReply } from "../../api/conversation/guardrail.js";
 import { checkReadiness } from "../../api/conversation/readiness.js";
@@ -211,7 +212,11 @@ async function main(): Promise<number> {
         examples,
         async (example) => {
           // The raw answer to the same request the AI worker sends, so a wrong one can be shown and scored.
-          const { request } = answerRequest("spec", example.history, example.text, example.currentSpec);
+          // Ticket 3.29: a change-step example goes to step 4's change prompt, its current spec as the live spec.
+          const request =
+            example.step === "change" && example.currentSpec !== undefined
+              ? changeRequest(example.history, example.text, example.currentSpec, undefined)
+              : answerRequest("spec", example.history, example.text, example.currentSpec).request;
           const reply = await model.converse(request);
           const spec = extractSpec(reply.text).spec;
           const diagram = spec === undefined ? undefined : await diagrams.check(parseSpec(spec).diagram);

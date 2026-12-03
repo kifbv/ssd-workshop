@@ -25,11 +25,11 @@ const TABLE = "ssd-workshop-data";
 const KEY = { pk: { S: "SETTINGS" }, sk: { S: "SETTINGS" } };
 
 describe("DynamoSettingsStore (ticket 3.2)", () => {
-  it("reads the defaults $5, 5 and 15 with Stop off when no SETTINGS item exists", async () => {
+  it("reads the defaults $10, no change limit (0, ticket 3.29) and 15 with Stop off when no SETTINGS item exists", async () => {
     const { client, sent } = stubClient([{}]);
     await expect(new DynamoSettingsStore(client, TABLE).getSettings()).resolves.toEqual({
-      aiBudgetUsd: 5,
-      changeRequestsPerPerson: 5,
+      aiBudgetUsd: 10,
+      changeRequestsPerPerson: 0,
       buildsAtOnce: 15,
       stopped: false,
       appAiEnabled: false,

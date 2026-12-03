@@ -9,7 +9,7 @@ import { MODEL_ID } from "../settings.js";
 import { BUDGET_REPLY } from "../workshop/budget.js";
 import { changesUsedText, EDIT_REQUEST, EDIT_WHAT_CHANGES, editNotReadyText, PHASE_3_TEXTS } from "../workshop/texts.js";
 import { CHANGE_EDIT_ROUTE, EDIT_BODY_LIMITS, HISTORY_ROUTE, handleConversationRequest, POLL_ROUTE, type ConversationDeps } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
 import { declineReply, GUARDRAIL_SYSTEM_PROMPT } from "./guardrail.js";
 import { READINESS_SYSTEM_PROMPT } from "./readiness.js";
 import { isEditRequest, isRebuildRequest } from "./rebuild.js";
@@ -54,6 +54,8 @@ const BOB_SPEC = SPEC.replace("# Run log", "# Book list");
 /** Ada (step 4, live, spec 1), Bob (the same, his own spec) and Cleo (still at step 2). */
 function setup(options: { used?: number; firstStatus?: "live" | "failed" | "building" } = {}) {
   const table = new FakeConversationTable();
+  // Ticket 3.29: the caps these tests were written against, as a facilitator would set them (the defaults are $10, no change limit).
+  table.settingsItem = { ...FIVE_AND_FIVE };
   table.addParticipant("me-1", "Ada-Runner", MINE, START_S + 3600, "building");
   table.addParticipant("other-2", "Bob", THEIRS, START_S + 3600, "building");
   table.addParticipant("early-3", "Cleo", EARLY, START_S + 3600, "spec");
@@ -320,14 +322,14 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
 
   it("holds while the global Stop is on, stops at the budget and the cap without an AI call, and is built once when delivered again", async () => {
     const stopped = setup();
-    stopped.table.settingsItem = { stopped: { BOOL: true } };
+    stopped.table.settingsItem = { ...FIVE_AND_FIVE, stopped: { BOOL: true } };
     await press(stopped);
     expect(await stopped.drain()).toEqual(["held"]);
     expect(stopped.queue.later).toHaveLength(1);
     expect(stopped.model.requests).toEqual([]);
 
     const broke = setup();
-    broke.table.settingsItem = { aiBudgetUsd: { N: "0" } };
+    broke.table.settingsItem = { ...FIVE_AND_FIVE, aiBudgetUsd: { N: "0" } };
     const b = await press(broke);
     expect(await broke.drain()).toEqual(["over-budget"]);
     expect(await replyOf(broke, b)).toEqual({ status: "failed", reply: BUDGET_REPLY });

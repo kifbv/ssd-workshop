@@ -13,7 +13,7 @@ import { MODEL_ID } from "../settings.js";
 import { BUDGET_REPLY } from "../workshop/budget.js";
 import { changesUsedText, PHASE_3_TEXTS, REBUILD_REQUEST, REBUILD_WHAT_CHANGES, rebuildNotReadyText } from "../workshop/texts.js";
 import { CHANGE_REBUILD_ROUTE, handleConversationRequest, POLL_ROUTE, type ConversationDeps } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
 import { declineReply, GUARDRAIL_SYSTEM_PROMPT } from "./guardrail.js";
 import { READINESS_SYSTEM_PROMPT } from "./readiness.js";
 import { isRebuildRequest, sameSpec, shapeRefusal } from "./rebuild.js";
@@ -56,6 +56,8 @@ const EDITED = removeEmailAddresses(SPEC).replace("- Home: this week's total and
 /** Ada (step 4, live, spec 1 built and published to her repository), Bob (the same) and Cleo (still at step 2). */
 function setup(options: { repositorySpec?: string | Uint8Array; used?: number; firstStatus?: "live" | "failed" | "building" } = {}) {
   const table = new FakeConversationTable();
+  // Ticket 3.29: the caps these tests were written against, as a facilitator would set them (the defaults are $10, no change limit).
+  table.settingsItem = { ...FIVE_AND_FIVE };
   table.addParticipant("me-1", "Ada-Runner", MINE, START_S + 3600, "building");
   table.addParticipant("other-2", "Bob", THEIRS, START_S + 3600, "building");
   table.addParticipant("early-3", "Cleo", EARLY, START_S + 3600, "spec");
@@ -362,14 +364,14 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
 
   it("holds while the global Stop is on, stops at the budget and the cap before reading, and replaces an open proposal once built", async () => {
     const stopped = setup({ repositorySpec: EDITED });
-    stopped.table.settingsItem = { stopped: { BOOL: true } };
+    stopped.table.settingsItem = { ...FIVE_AND_FIVE, stopped: { BOOL: true } };
     await press(stopped);
     expect(await stopped.drain()).toEqual(["held"]);
     expect(stopped.builds.specReads).toEqual([]);
     expect(stopped.queue.later).toHaveLength(1);
 
     const broke = setup({ repositorySpec: EDITED });
-    broke.table.settingsItem = { aiBudgetUsd: { N: "0" } };
+    broke.table.settingsItem = { ...FIVE_AND_FIVE, aiBudgetUsd: { N: "0" } };
     const id = await press(broke);
     expect(await broke.drain()).toEqual(["over-budget"]);
     expect(await replyOf(broke, id)).toEqual({ status: "failed", reply: BUDGET_REPLY });
@@ -412,6 +414,9 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
     }
     expect(PHASE_3_TEXTS.specTooLongForPlatform).toContain("8,000 characters");
     expect(PHASE_3_TEXTS.specWrongShape).toContain("## What it does, ## Screens and ## Data it keeps");
+    // Ticket 3.29: the optional sections are named too, and a SPEC.md that has them in order is kept.
+    expect(PHASE_3_TEXTS.specWrongShape).toContain("only ## Look, ## Server and ## Secrets when needed, in that order");
+    expect(shapeRefusal(`${EDITED}\n\n## Look\n- Background: a photo of the Pyrénées.\n\n## Secrets\n- STRAVA_KEY: to read my runs.\n`)).toBeUndefined();
     expect(shapeRefusal(`${EDITED}\n`)).toBeUndefined();
     // The same spec is answered as unchanged before the shape check runs.
     const same = setup();

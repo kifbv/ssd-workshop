@@ -11,7 +11,7 @@ import { SESSION_COOKIE } from "../session/session.js";
 import { MODEL_ID } from "../settings.js";
 import { BUDGET_REPLY } from "../workshop/budget.js";
 import { APPROVE_ROUTE, BUILD_ROUTE, HISTORY_ROUTE, handleConversationRequest, POLL_ROUTE, SEND_ROUTE, STEP_ROUTE, type ConversationDeps, type ConversationLogEntry } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
 import { costOf } from "./model.js";
 import { READINESS_REQUEST } from "./readiness.js";
 import { WRITE_SPEC_REQUEST } from "./spec.js";
@@ -35,6 +35,8 @@ const spend = (costUsd: number) => ({ inputTokens: 1, outputTokens: 1, costUsd }
 /** Ada and Bob at `step` (with one spec version from step 2 on); Bob has spent $1.23 and has $2 extra. */
 function setup(step: "clarify" | "spec" = "clarify") {
   const table = new FakeConversationTable();
+  // Ticket 3.29: the caps these tests were written against, as a facilitator would set them (the defaults are $10, no change limit).
+  table.settingsItem = { ...FIVE_AND_FIVE };
   table.addParticipant("ada-1", "Ada-Runner", ADA, START_S + 3600, step);
   table.addParticipant("bob-2", "Bob", BOB, START_S + 3600, step);
   for (const id of ["ada-1", "bob-2"]) {
@@ -117,7 +119,7 @@ describe("ticket 3.3 criterion 1: at or over the budget, no AI call and no build
 
   it("WHEN the admin set the budget to $0 THEN a message of someone without extra budget does not reach the AI", async () => {
     const s = setup();
-    s.table.settingsItem = { aiBudgetUsd: { N: "0" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, aiBudgetUsd: { N: "0" } };
     await s.call(post(SEND_ROUTE, { text: "a run tracker" }));
     expect(await s.drain()).toEqual(["over-budget"]);
     expect(s.model.requests).toHaveLength(0);
@@ -129,7 +131,7 @@ describe("ticket 3.3 criterion 1: at or over the budget, no AI call and no build
   it("WHEN the admin's budget is above the spend THEN the message is answered (the SETTINGS item is read)", async () => {
     const s = setup();
     s.setSpend(5);
-    s.table.settingsItem = { aiBudgetUsd: { N: "10" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, aiBudgetUsd: { N: "10" } };
     await s.call(post(SEND_ROUTE, { text: "a run tracker" }));
     s.model.push(verdictReply("on-path"), ANSWER);
     expect(await s.drain()).toEqual(["done"]);

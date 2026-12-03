@@ -17,7 +17,7 @@ import {
   SETTINGS_READ_ATTRIBUTES,
 } from "../../../infra/lib/config.js";
 import { BUDGET_REPLY, budgetOf } from "../workshop/budget.js";
-import { DEFAULT_SETTINGS } from "../workshop/settings.js";
+import { DEFAULT_SETTINGS, NO_CHANGE_LIMIT } from "../workshop/settings.js";
 import { ACCOUNT, AI_QUEUE_NAME, AI_QUEUE_URL, BUILD_QUEUE_NAME, BUILD_QUEUE_URL, MODEL_ID, PRICE_PER_MILLION_TOKENS } from "../settings.js";
 import { DEFAULT_MODEL_ID } from "../../src/smoke/logic.js";
 import { BedrockModel, usageOf } from "./model.js";
@@ -842,7 +842,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     });
   }
   const answer = { prompt: CHANGE_BUILD_REQUEST, modelId: MODEL_ID, promptVersion: "readiness-v2", historyCount: 0, usage: usage(900, 60) };
-  const ready = (used: number): ChangeBuildFinish => ({
+  const ready = (used: number, cap = 5): ChangeBuildFinish => ({
     kind: "ready",
     reply: "ok",
     version: 2,
@@ -850,7 +850,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     answer,
     build: { buildId: "b-1", nickname: "Ada", changeNumber: used + 1 },
     used,
-    cap: 5,
+    cap,
   });
 
   it("takes a change request only while the conversation's build is the one it follows (no approval condition), inside the conversation function's list", async () => {
@@ -931,7 +931,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
   });
 
   it("queues a change build in one transaction: the count from exactly the value read and below the cap, the previous build live or failed, the build of kind change, inside the worker's lists", async () => {
-    const { client, sent } = stubClient([{}, {}]);
+    const { client, sent } = stubClient([{}, {}, {}, {}]);
     const store = new DynamoConversationStore(client, TABLE);
     await expect(store.finishChangeBuild("p-1", ID, ready(2), NOW_ISO)).resolves.toBe(true);
     const list = items(sent[0]);
@@ -977,6 +977,13 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
       "#step = :building AND (attribute_not_exists(#changeRequestsUsed) OR (#changeRequestsUsed = :used AND #changeRequestsUsed < :cap))",
     );
     namesUsed(sent[1]);
+    // Ticket 3.29: no limit by count (cap 0, the default): the count is still exact, with no cap condition or value.
+    await store.finishChangeBuild("p-1", ID, ready(7, NO_CHANGE_LIMIT), NOW_ISO);
+    expect(items(sent[2])[3]?.Update).toMatchObject({ ConditionExpression: "#step = :building AND #changeRequestsUsed = :used" });
+    expect(items(sent[2])[3]?.Update?.ExpressionAttributeValues).toEqual({ ":changeRequestsUsed": { N: "8" }, ":used": { N: "7" }, ":building": { S: "building" } });
+    await store.finishChangeBuild("p-1", ID, ready(0, NO_CHANGE_LIMIT), NOW_ISO);
+    expect(items(sent[3])[3]?.Update?.ConditionExpression).toBe("#step = :building AND (attribute_not_exists(#changeRequestsUsed) OR (#changeRequestsUsed = :used))");
+    namesUsed(sent[3]);
   });
 
   it("ends a change build request that is not built without the count, the build or the check, keeping the proposal", async () => {

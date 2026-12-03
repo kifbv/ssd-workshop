@@ -42,6 +42,7 @@
 import { errorName } from "../sign-in/code-request.js";
 import { BUDGET_REPLY, budgetOf, mustHold, overBudget } from "../workshop/budget.js";
 import { changesUsedText, EDIT_REQUEST, REBUILD_REQUEST } from "../workshop/texts.js";
+import { changeLimitReached } from "../workshop/settings.js";
 import { answerMessage } from "./answer.js";
 import { answerChange, CHANGE_BUILD_REQUEST, CHANGE_FAILURE_REPLY, CHANGE_READY_REPLY, changeNotReadyReply } from "./change.js";
 import { suggestChanges } from "./suggestions.js";
@@ -198,7 +199,7 @@ async function run(
     }
     // Ticket 3.6: a change request (step 4) when every change is used gets the limit text, without an AI call.
     const change = message.step === "building";
-    if (change && facts.limits.changeRequestsUsed >= facts.settings.changeRequestsPerPerson) {
+    if (change && changeLimitReached(facts.limits.changeRequestsUsed, facts.settings.changeRequestsPerPerson)) {
       finishing = true;
       const applied = await finish({ kind: "over-limit", reply: changesUsedText(facts.settings.changeRequestsPerPerson) });
       return { outcome: applied ? "over-limit" : "skipped" };
@@ -497,7 +498,7 @@ async function runChangeBuild(
     }
     const used = facts.limits.changeRequestsUsed;
     const cap = facts.settings.changeRequestsPerPerson;
-    if (used >= cap) {
+    if (changeLimitReached(used, cap)) {
       finishing = true;
       const applied = await finish({ kind: "over-limit", reply: changesUsedText(cap), ...base });
       return { outcome: applied ? "over-limit" : "skipped" };

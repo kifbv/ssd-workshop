@@ -70,6 +70,16 @@ describe("what step 4 shows (ticket 3.8)", () => {
     expect(stale).toMatchObject({ showSuggestions: true, showProposal: false });
   });
 
+  it("ticket 3.29: WHEN changes have no limit by count (cap 0, the default) THEN no count, and the box and ideas stay however many were used", () => {
+    const parsed = parseConversation({ step: "building", state: "open", messages: [], changeRequestsUsed: 12, changeRequestsPerPerson: 0, suggestions: IDEAS });
+    expect(parsed?.changeRequestsPerPerson).toBeUndefined();
+    const view = stepFourView({ ...(parsed ?? {}), suggestions: IDEAS }, null, undefined);
+    expect(view).toEqual({ showForm: true, showSuggestions: true, showProposal: false, typingText: PHASE_3_TEXTS.writingChange });
+    // Even a cap of 0 that reached the view directly is no limit.
+    expect(stepFourView({ changeRequestsUsed: 12, changeRequestsPerPerson: 0, suggestions: IDEAS }, null, undefined)).toMatchObject({ showForm: true, showSuggestions: true });
+    expect(stepFourView({ changeRequestsUsed: 12, changeRequestsPerPerson: 0 }, null, undefined)).toEqual({ showForm: true, showSuggestions: false, showProposal: false, typingText: PHASE_3_TEXTS.writingChange });
+  });
+
   it("WHEN every change is used THEN says so, with no box, no ideas and no proposal", () => {
     const view = stepFourView({ changeRequestsUsed: 5, changeRequestsPerPerson: 5, suggestions: IDEAS, proposedSpecVersion: 3 }, proposal, undefined);
     expect(view).toEqual({

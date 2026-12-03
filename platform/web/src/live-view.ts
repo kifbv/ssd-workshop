@@ -3,6 +3,7 @@
 //
 // The "What changes" lines and the spec are the AI's text (guardrail-checked): the page shows them with `textContent`.
 import { CHANGE_BUILD_REQUEST, changesLeftText, changesUsedText, EDIT_REQUEST, PHASE_3_TEXTS, REBUILD_REQUEST } from "../../api/workshop/texts.js";
+import { changeLimitReached, NO_CHANGE_LIMIT } from "../../api/workshop/settings.js";
 import { isChangeRefusal, isVersion, type ChatMessage, type ChangeRefusal, type Conversation } from "./chat.js";
 import { MESSAGES, messageOf, type ApiAnswer, type Show, type Tone } from "./flow.js";
 
@@ -105,8 +106,9 @@ export function stepFourView(
 ): StepFourView {
   const used = conversation.changeRequestsUsed;
   const cap = conversation.changeRequestsPerPerson;
-  const counted = used !== undefined && cap !== undefined;
-  const usedUp = counted && used >= cap;
+  // Ticket 3.29: a cap of NO_CHANGE_LIMIT (0) shows no count.
+  const counted = used !== undefined && cap !== undefined && cap !== NO_CHANGE_LIMIT;
+  const usedUp = counted && changeLimitReached(used, cap);
   const open = proposal !== null && proposal.version === conversation.proposedSpecVersion;
   return {
     ...(counted ? { countText: changesLeftText(used, cap) } : {}),
