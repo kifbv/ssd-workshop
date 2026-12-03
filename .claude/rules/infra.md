@@ -72,7 +72,8 @@ paths:
   UpdateService, CreateExpressGatewayService and UpdateExpressGatewayService; all four are pinned to
   `BUILDS_SUBNET_IDS`, and the test's `ECS_SUBNET_ACTIONS` must list every action with the key.
   `RunTask` and `StartTask` have no subnet key, so IAM cannot pin a task to subnets: the launcher
-  must name the two subnets itself. `StartTask` is denied, and under the boundary only the role
+  must name the two subnets itself. `StartTask` is denied in the deploy policies and allowed nowhere in the boundary
+  (since 3.32 no deny there either: no bounded role can call it), and under the boundary only the role
   `ssd-workshop-builds-launcher` may `RunTask` (`aws:PrincipalArn`). Before relying on a condition
   key, check that the action lists it in
   `servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json`: a negated operator on a
@@ -135,7 +136,8 @@ paths:
   role trust that names the user needs no identity Allow, so the user's own `NoAssumeForSessions` is what blocks it.
 - A secret only Franck and one workload role may read (the GitHub App's key, ticket 2.6): deny the deploy principals
   everything on it but create/describe/tag with a `NotAction` list (`NoGitHubKey`, new AWS actions denied too), AND
-  deny its read in the boundary to every role but that one (`GitHubKeyForTheLauncherOnly`), and deny the Claude user
+  allow its read in the boundary to that one role only (`GitHubKeyForTheLauncherOnly`, a Deny for all others until
+  3.32, now a launcher-only Allow in the workshop's region and the boundary's one Secrets Manager read), and deny the Claude user
   every write to (and invoke of) that role, its function and the CDK assets bucket (`NoLauncherForSessions`), and deny
   every workload role everything but reads on the assets bucket and its objects (`NoDeployAssetWrites`): otherwise a session creates or borrows the reader
   role, or plants its code directly or through a role it creates. Deploys from `main` stay trusted. Load the value only
@@ -387,4 +389,15 @@ paths:
   `logs:TagResource`.
 - A deploy step that calls a service only an access stack change allows (3.32's Lambda and IAM calls) makes no such call
   when it has nothing to do (a registry item says whether the app ever had server code), so deploys keep working until
-  Franck applies the access stack.
+  Franck applies the access stack. A cleanup that must also catch what a half-finished run left (3.32 try 2: a function
+  without its registry item) may make the call anyway, ignoring `AccessDeniedException` only when the registry says
+  there is nothing; write the registry item FIRST on create, so a run that stops later leaves a record.
+- A policy variable that scopes a role by its tag (`${aws:PrincipalTag/x}`) trusts whoever can tag: pin the statement to
+  the role's own name too (`ArnLike aws:PrincipalArn .../role/<path>/<prefix>${aws:PrincipalTag/x}`, 3.32 try 2), limit
+  the creator's `iam:CreateRole`/`iam:TagRole` with `ForAllValues:StringEquals aws:TagKeys`, and check a reused role's
+  tag, boundary and path (`iam:GetRole`) before trusting it. The access test's evaluator fills variables in condition
+  values too (missing = the key's check fails), and its size count turns Sub's `${!x}` into IAM's `${x}`.
+- Log groups whose events may hold visitors' data (3.32's app server logs): deny sessions the event reads
+  (`GetLogEvents`, `FilterLogEvents`, `StartQuery`, `StartLiveTail`, `GetLogRecord`, `GetQueryResults`, all on
+  `log-group:`; `GetLogEvents` on a log stream, which the group's `*` covers) in `-deploy-read`
+  (`NoAppServerLogsForSessions`), never by dropping the general log read.

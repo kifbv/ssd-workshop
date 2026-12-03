@@ -379,8 +379,29 @@ shell and no package manager. You cannot run or preview the app, so check your w
      ```
    - Limits: 10 seconds and 256 MB per call (stop waiting for a service after about 8 seconds), at most 2 calls at
      once (the page gets "The app's server is busy." beyond that), a request body of at most 256 KB, an answer of at
-     most 1 MB, all of `server/` at most 10 MB. Nothing is kept between calls: store data with the page's
-     `workshop-data.js` (the server code cannot write the app's data).
+     most 1 MB, all of `server/` at most 10 MB. Nothing is kept between calls in variables or files.
+   - The app's own data and files: `handle` gets a second argument, `workshop`, for this app's data (the same keys and
+     values as `workshopData.get`/`set` in the page) and its uploaded files. Use it only when the spec needs it (a
+     schedule that stores what it fetched, a result kept for every visitor); everything else stays in the page. Each
+     call throws with a `message` on a refusal (sizes, the daily limit): answer `{ status: 502, body: { message } }`.
+
+     ```js
+     export async function handle(request, workshop) {
+       if (request.method === "SCHEDULE") {
+         const answer = await fetch("https://api.example-weather.com/v1/now?city=Lyon", { headers: { "x-weather-key": process.env.WEATHER_KEY }, signal: AbortSignal.timeout(8000) });
+         if (answer.ok) await workshop.data.set("latest-weather", { temperature: (await answer.json()).temperature });
+         return { body: "done" };
+       }
+       return { body: await workshop.data.get("latest-weather") };
+     }
+     ```
+
+     `workshop.data.get(key)` (the value, `null` when missing), `workshop.data.set(key, value)`,
+     `workshop.data.remove(key)`, `workshop.media.upload(bytes)` (a `Buffer`, a picture or a recording; answers the
+     file's address) and `workshop.media.remove(address)`. In Python: `def handle(request, workshop):` with
+     `workshop.data.get(key)`, `.set(key, value)`, `.remove(key)`, `workshop.media.upload(data)` (`bytes`) and
+     `.remove(address)`. It reaches only this app's data and files, whoever called: check `request.editor` before
+     a write that only the app's builder may make.
    - Schedules (only when `SPEC.md` asks for work done on a schedule): `server/schedules.json`, a list of at most 3,
      such as `[{ "name": "refresh", "every": 60 }]`: a name of lower-case letters, digits and dashes, and `every` in
      minutes, a multiple of 15 from 15 to 1440 (60 runs on the hour, 1440 at midnight UTC). Each run calls `handle`

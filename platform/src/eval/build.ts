@@ -1243,7 +1243,7 @@ export async function exerciseServer(
         ...(Object.keys(query).length > 0 ? { queryStringParameters: query } : {}),
         ...(body === null ? {} : { body }),
       },
-      { invoker: local, tokens, gate: ALWAYS_OPEN, now: () => new Date(), log: (entry) => routerLines.push(JSON.stringify(entry)) },
+      { invoker: local, tokens, gate: ALWAYS_OPEN, switchedOn: () => Promise.resolve(true), now: () => new Date(), log: (entry) => routerLines.push(JSON.stringify(entry)) },
     );
     answers.push(answer.body ?? "");
     return route.fulfill({ status: answer.statusCode, headers: answer.headers as Record<string, string>, body: answer.body ?? "" });

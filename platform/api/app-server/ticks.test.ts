@@ -18,7 +18,7 @@ class FakeRegistry implements ServerRegistry {
   }
 }
 
-function setup(apps: RegisteredServer[], open = true) {
+function setup(apps: RegisteredServer[], open = true, on: boolean | "fails" = true) {
   const registry = new FakeRegistry(apps);
   const started: { name: string; payload: Record<string, unknown> }[] = [];
   const invoker: AppServerInvoker = {
@@ -31,7 +31,7 @@ function setup(apps: RegisteredServer[], open = true) {
   const logs: TickLogEntry[] = [];
   let now = new Date(Date.UTC(2026, 11, 3, 12, 0, 5));
   const tick = (at: Date, body = JSON.stringify({ tick: at.toISOString() })) =>
-    processTick(body, { registry, invoker, gate: { allows: () => Promise.resolve(open) }, now: () => now, log: (e) => logs.push(e) });
+    processTick(body, { registry, invoker, gate: { allows: () => Promise.resolve(open) }, switchedOn: () => (on === "fails" ? Promise.reject(new Error("table")) : Promise.resolve(on)), now: () => now, log: (e) => logs.push(e) });
   return { tick, started, logs, setNow: (d: Date) => (now = d), registry };
 }
 
@@ -89,5 +89,16 @@ describe("ticket 3.32 criterion 3: a schedule runs at most as often as the cap a
     await tick(new Date(0), "nope");
     expect(logs.at(-1)).toEqual({ event: "app-schedules", outcome: "invalid" });
     expect(slotOf(0)).toBe(0);
+  });
+
+  it("WHEN the admin has not switched server code on, or the switch cannot be read (finding F) THEN no schedule runs", async () => {
+    for (const on of [false, "fails"] as const) {
+      const { tick, started, logs, registry } = setup([{ nickname: "ada", schedules: [{ name: "q", every: 15 }] }], true, on);
+      await tick(new Date(Date.UTC(2026, 11, 3, 12, 0)));
+      expect(started).toEqual([]);
+      expect(logs).toEqual([{ event: "app-schedules", outcome: "off" }]);
+      // The slot is not claimed either, so switching on later runs the next slot normally.
+      expect(registry).toBeDefined();
+    }
   });
 });

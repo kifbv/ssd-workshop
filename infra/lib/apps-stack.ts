@@ -29,6 +29,10 @@ import {
   APP_SERVER_ROLE_PREFIX,
   BOUNDARY_ARN,
   DEPLOYER_APP_SERVER_ATTRIBUTES,
+  DEPLOYER_APP_SERVER_READ_ATTRIBUTES,
+  APP_SECRETS_PARAMETER_PATH,
+  APP_SERVER_KEY_NAME,
+  APP_SERVER_ROLE_TAG_KEYS,
   DEPLOYER_SECRET_READ_ATTRIBUTES,
   IAM_PATH,
   REGION,
@@ -281,16 +285,25 @@ export class AppsStack extends Stack {
         },
       }),
     );
-    // Whether the app has a function to remove: the registry item's key only.
+    // Whether the app has server code, and its server key's hash (ticket 3.32 try 2): the registry item, projected.
     deployer.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ["dynamodb:GetItem"],
         resources: [tableArn],
         conditions: {
-          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk"] },
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...DEPLOYER_APP_SERVER_READ_ATTRIBUTES] },
           StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
         },
+      }),
+    );
+    // Ticket 3.32 try 2: each app's server key, written (SecureString, AWS-managed key) and deleted under that one name in
+    // the app's folder; never read (the deployer has no SSM read), never another parameter.
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["ssm:PutParameter", "ssm:DeleteParameter"],
+        resources: [`arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${APP_SECRETS_PARAMETER_PATH}*/${APP_SERVER_KEY_NAME}`],
       }),
     );
     deployer.addToRolePolicy(
@@ -306,10 +319,24 @@ export class AppsStack extends Stack {
         effect: Effect.ALLOW,
         actions: ["iam:CreateRole", "iam:AttachRolePolicy"],
         resources: [appServerRoles],
-        conditions: { StringEquals: { "iam:PermissionsBoundary": BOUNDARY_ARN }, ArnEqualsIfExists: { "iam:PolicyARN": APP_SERVER_POLICY_ARN } },
+        conditions: {
+          StringEquals: { "iam:PermissionsBoundary": BOUNDARY_ARN },
+          ArnEqualsIfExists: { "iam:PolicyARN": APP_SERVER_POLICY_ARN },
+          // Ticket 3.32 try 2 (finding D): a new role carries only the project and app tags.
+          "ForAllValues:StringEquals": { "aws:TagKeys": [...APP_SERVER_ROLE_TAG_KEYS] },
+        },
       }),
     );
-    deployer.addToRolePolicy(new PolicyStatement({ effect: Effect.ALLOW, actions: ["iam:TagRole"], resources: [appServerRoles] }));
+    deployer.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["iam:TagRole"],
+        resources: [appServerRoles],
+        conditions: { "ForAllValues:StringEquals": { "aws:TagKeys": [...APP_SERVER_ROLE_TAG_KEYS] } },
+      }),
+    );
+    // Ticket 3.32 try 2 (finding D): a role that exists already is checked (its app tag and boundary) before it is reused.
+    deployer.addToRolePolicy(new PolicyStatement({ effect: Effect.ALLOW, actions: ["iam:GetRole"], resources: [appServerRoles] }));
     deployer.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,

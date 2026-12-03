@@ -27,10 +27,16 @@ export interface WorkshopSettings {
    * apps run only while it is on and `stopped` is off.
    */
   appAiEnabled: boolean;
+  /**
+   * Ticket 3.32 try 2: the admin's switch "Apps may run server code" (off by default and when missing or malformed). Apps'
+   * server code and schedules run only while it is on and `stopped` is off; Franck turns it on once ticket 3.33's
+   * running-cost cap is merged (decision "(3.32) Server code switch").
+   */
+  appServersEnabled: boolean;
 }
 
 /** The three caps the admin changes with `PUT /api/admin/settings` (Stop has its own routes, ticket 3.5). */
-export type WorkshopCaps = Omit<WorkshopSettings, "stopped" | "resumedAt" | "appAiEnabled">;
+export type WorkshopCaps = Omit<WorkshopSettings, "stopped" | "resumedAt" | "appAiEnabled" | "appServersEnabled">;
 
 /** Ticket 3.29: `changeRequestsPerPerson` with this value sets no limit by count (the dollar budget still applies). */
 export const NO_CHANGE_LIMIT = 0;
@@ -50,6 +56,7 @@ export const DEFAULT_SETTINGS: Readonly<WorkshopSettings> = Object.freeze({
   buildsAtOnce: 15,
   stopped: false,
   appAiEnabled: false,
+  appServersEnabled: false,
 });
 
 /** The allowed range of each cap (inclusive); the counts are whole numbers. */
@@ -108,6 +115,7 @@ export function settingsFromItem(item: Record<string, AttributeValue> | undefine
     buildsAtOnce: cap("buildsAtOnce"),
     stopped: item?.["stopped"]?.BOOL === true,
     appAiEnabled: item?.["appAiEnabled"]?.BOOL === true,
+    appServersEnabled: item?.["appServersEnabled"]?.BOOL === true,
     ...(resumedAt === undefined ? {} : { resumedAt }),
   };
 }

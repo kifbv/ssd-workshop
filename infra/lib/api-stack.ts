@@ -51,6 +51,7 @@ import {
   APP_EDIT_TOKEN_PUT_ATTRIBUTES,
   APP_EDIT_UPDATE_ATTRIBUTES,
   APP_TOKEN_READ_ATTRIBUTES,
+  APP_SERVER_KEY_READ_ATTRIBUTES,
   APP_SECRET_DATE_ATTRIBUTES,
   APP_SECRETS_PARAMETER_PATH,
   ATTRIBUTE_LIMITED_RETURN_VALUES,
@@ -195,6 +196,8 @@ export const ADMIN_ROUTES = [
   { path: "/api/admin/resume", method: HttpMethod.POST },
   // Ticket 3.21: the switch "Apps may use AI".
   { path: "/api/admin/app-ai", method: HttpMethod.PUT },
+  // Ticket 3.32 try 2: the switch "Apps may run server code" (off by default).
+  { path: "/api/admin/app-servers", method: HttpMethod.PUT },
 ] as const;
 
 /**
@@ -873,6 +876,8 @@ export class ApiStack extends Stack {
         },
       }),
     );
+    // Ticket 3.32 try 2: the write check also accepts the app's server key (its hash on the app's registry item).
+    appData.addToRolePolicy(appServerKeyRead(this.table));
     // One invoke permission scoped to this API (path parameter route, as for the participant routes).
     const appDataRoutes = this.api.addRoutes({
       path: APP_DATA_PATH,
@@ -898,6 +903,7 @@ export class ApiStack extends Stack {
       });
     appMedia.addToRolePolicy(projectedRead("APP#*", APP_LIVE_READ_ATTRIBUTES));
     appMedia.addToRolePolicy(projectedRead("APPTOKEN#*", APP_TOKEN_READ_ATTRIBUTES));
+    appMedia.addToRolePolicy(appServerKeyRead(this.table));
     appMedia.addToRolePolicy(projectedRead("APPMEDIA#*", APP_MEDIA_READ_ATTRIBUTES));
     appMedia.addToRolePolicy(
       new PolicyStatement({
@@ -944,6 +950,7 @@ export class ApiStack extends Stack {
     const appAi = workshopFunction(this, "AppAi", APP_AI_FUNCTION_NAME, "app-ai.ts", APP_AI_MEMORY_MB, APP_AI_TIMEOUT_SECONDS);
     appAi.addToRolePolicy(projectedRead("APP#*", APP_LIVE_READ_ATTRIBUTES));
     appAi.addToRolePolicy(projectedRead("APPTOKEN#*", APP_TOKEN_READ_ATTRIBUTES));
+    appAi.addToRolePolicy(appServerKeyRead(this.table));
     addSettingsReadRights(appAi, this.table);
     appAi.addToRolePolicy(
       new PolicyStatement({
@@ -1126,6 +1133,9 @@ export class ApiStack extends Stack {
         },
       }),
     );
+    // Ticket 3.32 try 2: an app's server key's hash (its registry item, projected), and the admin's switch.
+    router.addToRolePolicy(appServerKeyRead(this.table));
+    addSettingsReadRights(router, this.table);
     const routerIntegration = new HttpLambdaIntegration("AppServersIntegration", router, { scopePermissionToRoute: false });
     for (const path of APP_SERVER_PATHS) this.api.addRoutes({ path, methods: [HttpMethod.ANY], integration: routerIntegration });
 
@@ -1165,6 +1175,8 @@ export class ApiStack extends Stack {
         },
       }),
     );
+    // Ticket 3.32 try 2: the admin's switch "Apps may run server code".
+    addSettingsReadRights(tick, this.table);
     tick.addEventSource(new SqsEventSource(tickQueue, { batchSize: 1, maxConcurrency: 2 }));
     const tickRole = new Role(this, "AppSchedulesSchedulerRole", {
       roleName: APP_SCHEDULES_SCHEDULER_ROLE_NAME,
@@ -1188,6 +1200,22 @@ export class ApiStack extends Stack {
       value: this.api.apiEndpoint,
     });
   }
+}
+
+/**
+ * Ticket 3.32 try 2: the write check's read of an app's server key hash: GetItem in the `APPSERVERS` partition of
+ * `APP_SERVER_KEY_READ_ATTRIBUTES` only (projected), never the schedules' writes.
+ */
+export function appServerKeyRead(table: Table): PolicyStatement {
+  return new PolicyStatement({
+    effect: Effect.ALLOW,
+    actions: ["dynamodb:GetItem"],
+    resources: [table.tableArn],
+    conditions: {
+      "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...APP_SERVER_KEY_READ_ATTRIBUTES] },
+      StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+    },
+  });
 }
 
 /**

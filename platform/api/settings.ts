@@ -267,6 +267,16 @@ export function appSecretParameter(nickname: string, name: string): string {
   return `${appSecretFolder(nickname)}/${name}`;
 }
 
+/**
+ * Ticket 3.32 try 2: the name of an app's server key inside its secrets folder. Lower case with a dash, so it never
+ * matches SECRET_NAME_PATTERN: the Secrets form can neither list, set nor remove it, and appSecretParameter refuses it.
+ */
+export const SERVER_KEY_NAME = "workshop-server";
+/** Ticket 3.32 try 2: the app's server key's parameter, `/ssd-workshop/apps/<lower-cased nickname>/workshop-server`. */
+export function appServerKeyParameter(nickname: string): string {
+  return `${appSecretFolder(nickname)}/${SERVER_KEY_NAME}`;
+}
+
 /** Ticket 3.32: the IAM path of every workshop role, app server roles included. */
 export const IAM_ROLE_PATH = "/ssd-workshop/";
 /** Ticket 3.32: the permissions boundary every role carries (the deployer passes it on CreateRole; IAM requires it). */

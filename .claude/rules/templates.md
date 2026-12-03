@@ -155,7 +155,8 @@ paths:
 - `expect.poll` waits 1 s by default: a poll that waits on a big picture being decoded and re-encoded (12 megapixels)
   gets `{ timeout: 15_000 }` and its test a 30 s limit, or a busy runner fails it (deploy run 69).
 - In a Playwright test against a local HTTPS server with a self-signed certificate, launch Chromium with `--ignore-certificate-errors` (or a context with `ignoreHTTPSErrors: true`): the session proxy makes the eval ignore certificate errors, so such a test passes in a session and fails in CI (ticket 3.28, CI run on PR 79). Run it once with `env -u HTTPS_PROXY -u https_proxy` before pushing.
-- Server code (ticket 3.32, AGENTS.md rule 17): `server/index.mjs` or `server/main.py` exporting `handle(request)`; the
+- Server code (ticket 3.32, AGENTS.md rule 17): `server/index.mjs` or `server/main.py` exporting `handle(request)` (or `handle(request, workshop)` for the app's own data and media through the app's
+  server key, 3.32 try 2); the
   `server/` folder is never published. In examples, give a key to a service as `"x-weather-key": process.env.WEATHER_KEY`:
   `"x-api-key": ...` in AGENTS.md fails the deploy check (`api-key"`: a key name given a value), while server files skip
   the name-only rules. The page calls it with `workshopData.server(path, options)` only, never a hand-built address.

@@ -3,7 +3,7 @@
 // only (DescribeParameters returns names and dates, never a value); their "set on" dates are `APPSECRET#<nick>` items.
 // Both commands run with Franck's own AWS credentials. Nothing here reads or prints a value.
 import { DeleteParametersCommand, DescribeParametersCommand, type SSMClient } from "@aws-sdk/client-ssm";
-import { appSecretFolder, appSecretParameter } from "../../api/settings.js";
+import { appSecretFolder, appSecretParameter, appServerKeyParameter, SERVER_KEY_NAME } from "../../api/settings.js";
 
 /** The app's secrets in SSM (`/ssd-workshop/apps/<lower-cased nickname>/<NAME>`, SecureString). */
 export interface AppSecretValues {
@@ -28,7 +28,8 @@ export async function deleteAppSecrets(nickname: string, values: AppSecretValues
   await values.remove(nickname, parameters);
   const sortKeys = await dates.listAppSecrets(nickname);
   await dates.deleteAppSecrets(nickname, sortKeys);
-  return new Set([...parameters, ...sortKeys.map((sk) => sk.replace(/^SECRET#/, ""))]);
+  // Ticket 3.32 try 2: the app's server key lives in the same folder and goes too, but is not one of its secrets.
+  return new Set([...parameters.filter((name) => name !== SERVER_KEY_NAME), ...sortKeys.map((sk) => sk.replace(/^SECRET#/, ""))]);
 }
 
 /**
@@ -59,7 +60,9 @@ export function ssmAppSecrets(ssm: SSMClient): AppSecretValues {
     },
     remove: async (nickname, names) => {
       for (let i = 0; i < names.length; i += 10) {
-        await ssm.send(new DeleteParametersCommand({ Names: names.slice(i, i + 10).map((name) => appSecretParameter(nickname, name)) }));
+        // Ticket 3.32 try 2: the server key's name is not a secret's name (appSecretParameter refuses it).
+        const paths = names.slice(i, i + 10).map((name) => (name === SERVER_KEY_NAME ? appServerKeyParameter(nickname) : appSecretParameter(nickname, name)));
+        await ssm.send(new DeleteParametersCommand({ Names: paths }));
       }
     },
   };

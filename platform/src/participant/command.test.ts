@@ -20,6 +20,7 @@ import type { BuildStatus, Step } from "../../api/types.js";
 import { FakeResetStore } from "../conversation/fakes.js";
 import { runConversation, type ConversationDeps } from "../conversation/command.js";
 import { MEDIA_SETTLE_MS, runParticipant, SETTLE_MS, USAGE, type AppMediaFiles, type AppSecretValues, type ParticipantDeps } from "./command.js";
+import type { AppServerParts } from "./app-server.js";
 import type { ParticipantResetStore } from "./store.js";
 
 const NOW = new Date("2026-11-25T10:00:00.000Z");
@@ -238,10 +239,20 @@ function setup(options: { step?: Step; buildStatus?: BuildStatus } = {}) {
       for (const name of names) parameters.parameters.delete(appSecretParameter(nickname, name));
     },
   };
+  // Ticket 3.32 try 2: Ada's app has server code (function, registry item, role, log group); Bob's too.
+  const servers = new Set(["function ssd-workshop-app-server-ada", "registry ada", "role ssd-workshop-app-server-ada", "logs ssd-workshop-app-server-ada", "function ssd-workshop-app-server-bob", "registry bob"]);
+  const take = (part: string) => Promise.resolve(servers.delete(part));
+  const appServer: AppServerParts = {
+    deleteFunction: (name) => take(`function ${name}`),
+    deleteRegistry: (nickname) => take(`registry ${nickname.toLowerCase()}`),
+    deleteRole: (name) => take(`role ${name}`),
+    deleteLogGroup: (name) => take(`logs ${name}`),
+  };
   const deps: ParticipantDeps = {
     createStore: () => store,
     createMediaFiles: () => mediaFiles,
     createAppSecrets: () => appSecrets,
+    createAppServer: () => appServer,
     openGitHub: async () => {
       githubOpened++;
       return openRepositoryAdmin(parseGitHubSecret(TEST_SECRET_TEXT), githubDeps);
@@ -253,7 +264,7 @@ function setup(options: { step?: Step; buildStatus?: BuildStatus } = {}) {
   };
   const run = (...args: string[]) => runParticipant(args, deps);
   const printed = () => [...out, ...err].join("\n");
-  return { table, apps, media, bucket, forgotten, mediaControl, parameters, secretDates, secretControl, github, store, deps, out, err, run, printed, waits, githubOpened: () => githubOpened };
+  return { table, apps, media, bucket, forgotten, mediaControl, parameters, secretDates, secretControl, github, store, deps, out, err, run, printed, waits, servers, githubOpened: () => githubOpened };
 }
 
 type Setup = ReturnType<typeof setup>;
@@ -432,7 +443,8 @@ describe("AC2: reset --yes at any step", () => {
         "Deleted 2 photos and recordings; CloudFront stops serving the app's media within minutes.",
         "Repository ssd-workshop-apps/ssd-ada deleted.",
         "Kept: allow-list entry, nickname, sessions, AI usage totals and build records.",
-        "The app's published files and its server code stay online until the next build's deploy replaces them.",
+        "Deleted its server code (function, registry item, role, log group).",
+        "The app's published files stay online until the next build's deploy replaces them.",
         "Ada sees step 1 after reloading the page; the next approved spec builds into a new repository.",
       ]);
       expectNothingPrivate(s);
@@ -907,5 +919,21 @@ describe("AC5: output", () => {
     await s.run("reset", "Ada", "--yes");
     expect(s.github.bearers.size).toBeGreaterThan(0);
     expectNothingPrivate(s);
+  });
+});
+
+describe("ticket 3.32 try 2 (finding E): reset deletes the app's server code", () => {
+  it("WHEN reset --yes runs THEN Ada's function, registry item, role and log group go, Bob's stay, and a second run finds none", async () => {
+    const s = setup();
+    await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
+    expect([...s.servers]).toEqual(["function ssd-workshop-app-server-bob", "registry bob"]);
+    await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
+    expect(s.out).toContain("Deleted no server code.");
+  });
+
+  it("WHEN the dry run runs THEN no server part is touched", async () => {
+    const s = setup();
+    await expect(s.run("reset", "Ada")).resolves.toBe(0);
+    expect(s.servers.size).toBe(6);
   });
 });

@@ -515,16 +515,20 @@ flowchart LR
   tick -->|Invoke Event, due schedules only| fn
   fn -->|GetParameters, own folder only| ssm[(SSM /ssd-workshop/apps/nick/*)]
   fn -->|open internet| api[Outside services]
-  deployer[ssd-workshop-apps-deployer] -->|creates role, log group, function| fn
+  fn -->|own data and media, Bearer server key| dataapi[/api/apps/nick/data, /media]
+  deployer[ssd-workshop-apps-deployer] -->|registry item and server key first, then role, log group, function| fn
 ```
 
 ### Before merging (Franck)
 
 Apply the access stack first (`infra/access/access-stack.yaml`; the note for this ticket has the details): the boundary
 gains `AppServerFunctions`, `AppServerRoles` and `AppServerSecrets` and the new policy `ssd-workshop-app-server`.
-Merged before that, apps without server code still deploy (no Lambda or IAM call without a registry item), but the
-first app with a `server/` folder fails its deploy with AccessDenied, the router answers 404 and the tick logs
-`"outcome":"error"`.
+Merged before that, apps without server code still deploy (the one Lambda call without a registry item, a
+`DeleteFunction` that catches leftovers, ignores AccessDenied), but the first app with a `server/` folder fails its
+deploy with AccessDenied, the router answers 404 and the tick logs `"outcome":"error"`. Server code stays off
+(admin switch "Apps may run server code", off by default) until Franck turns it on after 3.33 merges; before that,
+check `aws lambda get-account-settings --region eu-central-1`: `AccountLimit.UnreservedConcurrentExecutions` must stay
+at least 100 after 2 reserved per app (about 60 for 30 apps), so the account limit must be at least 160.
 
 ### Live check (after the deploy and the access stack)
 
@@ -578,6 +582,30 @@ build has a `server/` folder and a secret `TEST_KEY` set on the page, and a seco
 5. Schedules (criterion 3): with `server/schedules.json` `[{"name":"tick","every":15}]`, the tick's log group
    `/aws/lambda/ssd-workshop-app-schedules` shows `"outcome":"ran"` with `"started":1` every quarter hour, and the
    app's own log group one run per quarter hour, never two.
+
+Ticket 3.32 try 2 (as Franck unless said otherwise):
+
+6. The switch: with "Apps may run server code" off on the facilitator page, `curl -sS -i
+   https://workshop.rankly.games/api/apps/<nick>/server/` answers 503 "Server code is not switched on in the workshop
+   yet." and the tick logs `"outcome":"off"`; switched on, step 3's answer comes back.
+7. Answer headers: `curl -sS -D - -o /dev/null https://workshop.rankly.games/api/apps/<nick>/server/` shows
+   `x-content-type-options: nosniff` and `content-security-policy: sandbox; default-src 'none'`; a test app whose
+   `handle` answers `{ headers: { "content-type": "text/html" }, body: "<b>x</b>" }` is served as
+   `application/octet-stream`.
+8. The server key: `aws ssm describe-parameters --region eu-central-1 --parameter-filters
+   Key=Name,Values=/ssd-workshop/apps/<nick>/workshop-server --query 'Parameters[].Type'` gives `SecureString`; a test
+   app whose `handle(request, workshop)` calls `await workshop.data.set("server-check", { ok: true })` makes
+   `curl -sS https://workshop.rankly.games/api/apps/<nick>/data/server-check` answer `{"ok":true}`; the same call
+   against `<other>`'s data (a test change of `WORKSHOP_APP` in the function's environment) answers "This link is view
+   only." (401), and the probe of step 2 still gets `AccessDeniedException` on `<other>`'s `TEST_KEY`.
+9. Logs closed to sessions: from a session (Claude user), `aws logs filter-log-events --log-group-name
+   ssd-workshop-app-server-<nick> --region eu-central-1` answers AccessDenied, while the same on
+   `/aws/lambda/ssd-workshop-api-app-servers` works. A `handle` that throws `new Error("<made-up value>")` gives the
+   page 500 "The app's server code failed." and the app's log only "The app's server code failed: Error".
+10. Cleanup: `npm run participant -- reset <nick>` prints "Deleted its server code (function, registry item, role,
+    log group)." and then `aws lambda get-function --function-name ssd-workshop-app-server-<nick>`, `aws iam get-role
+    --role-name ssd-workshop-app-server-<nick>` and `aws logs describe-log-groups --log-group-name-prefix
+    ssd-workshop-app-server-<nick>` find nothing, and `describe-parameters` finds no `workshop-server` parameter.
 
 ## Check after the libraries and looks deploy (ticket 3.30)
 

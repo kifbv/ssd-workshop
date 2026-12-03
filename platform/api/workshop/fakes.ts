@@ -39,4 +39,10 @@ export class FakeSettingsTable implements SettingsStore {
     this.writes++;
     this.item = { ...this.item, type: { S: "settings" }, appAiEnabled: { BOOL: enabled }, appAiChangedAt: { S: nowIso }, updatedAt: { S: nowIso } };
   }
+
+  async setAppServers(enabled: boolean, nowIso: string): Promise<void> {
+    if (this.failure !== undefined) throw this.failure;
+    this.writes++;
+    this.item = { ...this.item, type: { S: "settings" }, appServersEnabled: { BOOL: enabled }, appServersChangedAt: { S: nowIso }, updatedAt: { S: nowIso } };
+  }
 }

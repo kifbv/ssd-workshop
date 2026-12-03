@@ -451,3 +451,13 @@ paths:
 - A secret's fingerprint (3.32, `api/secrets/fingerprint.ts`): store length, a rolling hash and a salted SHA-256, never
   the value or an unsalted hash (a short value's plain SHA-256 is guessable); the scan slides one window per stored
   length and confirms a rolling-hash hit with the salted hash. Values under 8 bytes get none (they match ordinary text).
+- Answers built from strangers' code on the workshop's domain (3.32's server router): pass the content type through an
+  ALLOW-list (JSON, plain text, CSV, PNG, JPEG, GIF, WebP; anything else `application/octet-stream`), never a block-list
+  (`text/xsl`, `multipart/x-mixed-replace`, `text/jscript` ... slip through one), and put `x-content-type-options: nosniff`
+  and `content-security-policy: sandbox; default-src 'none'` on every answer, errors and the preflight included.
+- A credential a workload holds for one app (3.32 try 2's server key): random, stored only in SSM SecureString under a
+  name participants cannot choose, its SHA-256 on an item only the deployer writes; the API compares hashes timing-safe
+  and requires a well-formed stored hash (a malformed or missing one refuses), and the writer it names is the app itself.
+  A wrapper around strangers' code masks its logs after formatting every argument (`util.format`; Python: a
+  `logging.Filter` on the root logger AND each handler, plus `Formatter.format` for tracebacks) and catches the code's
+  errors, logging only the error's name: the runtime's own error log would print the message and stack.

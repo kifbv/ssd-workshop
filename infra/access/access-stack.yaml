@@ -105,20 +105,21 @@ Resources:
           # Deploy assets (Lambda code, templates) and their bucket's settings are changed only by
           # deploys: a workload role a session creates could otherwise plant the launcher's next
           # code, or open the bucket to anyone with a bucket policy (ticket 2.6).
+          # Ticket 3.32 try 2: one resource for the bucket and its objects (the trailing * covers both; it can only
+          # deny more), to make room in the boundary.
           - Sid: NoDeployAssetWrites
             Effect: Deny
             NotAction: ["s3:Get*", "s3:List*"]
-            Resource:
-              - !Sub arn:aws:s3:::ssd-workshop-cdk-assets-${AWS::AccountId}
-              - !Sub arn:aws:s3:::ssd-workshop-cdk-assets-${AWS::AccountId}/*
+            Resource: !Sub arn:aws:s3:::ssd-workshop-cdk-assets-${AWS::AccountId}*
           # The GitHub App's private key (ticket 2.6): no workload role but the build launcher may
           # read it, whatever its own policy says (both forms of the ARN: decision "(2.2)"). Ticket 3.32: an Allow for
           # the launcher only, the boundary's one Secrets Manager read (it was secret:ssd-workshop-* in WorkshopData plus
           # this Sid as a Deny for every other role; no other role reads a secret, and no role may set a secret's policy).
+          # Try 2: the workshop's region only (the key lives in eu-central-1).
           - Sid: GitHubKeyForTheLauncherOnly
             Effect: Allow
             Action: secretsmanager:GetSecretValue
-            Resource: !Sub arn:aws:secretsmanager:*:${AWS::AccountId}:secret:ssd-workshop-github-*
+            Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:ssd-workshop-github-*
             Condition:
               ArnLike: {aws:PrincipalArn: !Sub "arn:aws:iam::${AWS::AccountId}:role*/ssd-workshop-builds-launcher"}
           # RunTask with tags (or propagateTags) is also authorized as TagResource on the new task.
@@ -201,10 +202,12 @@ Resources:
           # Ticket 3.32: each app's server code. Only roles named ssd-workshop-app-server-* on the workshop path, made with
           # this boundary and given only the access stack's ssd-workshop-app-server policy, passed to Lambda only; and
           # their functions ssd-workshop-app-server-* (the deployer makes them, the router and the tick invoke them).
-          # Before 3.32 the boundary allowed no IAM and no Lambda action at all.
+          # Before 3.32 the boundary allowed no IAM and no Lambda action at all. Try 2: the function actions only
+          # (create, update, get, delete, invoke, concurrency, event invoke config; no provisioned concurrency, layers,
+          # aliases or versions), iam:GetRole for checking a reused role's tag and boundary.
           - Sid: AppServerFunctions
             Effect: Allow
-            Action: [lambda:*, iam:TagRole, iam:PassRole]
+            Action: ["lambda:*Function*", lambda:TagResource, iam:GetRole, iam:TagRole, iam:PassRole]
             Resource:
               - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ssd-workshop-app-server-*
               - !Sub arn:aws:iam::${AWS::AccountId}:role/ssd-workshop/ssd-workshop-app-server-*
@@ -265,14 +268,20 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
+          # Try 2: and only while the role's own name matches its tag (a role tagged with another app's nickname, or
+          # attached to another role, reads nothing).
           - Sid: OwnSecrets
             Effect: Allow
             Action: ssm:GetParameters
             Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ssd-workshop/apps/${!aws:PrincipalTag/ssd-workshop-app}/*
+            Condition:
+              ArnLike: {aws:PrincipalArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/ssd-workshop/ssd-workshop-app-server-${!aws:PrincipalTag/ssd-workshop-app}"}
           - Sid: OwnLogs
             Effect: Allow
             Action: [logs:CreateLogStream, logs:PutLogEvents]
             Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:ssd-workshop-app-server-${!aws:PrincipalTag/ssd-workshop-app}:*
+            Condition:
+              ArnLike: {aws:PrincipalArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/ssd-workshop/ssd-workshop-app-server-${!aws:PrincipalTag/ssd-workshop-app}"}
 
   # Deploy rights, part 1: stacks, named resources, IAM, and the denies that guard them.
   DeployPolicy:
@@ -741,6 +750,12 @@ Resources:
           # them: a session could otherwise pass such a role to its own task or function, or rewrite
           # that code. These roles exist only under role/ssd-workshop/ (sessions create roles only there,
           # WorkshopRolesWithBoundaryOnly). IAM rejects role*/<name> in a Resource (conditions only).
+          # Ticket 3.32 try 2: an app's server code may log what it got from its visitors; sessions (and the deploy role)
+          # read no app server log events. Their log groups' metadata stays visible (DescribeLogGroups).
+          - Sid: NoAppServerLogsForSessions
+            Effect: Deny
+            Action: [logs:GetLogEvents, logs:FilterLogEvents, logs:StartQuery, logs:StartLiveTail, logs:GetLogRecord, logs:GetQueryResults]
+            Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:ssd-workshop-app-server-*
           - Sid: NoLauncherForSessions
             Effect: Deny
             NotAction: [iam:GetRole, iam:GetRolePolicy, iam:ListRolePolicies, iam:ListAttachedRolePolicies, iam:ListRoleTags, "lambda:Get*", "lambda:List*", "s3:Get*", "s3:List*"]

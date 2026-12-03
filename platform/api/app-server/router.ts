@@ -12,11 +12,19 @@
  * 10 s and 2 calls at once (Lambda); 300 calls per 5 minutes per address (WAF, edge stack). The running-cost cap (ticket
  * 3.33) plugs in as `gate`: when it says no, the answer is 429 "limit reached for today" and nothing runs.
  *
+ * Ticket 3.32 try 2: the answer's type comes from an allow-list (ANSWER_TYPES; anything else is sent as
+ * `application/octet-stream`, which a browser never runs or shows as a page), and every answer of the router, errors
+ * included, carries `nosniff` and `Content-Security-Policy: sandbox; default-src 'none'` (SERVER_SECURITY_HEADERS), so
+ * nothing an app's server sends is active content on the workshop's origin. Until the admin turns the switch "Apps may
+ * run server code" on (`appServersEnabled`, off by default) and while the workshop is stopped, nothing runs and the page
+ * gets 503 "not switched on" (`switchedOn`).
+ *
  * Logs: method, outcome, status and duration only (never the nickname, path, body, answer or token).
  */
 import type { HttpRequest, HttpResponse } from "../http.js";
 import { checkAppWrite, readBearerToken, type AppTokenReader } from "../app-token/token.js";
 import { errorName } from "../sign-in/code-request.js";
+import type { WorkshopSettings } from "../workshop/settings.js";
 import { appServerName } from "./limits.js";
 
 export const APP_SERVER_ROUTES = ["ANY /api/apps/{nickname}/server", "ANY /api/apps/{nickname}/server/{proxy+}"] as const;
@@ -34,6 +42,7 @@ export const SERVER_TEXTS = {
   busy: "The app's server is busy. Try again in a moment.",
   failed: "The app's server code failed or took too long.",
   limit: "This app has reached its limit for today. It works again tomorrow.",
+  off: "Server code is not switched on in the workshop yet.",
   tooLarge: "The request is too large (at most 256 KB).",
   notText: "Send text or JSON.",
   method: "Use GET, POST, PUT or DELETE.",
@@ -42,6 +51,15 @@ export const SERVER_TEXTS = {
 } as const;
 
 export const CORS_HEADERS = { "access-control-allow-origin": "*" } as const;
+/** Ticket 3.32 try 2: on every answer of the router, so no answer can run as a page or a script on the workshop's origin. */
+export const SERVER_SECURITY_HEADERS = { "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'" } as const;
+/**
+ * Ticket 3.32 try 2 (decision "(3.32) Answer types"): the only content types an app's server may answer with; the text
+ * ones are sent with `charset=utf-8`. Any other type (HTML, XML, XSL, SVG, scripts, styles, multipart, a malformed
+ * one) is sent as FALLBACK_ANSWER_TYPE.
+ */
+export const ANSWER_TYPES = ["application/json", "text/plain", "text/csv", "image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export const FALLBACK_ANSWER_TYPE = "application/octet-stream";
 export const PREFLIGHT_HEADERS = {
   ...CORS_HEADERS,
   "access-control-allow-methods": APP_SERVER_METHODS.join(", "),
@@ -75,7 +93,10 @@ export interface RunGate {
 }
 export const ALWAYS_OPEN: RunGate = { allows: () => Promise.resolve(true) };
 
-export type ServerOutcome = "ok" | "preflight" | "no-server" | "busy" | "failed" | "limit" | "too-large" | "not-text" | "method" | "not-found" | "bad-answer" | "error";
+/** Ticket 3.32 try 2: server code may run while the admin's switch is on and the workshop is not stopped. */
+export const serverCodeOn = (settings: Pick<WorkshopSettings, "appServersEnabled" | "stopped">): boolean => settings.appServersEnabled && !settings.stopped;
+
+export type ServerOutcome = "ok" | "preflight" | "no-server" | "busy" | "failed" | "limit" | "off" | "too-large" | "not-text" | "method" | "not-found" | "bad-answer" | "error";
 export interface ServerLogEntry {
   event: "app-server";
   method: string;
@@ -89,17 +110,26 @@ export interface ServerDeps {
   invoker: AppServerInvoker;
   tokens: AppTokenReader;
   gate: RunGate;
+  /** Ticket 3.32 try 2: the admin's switch "Apps may run server code" is on and the workshop is not stopped. */
+  switchedOn: () => Promise<boolean>;
   now: () => Date;
   log: (entry: ServerLogEntry) => void;
 }
 
 const NICKNAME = /^[A-Za-z0-9-]{3,20}$/;
-/** Content types the app may answer with: a plain `type/subtype` and optional parameters. Anything else is sent as text. */
-const CONTENT_TYPE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:\s*;\s*[a-z0-9-]+=[a-z0-9.+"-]+)*$/i;
+const TEXT_TYPES: readonly string[] = ["application/json", "text/plain", "text/csv"];
+
+/** The type the router sends for the type the app gave: an ANSWER_TYPES entry (text ones in UTF-8), else FALLBACK_ANSWER_TYPE. */
+export function answerType(given: unknown): string {
+  if (typeof given !== "string") return FALLBACK_ANSWER_TYPE;
+  const essence = given.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!(ANSWER_TYPES as readonly string[]).includes(essence)) return FALLBACK_ANSWER_TYPE;
+  return TEXT_TYPES.includes(essence) ? `${essence}; charset=utf-8` : essence;
+}
 
 const answer = (statusCode: number, message: string): HttpResponse => ({
   statusCode,
-  headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...CORS_HEADERS },
+  headers: { "content-type": "application/json", "cache-control": "no-store", ...SERVER_SECURITY_HEADERS, ...CORS_HEADERS },
   body: JSON.stringify({ message }),
 });
 
@@ -132,8 +162,7 @@ function readAnswer(payload: string): { status: number; type: string; body: stri
   const { status, type, body } = parsed as Record<string, unknown>;
   if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599) return undefined;
   if (typeof body !== "string" || Buffer.byteLength(body, "utf8") > MAX_ANSWER_BODY_BYTES) return undefined;
-  const safeType = typeof type === "string" && CONTENT_TYPE.test(type) && !/html|xml|javascript/i.test(type) ? type : "text/plain; charset=utf-8";
-  return { status, type: safeType, body };
+  return { status, type: answerType(type), body };
 }
 
 export async function handleServerRequest(event: ServerEvent, deps: ServerDeps): Promise<HttpResponse> {
@@ -147,11 +176,13 @@ export async function handleServerRequest(event: ServerEvent, deps: ServerDeps):
     const nickname = event.pathParameters?.["nickname"];
     const sub = event.pathParameters?.["proxy"] ?? "";
     if (typeof nickname !== "string" || !NICKNAME.test(nickname) || sub.length > MAX_PATH_CHARS) return done(answer(404, SERVER_TEXTS.notFound), "not-found");
-    if (method === "OPTIONS") return done({ statusCode: 204, headers: { ...PREFLIGHT_HEADERS } }, "preflight");
+    if (method === "OPTIONS") return done({ statusCode: 204, headers: { ...PREFLIGHT_HEADERS, ...SERVER_SECURITY_HEADERS } }, "preflight");
     if (!(APP_SERVER_METHODS as readonly string[]).includes(method)) return done(answer(405, SERVER_TEXTS.method), "method");
     const body = bodyText(event);
     if (body === undefined) return done(answer(413, SERVER_TEXTS.tooLarge), "too-large");
     if (body === null) return done(answer(415, SERVER_TEXTS.notText), "not-text");
+    // Ticket 3.32 try 2: nothing runs until the admin switches server code on (cost before 3.33's cap).
+    if (!(await deps.switchedOn())) return done(answer(503, SERVER_TEXTS.off), "off");
     // Ticket 3.33 plugs in here: nothing runs when the app is at its cap.
     if (!(await deps.gate.allows(nickname.toLowerCase()))) return done(answer(429, SERVER_TEXTS.limit), "limit");
     const editor = readBearerToken(event) === undefined ? false : (await checkAppWrite(event, nickname, deps.tokens)).ok;
@@ -170,7 +201,7 @@ export async function handleServerRequest(event: ServerEvent, deps: ServerDeps):
     const read = readAnswer(result.payload);
     if (read === undefined) return done(answer(502, SERVER_TEXTS.failed), "bad-answer");
     return done(
-      { statusCode: read.status, headers: { "content-type": read.type, "cache-control": "no-store", "x-content-type-options": "nosniff", ...CORS_HEADERS }, body: read.body },
+      { statusCode: read.status, headers: { "content-type": read.type, "cache-control": "no-store", ...SERVER_SECURITY_HEADERS, ...CORS_HEADERS }, body: read.body },
       "ok",
     );
   } catch (error) {

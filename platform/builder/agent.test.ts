@@ -323,7 +323,7 @@ describe("the agent's settings (criterion 2)", () => {
   it("ticket 3.32: both prompts and AGENTS.md carry the server code rule (one handler, secrets by name only, workshopData.server, limits, schedules)", () => {
     const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
     for (const text of [agents, SERVER_GUIDANCE]) {
-      for (const phrase of ["server/index.mjs", "server/main.py", "handle(request)", "process.env", "workshopData.server(", "401 (never 403)", "server/schedules.json", "multiple of 15 from 15 to 1440", "never write a key's value in any file", "SCHEDULE"]) {
+      for (const phrase of ["server/index.mjs", "server/main.py", "handle(request)", "process.env", "workshopData.server(", "401 (never 403)", "server/schedules.json", "multiple of 15 from 15 to 1440", "never write a key's value in any file", "SCHEDULE", "handle(request, workshop)", "workshop.data.set(key, value)", "workshop.media.upload(", "request.editor before"]) {
         expect(text.replace(/`/g, ""), phrase).toContain(phrase);
       }
     }

@@ -267,7 +267,17 @@ export const APP_SCHEDULES_SCHEDULER_ROLE_NAME = `${PREFIX}-app-schedules-schedu
 /** Ticket 3.32: the approved limits (platform/api/app-server/limits.ts holds the same; a test compares them). */
 export const APP_SERVER_LIMITS = { timeoutSeconds: 10, memoryMb: 256, reservedConcurrency: 2, maxSchedules: 3, tickMinutes: 15, logRetentionDays: 3 } as const;
 /** Ticket 3.32: the attribute names the deployer may update in `APPSERVERS` (the registry item; `lastSlot` is the tick's). */
-export const DEPLOYER_APP_SERVER_ATTRIBUTES = ["pk", "sk", "runtime", "schedules", "deployedAt"] as const;
+export const DEPLOYER_APP_SERVER_ATTRIBUTES = ["pk", "sk", "runtime", "schedules", "deployedAt", "serverKeyHash"] as const;
+/**
+ * Ticket 3.32 try 2: what the deployer reads of the registry item (GetItem, projected): whether it exists and its server
+ * key's hash. And what the write check of the data, media, AI and server routes reads (the app's server key's hash).
+ */
+export const DEPLOYER_APP_SERVER_READ_ATTRIBUTES = ["pk", "sk", "serverKeyHash"] as const;
+export const APP_SERVER_KEY_READ_ATTRIBUTES = ["pk", "sk", "serverKeyHash"] as const;
+/** Ticket 3.32 try 2: the app's server key in its secrets folder (platform/api/settings.ts SERVER_KEY_NAME). */
+export const APP_SERVER_KEY_NAME = "workshop-server";
+/** Ticket 3.32 try 2: the only tag keys an app server role may be created or tagged with (`aws:TagKeys`). */
+export const APP_SERVER_ROLE_TAG_KEYS = ["project", `${PREFIX}-app`] as const;
 /** Ticket 3.32: what the tick reads (Query) and moves (`lastSlot`, UpdateItem) in `APPSERVERS`. */
 export const APP_SCHEDULES_READ_ATTRIBUTES = ["pk", "sk", "schedules"] as const;
 export const APP_SCHEDULES_UPDATE_ATTRIBUTES = ["pk", "sk", "lastSlot"] as const;
@@ -298,6 +308,9 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
   // Ticket 3.21: the switch "Apps may use AI" and when it last changed.
   "appAiEnabled",
   "appAiChangedAt",
+  // Ticket 3.32 try 2: the switch "Apps may run server code" and when it last changed.
+  "appServersEnabled",
+  "appServersChangedAt",
 ] as const;
 
 /**
@@ -306,7 +319,7 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
  * launcher's queued time limit, `resumedAt`). `readSettings` in platform/api/workshop/store.ts projects exactly these
  * (tested).
  */
-export const SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled"] as const;
+export const SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"] as const;
 
 /**
  * Ticket 3.10: Lambda function, role and log group of the facilitator routes (`/api/facilitator/...`: the dashboard's

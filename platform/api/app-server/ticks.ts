@@ -31,7 +31,7 @@ export interface ServerRegistry {
 
 export interface TickLogEntry {
   event: "app-schedules";
-  outcome: "ran" | "stale" | "invalid" | "error";
+  outcome: "ran" | "stale" | "invalid" | "off" | "error";
   apps?: number;
   started?: number;
   skipped?: number;
@@ -42,6 +42,8 @@ export interface TickDeps {
   registry: ServerRegistry;
   invoker: AppServerInvoker;
   gate: RunGate;
+  /** Ticket 3.32 try 2: the admin's switch "Apps may run server code" is on and the workshop is not stopped. */
+  switchedOn: () => Promise<boolean>;
   now: () => Date;
   log: (entry: TickLogEntry) => void;
 }
@@ -71,6 +73,11 @@ export async function processTick(body: string | undefined, deps: TickDeps): Pro
   // A tick delivered more than one slot late is dropped: the next one comes within 15 minutes.
   if (now.getTime() - time > SCHEDULE_TICK_MINUTES * 60_000) {
     deps.log({ event: "app-schedules", outcome: "stale" });
+    return;
+  }
+  // Ticket 3.32 try 2: no schedule runs until the admin switches server code on (a failed read is "off" too).
+  if (!(await deps.switchedOn().catch(() => false))) {
+    deps.log({ event: "app-schedules", outcome: "off" });
     return;
   }
   const slot = slotOf(time + 30_000); // a tick sent a little before the quarter hour still counts for it

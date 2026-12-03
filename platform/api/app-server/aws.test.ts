@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AwsAppServers, DynamoServerRegistry, LambdaInvoker, ROLE_READY_ATTEMPTS, type IamSender, type LambdaSender, type LogsSender, type TableSender } from "./aws.js";
+import { hashAppToken, newAppToken } from "../app-token/token.js";
+import { AwsAppServers, DynamoServerRegistry, LambdaInvoker, RoleMismatch, ROLE_READY_ATTEMPTS, type IamSender, type LambdaSender, type LogsSender, type SsmSender, type TableSender } from "./aws.js";
 import { readServerCode, serverZip } from "./package.js";
 
 type Sent = { command: string; input: Record<string, unknown> };
@@ -29,17 +30,25 @@ function servers(lambdaAnswer?: (command: string, input: Record<string, unknown>
   const iam = recorder(iamAnswer);
   const lambda = recorder(lambdaAnswer);
   const table = recorder(tableAnswer);
+  const ssm = recorder();
   const s = new AwsAppServers(
-    { logs: logs.sender as unknown as LogsSender, iam: iam.sender as unknown as IamSender, lambda: lambda.sender as unknown as LambdaSender, table: table.sender as unknown as TableSender },
+    {
+      logs: logs.sender as unknown as LogsSender,
+      iam: iam.sender as unknown as IamSender,
+      lambda: lambda.sender as unknown as LambdaSender,
+      table: table.sender as unknown as TableSender,
+      ssm: ssm.sender as unknown as SsmSender,
+    },
     "ssd-workshop-data",
     () => Promise.resolve(),
+    (size) => Buffer.alloc(size, 5),
   );
-  return { s, logs, iam, lambda, table };
+  return { s, logs, iam, lambda, table, ssm };
 }
 
 describe("AwsAppServers (ticket 3.32 criterion 1: the role reaches only its own app)", () => {
   it("makes the log group (3 days), the role (boundary, path, app tag, only the app server policy) and the function with the approved limits", async () => {
-    const { s, logs, iam, lambda, table } = servers(undefined, (command) => (command === "CreateRoleCommand" ? { Role: { Arn: "arn:aws:iam::360206963848:role/ssd-workshop/ssd-workshop-app-server-ada" } } : {}));
+    const { s, logs, iam, lambda, table, ssm } = servers(undefined, (command) => (command === "CreateRoleCommand" ? { Role: { Arn: "arn:aws:iam::360206963848:role/ssd-workshop/ssd-workshop-app-server-ada" } } : {}));
     await s.deploy("Ada", CODE, serverZip(CODE), ["WEATHER_KEY"]);
     expect(logs.sent).toEqual([
       { command: "CreateLogGroupCommand", input: { logGroupName: "ssd-workshop-app-server-ada", tags: { project: "ssd-workshop" } } },
@@ -77,7 +86,53 @@ describe("AwsAppServers (ticket 3.32 criterion 1: the role reaches only its own 
     });
     expect(lambda.sent[1]?.input).toEqual({ FunctionName: "ssd-workshop-app-server-ada", ReservedConcurrentExecutions: 2 });
     expect(lambda.sent[2]?.input).toEqual({ FunctionName: "ssd-workshop-app-server-ada", MaximumRetryAttempts: 0, MaximumEventAgeInSeconds: 900 });
-    expect(table.sent[0]).toMatchObject({ command: "UpdateItemCommand", input: { Key: { pk: { S: "APPSERVERS" }, sk: { S: "ada" } } } });
+    // Try 2: the registry item (with the new server key's hash) is written before anything else is made.
+    expect(table.sent.map((x) => x.command)).toEqual(["GetItemCommand", "UpdateItemCommand"]);
+    expect(table.sent[1]).toMatchObject({ command: "UpdateItemCommand", input: { Key: { pk: { S: "APPSERVERS" }, sk: { S: "ada" } } } });
+    const serverKey = newAppToken(() => Buffer.alloc(32, 5));
+    expect(ssm.sent).toEqual([
+      { command: "PutParameterCommand", input: { Name: "/ssd-workshop/apps/ada/workshop-server", Value: serverKey, Type: "SecureString", Overwrite: true, Tier: "Standard" } },
+    ]);
+    expect((table.sent[1]?.input["ExpressionAttributeValues"] as Record<string, { S: string }>)[":keyHash"]).toEqual({ S: hashAppToken(serverKey) });
+    // The key's value goes to SSM only: never to the table, the role, the function or its environment.
+    for (const sent of [...table.sent, ...iam.sent, ...lambda.sent, ...logs.sent]) expect(JSON.stringify(sent.input), sent.command).not.toContain(serverKey);
+  });
+
+  it("keeps the server key of an app that has one (no new parameter), and writes the registry first", async () => {
+    const stored = hashAppToken(newAppToken(() => Buffer.alloc(32, 8)));
+    const { s, ssm, table } = servers(undefined, undefined, (command) => (command === "GetItemCommand" ? { Item: { pk: { S: "APPSERVERS" }, serverKeyHash: { S: stored } } } : {}));
+    await s.deploy("ada", CODE, serverZip(CODE), []);
+    expect(ssm.sent).toEqual([]);
+    expect((table.sent[1]?.input["ExpressionAttributeValues"] as Record<string, { S: string }>)[":keyHash"]).toEqual({ S: stored });
+  });
+
+  it("WHEN a deploy fails after the registry write THEN the item is there, so the next removal deletes the function", async () => {
+    const { s, table } = servers((command) => {
+      if (command === "CreateFunctionCommand") throw failure("ServiceException");
+      return {};
+    });
+    await expect(s.deploy("ada", CODE, serverZip(CODE), [])).rejects.toThrow();
+    expect(table.sent.map((x) => x.command)).toEqual(["GetItemCommand", "UpdateItemCommand"]);
+  });
+
+  it("WHEN the role already exists THEN it is reused only with this app's tag, the boundary and the workshop path (finding D)", async () => {
+    const role = (tag: string, boundary = "arn:aws:iam::360206963848:policy/ssd-workshop-boundary", path = "/ssd-workshop/") => ({
+      Role: { Arn: `arn:aws:iam::360206963848:role${path}ssd-workshop-app-server-ada`, Path: path, Tags: [{ Key: "project", Value: "ssd-workshop" }, { Key: "ssd-workshop-app", Value: tag }], PermissionsBoundary: { PermissionsBoundaryArn: boundary } },
+    });
+    const withRole = (answer: unknown) =>
+      servers(undefined, (command) => {
+        if (command === "CreateRoleCommand") throw failure("EntityAlreadyExistsException");
+        return command === "GetRoleCommand" ? answer : {};
+      });
+    const good = withRole(role("ada"));
+    await good.s.deploy("Ada", CODE, serverZip(CODE), []);
+    expect(good.iam.sent.map((x) => x.command)).toEqual(["CreateRoleCommand", "GetRoleCommand", "AttachRolePolicyCommand"]);
+    for (const bad of [role("bob"), role("ada", "arn:aws:iam::360206963848:policy/other"), role("ada", undefined, "/"), { Role: { Arn: "x" } }]) {
+      const b = withRole(bad);
+      await expect(b.s.deploy("ada", CODE, serverZip(CODE), [])).rejects.toBeInstanceOf(RoleMismatch);
+      expect(b.iam.sent.map((x) => x.command)).toEqual(["CreateRoleCommand", "GetRoleCommand"]);
+      expect(b.lambda.sent).toEqual([]);
+    }
   });
 
   it("waits for a new role (Lambda cannot assume it at once), and updates an existing function instead of making it", async () => {
@@ -103,7 +158,7 @@ describe("AwsAppServers (ticket 3.32 criterion 1: the role reaches only its own 
       },
       (command) => {
         if (command === "CreateRoleCommand") throw failure("EntityAlreadyExistsException");
-        return {};
+        return command === "GetRoleCommand" ? { Role: { Arn: "arn:aws:iam::360206963848:role/ssd-workshop/ssd-workshop-app-server-ada", Path: "/ssd-workshop/", Tags: [{ Key: "ssd-workshop-app", Value: "ada" }], PermissionsBoundary: { PermissionsBoundaryArn: "arn:aws:iam::360206963848:policy/ssd-workshop-boundary" } } } : {};
       },
     );
     await existing.s.deploy("ada", CODE, serverZip(CODE), []);
@@ -117,11 +172,11 @@ describe("AwsAppServers (ticket 3.32 criterion 1: the role reaches only its own 
       "PutFunctionConcurrencyCommand",
       "PutFunctionEventInvokeConfigCommand",
     ]);
-    expect(existing.iam.sent.map((x) => x.command)).toEqual(["CreateRoleCommand", "AttachRolePolicyCommand"]);
+    expect(existing.iam.sent.map((x) => x.command)).toEqual(["CreateRoleCommand", "GetRoleCommand", "AttachRolePolicyCommand"]);
   });
 
-  it("removes the function (gone already is fine) and then the registry item, when the registry has one", async () => {
-    const { s, lambda, table } = servers(
+  it("removes the function (gone already is fine), then the server key and the registry item, when the registry has one", async () => {
+    const { s, lambda, table, ssm } = servers(
       (command) => {
         if (command === "DeleteFunctionCommand") throw failure("ResourceNotFoundException");
         return {};
@@ -132,19 +187,38 @@ describe("AwsAppServers (ticket 3.32 criterion 1: the role reaches only its own 
     await s.remove("Ada");
     expect(lambda.sent).toEqual([{ command: "DeleteFunctionCommand", input: { FunctionName: "ssd-workshop-app-server-ada" } }]);
     expect(table.sent.map((x) => x.command)).toEqual(["GetItemCommand", "DeleteItemCommand"]);
-    expect(table.sent[0]?.input).toMatchObject({ ProjectionExpression: "#pk", ExpressionAttributeNames: { "#pk": "pk" }, Key: { pk: { S: "APPSERVERS" }, sk: { S: "ada" } } });
+    expect(table.sent[0]?.input).toMatchObject({ ProjectionExpression: "#pk, #serverKeyHash", Key: { pk: { S: "APPSERVERS" }, sk: { S: "ada" } } });
+    expect(ssm.sent).toEqual([{ command: "DeleteParameterCommand", input: { Name: "/ssd-workshop/apps/ada/workshop-server" } }]);
   });
 
-  it("WHEN an app never had server code THEN a deploy makes no Lambda call (apps keep deploying before the access stack allows Lambda)", async () => {
-    const { s, lambda, table } = servers();
-    await s.remove("Ada");
-    expect(lambda.sent).toEqual([]);
-    expect(table.sent.map((x) => x.command)).toEqual(["GetItemCommand"]);
+  it("WHEN the registry has no item THEN DeleteFunction is still tried (an orphan from a failed deploy goes), and Lambda's refusal before the access stack is fine (finding E)", async () => {
+    const orphan = servers();
+    await orphan.s.remove("Ada");
+    expect(orphan.lambda.sent).toEqual([{ command: "DeleteFunctionCommand", input: { FunctionName: "ssd-workshop-app-server-ada" } }]);
+    expect(orphan.table.sent.map((x) => x.command)).toEqual(["GetItemCommand"]);
+    expect(orphan.ssm.sent).toEqual([]);
+    for (const name of ["ResourceNotFoundException", "AccessDeniedException"]) {
+      const { s } = servers((command) => {
+        if (command === "DeleteFunctionCommand") throw failure(name);
+        return {};
+      });
+      await expect(s.remove("Ada"), name).resolves.toBeUndefined();
+    }
+    // With a registry item, a refusal is a real failure (the deploy is retried).
+    const known = servers(
+      (command) => {
+        if (command === "DeleteFunctionCommand") throw failure("AccessDeniedException");
+        return {};
+      },
+      undefined,
+      (command) => (command === "GetItemCommand" ? { Item: { pk: { S: "APPSERVERS" } } } : {}),
+    );
+    await expect(known.s.remove("Ada")).rejects.toThrow();
   });
 
   it("reads secrets' names and fingerprints only (projected), never a date or a value", async () => {
     const table = recorder(() => ({ Items: [{ sk: { S: "SECRET#WEATHER_KEY" } }] }));
-    const s = new AwsAppServers({ logs: {} as LogsSender, iam: {} as IamSender, lambda: {} as LambdaSender, table: table.sender as unknown as TableSender }, "t");
+    const s = new AwsAppServers({ logs: {} as LogsSender, iam: {} as IamSender, lambda: {} as LambdaSender, table: table.sender as unknown as TableSender, ssm: {} as SsmSender }, "t");
     expect(await s.storedSecrets("Ada")).toEqual({ names: ["WEATHER_KEY"], prints: [] });
     expect(table.sent[0]?.input).toMatchObject({ ProjectionExpression: "#sk, #bytes, #window, #salt, #hash", Select: "SPECIFIC_ATTRIBUTES" });
   });

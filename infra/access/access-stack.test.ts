@@ -485,9 +485,15 @@ function resolve(v: unknown): unknown {
   if (v === null || typeof v !== "object") return v;
   const o = v as Record<string, unknown>;
   if (typeof o.Ref === "string") {
-    return o.Ref === "BoundaryPolicy" ? `arn:aws:iam::${SAMPLE["AWS::AccountId"]}:policy/ssd-workshop-boundary` : SAMPLE[o.Ref];
+    // Ticket 3.32 try 2: a managed policy's Ref is its ARN (try 1 counted AppServerPolicy's as nothing, 76 characters short).
+    if (o.Ref === "BoundaryPolicy") return `arn:aws:iam::${SAMPLE["AWS::AccountId"]}:policy/ssd-workshop-boundary`;
+    if (o.Ref === "AppServerPolicy") return `arn:aws:iam::${SAMPLE["AWS::AccountId"]}:policy/ssd-workshop-app-server`;
+    const value = SAMPLE[o.Ref];
+    if (value === undefined) throw new Error(`policy size: no sample value for Ref ${o.Ref}`);
+    return value;
   }
-  if (typeof o["Fn::Sub"] === "string") return o["Fn::Sub"].replace(/\$\{([^}]+)\}/g, (_, k: string) => SAMPLE[k] ?? k);
+  // `${!x}` is Sub's escape for the literal `${x}` (an IAM policy variable): count it as IAM gets it (try 2).
+  if (typeof o["Fn::Sub"] === "string") return o["Fn::Sub"].replace(/\$\{([^}]+)\}/g, (_, k: string) => (k.startsWith("!") ? `\${${k.slice(1)}}` : (SAMPLE[k] ?? k)));
   return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, resolve(x)]));
 }
 // The resource part of an IAM ARN IAM accepts in a policy's Resource: "*", root, or one of its resource types.
@@ -663,7 +669,11 @@ function withVariables(resource: string, ctx: Ctx): string | undefined {
 function conditionHolds(c: Cond | undefined, ctx: Ctx): boolean {
   return Object.entries(c ?? {}).every(([op, keys]) =>
     Object.entries(keys).every(([key, raw]) => {
-      const want = list(raw as unknown).flatMap(expandList).map(live);
+      // Policy variables in condition values (3.32 try 2's aws:PrincipalArn on the tag) are filled from the request;
+      // a missing one makes the key's check fail, as IAM does.
+      const filledWant = list(raw as unknown).flatMap(expandList).map(live).map((w) => withVariables(w, ctx));
+      if (filledWant.some((w) => w === undefined)) return false;
+      const want = filledWant as string[];
       const got = key in ctx ? list(ctx[key]) : undefined;
       // ...IfExists (ticket 3.32): a missing key passes; a present one is checked as without the suffix.
       if (op.endsWith("IfExists") && got === undefined) return true;
@@ -1263,8 +1273,8 @@ describe("access stack: sharing outside the account", () => {
         }
       }
     }
-    // Only lambda:* (app server functions) names any of these actions, and it covers functions, never layers.
-    expect(BOUNDARY_SHARING_NEVER_ALLOWED.flatMap((a) => allowsAction(boundary, a))).toEqual(["AppServerFunctions"]);
+    // Since 3.32 try 2 (lambda:*Function* instead of lambda:*) no Allow names any of these actions.
+    expect(BOUNDARY_SHARING_NEVER_ALLOWED.flatMap((a) => allowsAction(boundary, a))).toEqual([]);
     expect(denied(boundary, "*", "s3:PutBucketNotification")).toBe(false);
     const without = boundary.filter((s) => s.Sid !== "NoExternalSharing");
     expect(BOUNDARY_SHARING.filter((a) => !denied(without, "*", a))).toEqual(BOUNDARY_SHARING);
@@ -1472,6 +1482,7 @@ describe("policy sizes", () => {
   it("prints the size of each managed policy", () => {
     const sizes = Object.fromEntries(ALL_POLICIES.map((id) => [id, policySize(template, id)]));
     console.log(`policy sizes (limit 6144): ${JSON.stringify(sizes)}`);
+    if (process.env["PRINT_BOUNDARY"]) console.log(JSON.stringify(resolve((template.Resources["BoundaryPolicy"]?.Properties as { PolicyDocument: unknown }).PolicyDocument)));
     expect(Object.keys(sizes)).toHaveLength(7);
   });
 });
@@ -2670,6 +2681,82 @@ describe("ticket 3.32: apps' server code (criterion 1: an app's server code role
     }
     for (const action of ["lambda:AddPermission", "lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"]) {
       expect(allowedBy(boundary, action, fn(`${APP_SERVER_ROLE_PREFIX}ada`), DEPLOYER), action).toBe(false);
+    }
+  });
+
+  it("WHEN a role carries another app's tag, or the app server policy sits on another role THEN it reads no secret and writes no log (try 2, finding D)", () => {
+    const SECRET = parameter("/ssd-workshop/apps/bob/WEATHER_KEY");
+    const LOG = `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:${APP_SERVER_ROLE_PREFIX}bob:log-stream:x`;
+    const BOB = { "aws:PrincipalArn": role(`${APP_SERVER_ROLE_PREFIX}bob`), [TAG]: "bob" };
+    expect(allowedBy(appServer, "ssm:GetParameters", SECRET, BOB)).toBe(true);
+    expect(allowedBy(appServer, "logs:PutLogEvents", LOG, BOB)).toBe(true);
+    const wrong: Ctx[] = [
+      { "aws:PrincipalArn": role(`${APP_SERVER_ROLE_PREFIX}ada`), [TAG]: "bob" },
+      { "aws:PrincipalArn": role(`${APP_SERVER_ROLE_PREFIX}bob`, "/"), [TAG]: "bob" },
+      { "aws:PrincipalArn": role(`${APP_SERVER_ROLE_PREFIX}bobby`), [TAG]: "bob" },
+      { "aws:PrincipalArn": role("ssd-workshop-builder-task"), [TAG]: "bob" },
+      { "aws:PrincipalArn": role(DEPLOYER_FUNCTION_NAME), [TAG]: "bob" },
+      { "aws:PrincipalArn": role(`${APP_SERVER_ROLE_PREFIX}bob`) },
+    ];
+    for (const ctx of wrong) {
+      expect(allowedBy(appServer, "ssm:GetParameters", SECRET, ctx), JSON.stringify(ctx)).toBe(false);
+      expect(allowedBy(appServer, "logs:PutLogEvents", LOG, ctx), JSON.stringify(ctx)).toBe(false);
+    }
+    // Control: without the condition, a role named for ada but tagged bob reads bob's secrets.
+    const loose = withText('            Condition:\n              ArnLike: {aws:PrincipalArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/ssd-workshop/ssd-workshop-app-server-${!aws:PrincipalTag/ssd-workshop-app}"}\n          - Sid: OwnLogs', "          - Sid: OwnLogs");
+    expect(allowedBy(statements(loose, "AppServerPolicy"), "ssm:GetParameters", SECRET, wrong[0])).toBe(true);
+  });
+
+  it("WHEN a workload role uses Lambda THEN only function actions on app server functions: no provisioned concurrency, layers, aliases, versions or code signing (try 2, finding H)", () => {
+    const own = fn(`${APP_SERVER_ROLE_PREFIX}ada`);
+    for (const action of ["lambda:CreateFunction", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:GetFunctionConfiguration", "lambda:PutFunctionConcurrency", "lambda:PutFunctionEventInvokeConfig", "lambda:DeleteFunction", "lambda:InvokeFunction", "lambda:TagResource"]) {
+      expect(allowedBy(boundary, action, own, DEPLOYER), action).toBe(true);
+    }
+    for (const action of ["lambda:PutProvisionedConcurrencyConfig", "lambda:PublishVersion", "lambda:CreateAlias", "lambda:PublishLayerVersion", "lambda:PutRuntimeManagementConfig", "lambda:CreateCodeSigningConfig", "lambda:CreateEventSourceMapping"]) {
+      expect(allowedBy(boundary, action, own, DEPLOYER), action).toBe(false);
+      expect(allowedBy(boundary, action, `${own}:1`, DEPLOYER), `${action} :1`).toBe(false);
+      expect(allowedBy(boundary, action, "*", DEPLOYER), `${action} *`).toBe(false);
+    }
+    // The deployer checks a reused role (GetRole): on app server roles only.
+    expect(allowedBy(boundary, "iam:GetRole", role(`${APP_SERVER_ROLE_PREFIX}ada`), DEPLOYER)).toBe(true);
+    expect(allowedBy(boundary, "iam:GetRole", role("ssd-workshop-builds-launcher"), DEPLOYER)).toBe(false);
+    expect(list(boundary.find((st) => st.Sid === "AppServerFunctions")?.Action)).not.toContain("lambda:*");
+  });
+
+  it("WHEN the Claude user (or the deploy role) reads an app server's log events THEN it is refused; other workshop logs stay readable (try 2, finding C)", () => {
+    const readPolicy = statements(template, "DeployPolicyRead");
+    const claude = [...readPolicy, ...statements(template, "SessionPolicy")];
+    const ctx = { "aws:PrincipalArn": `arn:aws:iam::${ACCOUNT}:user/ssd-workshop-claude` };
+    const group = (name: string) => `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:${name}`;
+    const APP = group(`${APP_SERVER_ROLE_PREFIX}ada`);
+    const READS: [string, string][] = [
+      ["logs:GetLogEvents", `${APP}:log-stream:2026/12/03/x`],
+      ["logs:FilterLogEvents", APP],
+      ["logs:FilterLogEvents", `${APP}:*`],
+      ["logs:StartQuery", APP],
+      ["logs:StartLiveTail", APP],
+      ["logs:GetLogRecord", APP],
+      ["logs:GetQueryResults", APP],
+    ];
+    for (const [action, resource] of READS) {
+      expect(deniedBy(claude, action, resource, ctx), `${action} ${resource}`).toBe(true);
+      expect(deniedBy(readPolicy, action, resource), `deploy role ${action}`).toBe(true);
+    }
+    // Control: without the deny, the session's log reads reach app server groups.
+    const open = claude.filter((st) => st.Sid !== "NoAppServerLogsForSessions");
+    expect(allowedBy(open, "logs:FilterLogEvents", APP, ctx)).toBe(true);
+    for (const [action, resource] of [["logs:FilterLogEvents", group("ssd-workshop-api-admin")], ["logs:GetLogEvents", `${group("ssd-workshop-api-app-servers")}:log-stream:x`], ["logs:StartQuery", group("ssd-workshop-apps-deployer")]] as [string, string][]) {
+      expect(allowedBy(claude, action, resource, ctx), `${action} ${resource}`).toBe(true);
+    }
+  });
+
+  it("WHEN a workload role reads the GitHub key or writes deploy assets THEN the region is the workshop's and the one asset resource covers the bucket and its objects (try 2, finding H)", () => {
+    const LAUNCHER = { "aws:PrincipalArn": BUILD_LAUNCHER_ROLE_ARN };
+    expect(allowedBy(boundary, "secretsmanager:GetSecretValue", `arn:aws:secretsmanager:${REGION}:${ACCOUNT}:secret:ssd-workshop-github-AbCdEf`, LAUNCHER)).toBe(true);
+    expect(allowedBy(boundary, "secretsmanager:GetSecretValue", `arn:aws:secretsmanager:us-east-1:${ACCOUNT}:secret:ssd-workshop-github-AbCdEf`, LAUNCHER)).toBe(false);
+    for (const resource of [`arn:aws:s3:::ssd-workshop-cdk-assets-${ACCOUNT}`, `arn:aws:s3:::ssd-workshop-cdk-assets-${ACCOUNT}/x.zip`]) {
+      for (const action of ["s3:PutObject", "s3:DeleteObject", "s3:PutBucketPolicy"]) expect(deniedBy(boundary, action, resource, DEPLOYER), `${action} ${resource}`).toBe(true);
+      expect(deniedBy(boundary, "s3:GetObject", resource, DEPLOYER)).toBe(false);
     }
   });
 

@@ -82,6 +82,7 @@ beforeAll(async () => {
             },
             tokens,
             gate: ALWAYS_OPEN,
+            switchedOn: () => Promise.resolve(true),
             now: () => new Date(),
             log: () => undefined,
           },

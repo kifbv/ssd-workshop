@@ -6,6 +6,7 @@ import { IAMClient } from "@aws-sdk/client-iam";
 import { LambdaClient } from "@aws-sdk/client-lambda";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
+import { SSMClient } from "@aws-sdk/client-ssm";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { AwsAppServers } from "../app-server/aws.js";
 import { clientSettings } from "../aws.js";
@@ -75,6 +76,8 @@ export async function handler(event: DeployEvent, context?: DeployContext): Prom
         iam: new IAMClient({ region: REGION, maxAttempts: 3 }),
         lambda: new LambdaClient({ region: REGION, maxAttempts: 3, requestHandler: new NodeHttpHandler({ connectionTimeout: 3000, requestTimeout: 20_000 }) }),
         table: new DynamoDBClient(clientSettings()),
+        // Ticket 3.32 try 2: the app's server key (PutParameter and DeleteParameter of that one name only).
+        ssm: new SSMClient({ region: REGION, maxAttempts: 3 }),
       },
       TABLE_NAME,
     ),

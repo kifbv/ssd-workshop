@@ -589,8 +589,8 @@ const SETTINGS = "/api/admin/settings";
 function fakeAdminApi() {
   const api = fakeFacilitatorApi(room(), { role: "admin", group: "staff" });
   const caps = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15 };
-  const admin = { caps, failSwitch: undefined as "applied" | "lost" | undefined, settingsReads: 0, appAiEnabled: false };
-  const body = () => ({ status: 200, body: { ...admin.caps, stopped: api.state.stopped, appAiEnabled: admin.appAiEnabled } });
+  const admin = { caps, failSwitch: undefined as "applied" | "lost" | undefined, settingsReads: 0, appAiEnabled: false, appServersEnabled: false };
+  const body = () => ({ status: 200, body: { ...admin.caps, stopped: api.state.stopped, appAiEnabled: admin.appAiEnabled, appServersEnabled: admin.appServersEnabled } });
   const ranges = { aiBudgetUsd: [0, 50, false], changeRequestsPerPerson: [0, 20, true], buildsAtOnce: [1, 30, true] } as const;
   const switchTo = (stopped: boolean): Reply => {
     const failing = admin.failSwitch;
@@ -626,6 +626,13 @@ function fakeAdminApi() {
       admin.failSwitch = undefined;
       if (failing !== "lost") admin.appAiEnabled = sent["enabled"];
       return failing === undefined ? body() : { status: 500, body: { message: "Something went wrong. Please try again." } };
+    },
+    // Ticket 3.32 try 2: the switch "Apps may run server code".
+    "PUT /api/admin/app-servers": (call: Call) => {
+      const sent = JSON.parse(call.body ?? "{}") as Record<string, unknown>;
+      if (typeof sent["enabled"] !== "boolean") return { status: 400, body: { message: "Send enabled: true or false, as JSON." } };
+      admin.appServersEnabled = sent["enabled"];
+      return body();
     },
   } satisfies Record<string, Handler>);
   return { ...api, admin };
@@ -830,6 +837,26 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     await page.getByRole("button", { name: "Yes, stop everything" }).click();
     await expect.poll(() => page.locator("#message-stop").textContent()).toBe(ADMIN_TEXTS.switchUnknown);
     expect(await page.locator("#message-stop").getAttribute("data-tone")).toBe("error");
+  });
+});
+
+describe("the switch \"Apps may run server code\" (ticket 3.32 try 2, finding F)", () => {
+  it("WHEN the admin opens the dashboard THEN it shows off by default, and turning it on and off calls PUT /api/admin/app-servers", async () => {
+    const api = fakeAdminApi();
+    const calls = await mockApi(api.handlers);
+    await openDashboard();
+    await expectAdmin();
+    const box = page.getByLabel("Apps may run server code");
+    expect(await box.isChecked()).toBe(false);
+    expect(await page.locator("#app-servers-state").textContent()).toBe(ADMIN_TEXTS.appServersOff);
+    await box.check();
+    await expect.poll(() => page.locator("#app-servers-state").textContent()).toBe(ADMIN_TEXTS.appServersOn);
+    expect(api.admin.appServersEnabled).toBe(true);
+    expect(api.admin.appAiEnabled).toBe(false);
+    await box.uncheck();
+    await expect.poll(() => page.locator("#app-servers-state").textContent()).toBe(ADMIN_TEXTS.appServersOff);
+    expect(calls.filter((c) => c.path === "/api/admin/app-servers").map((c) => c.body)).toEqual([JSON.stringify({ enabled: true }), JSON.stringify({ enabled: false })]);
+    await expectNoSideScroll();
   });
 });
 

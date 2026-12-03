@@ -9,6 +9,7 @@ import {
   BAD_SETTINGS_MESSAGE,
   handleAdminRequest,
   APP_AI_ROUTE,
+  APP_SERVERS_ROUTE,
   BAD_APP_AI_MESSAGE,
   RESUME_ROUTE,
   SETTINGS_GET_ROUTE,
@@ -48,7 +49,7 @@ const json = (body: string | undefined): unknown => JSON.parse(body ?? "");
 
 describe("admin settings routes (ticket 3.2)", () => {
   it("serves exactly GET and PUT /api/admin/settings, and (ticket 3.5) POST /api/admin/stop and /api/admin/resume", () => {
-    expect([...ADMIN_ROUTES]).toEqual(["GET /api/admin/settings", "PUT /api/admin/settings", "POST /api/admin/stop", "POST /api/admin/resume", "PUT /api/admin/app-ai"]);
+    expect([...ADMIN_ROUTES]).toEqual(["GET /api/admin/settings", "PUT /api/admin/settings", "POST /api/admin/stop", "POST /api/admin/resume", "PUT /api/admin/app-ai", "PUT /api/admin/app-servers"]);
   });
 
   it("WHEN no SETTINGS item exists THEN the admin reads the defaults $10, no change limit (0, ticket 3.29) and 15 with Stop off", async () => {
@@ -56,7 +57,7 @@ describe("admin settings routes (ticket 3.2)", () => {
     const res = await handleAdminRequest(get("admin"), deps);
     expect(res.statusCode).toBe(200);
     expect(res.headers).toMatchObject({ "content-type": "application/json", "cache-control": "no-store" });
-    expect(json(res.body)).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
+    expect(json(res.body)).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(logs).toEqual([{ event: "admin", route: "settings-get", outcome: "ok" }]);
   });
 
@@ -64,10 +65,10 @@ describe("admin settings routes (ticket 3.2)", () => {
     const { deps, settings, logs } = setup();
     const res = await handleAdminRequest(put(VALID, "admin"), deps);
     expect(res.statusCode).toBe(200);
-    expect(json(res.body)).toEqual({ ...VALID, stopped: false, appAiEnabled: false });
+    expect(json(res.body)).toEqual({ ...VALID, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(settings.writes).toBe(1);
     expect(settings.item?.["updatedAt"]).toEqual({ S: NOW.toISOString() });
-    expect(json((await handleAdminRequest(get("admin"), deps)).body)).toEqual({ ...VALID, stopped: false, appAiEnabled: false });
+    expect(json((await handleAdminRequest(get("admin"), deps)).body)).toEqual({ ...VALID, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(logs[0]).toEqual({ event: "admin", route: "settings-put", outcome: "saved" });
   });
 
@@ -75,7 +76,7 @@ describe("admin settings routes (ticket 3.2)", () => {
     const { deps, settings } = setup();
     settings.item = { stopped: { BOOL: true } };
     const res = await handleAdminRequest(put(VALID, "admin"), deps);
-    expect(json(res.body)).toEqual({ ...VALID, stopped: true, appAiEnabled: false });
+    expect(json(res.body)).toEqual({ ...VALID, stopped: true, appAiEnabled: false, appServersEnabled: false });
     // A `stopped` in the body is ignored: Stop has its own routes (ticket 3.5).
     await handleAdminRequest(put({ ...VALID, stopped: false }, "admin"), deps);
     expect(settings.item["stopped"]).toEqual({ BOOL: true });
@@ -184,13 +185,13 @@ describe("global Stop and Resume (ticket 3.5)", () => {
     settings.item = { aiBudgetUsd: { N: "8" } };
     const stopped = await handleAdminRequest(post(STOP_ROUTE, "admin"), deps);
     expect(stopped.statusCode).toBe(200);
-    expect(json(stopped.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: false });
+    expect(json(stopped.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: false, appServersEnabled: false });
     expect(settings.item).toMatchObject({ stopped: { BOOL: true }, stoppedAt: { S: NOW.toISOString() }, aiBudgetUsd: { N: "8" } });
     // Pressed twice: still on, no harm.
     expect((await handleAdminRequest(post(STOP_ROUTE, "admin"), deps)).statusCode).toBe(200);
     const resumed = await handleAdminRequest(post(RESUME_ROUTE, "admin"), deps);
     expect(resumed.statusCode).toBe(200);
-    expect(json(resumed.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
+    expect(json(resumed.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(settings.item).toMatchObject({ stopped: { BOOL: false }, resumedAt: { S: NOW.toISOString() } });
     expect(logs.map((l) => [l.route, l.outcome])).toEqual([
       ["stop", "stopped"],
@@ -199,7 +200,7 @@ describe("global Stop and Resume (ticket 3.5)", () => {
     ]);
     // Caps saved while stopped keep Stop on.
     await handleAdminRequest(post(STOP_ROUTE, "admin"), deps);
-    expect(json((await handleAdminRequest(put(VALID, "admin"), deps)).body)).toEqual({ ...VALID, stopped: true, appAiEnabled: false });
+    expect(json((await handleAdminRequest(put(VALID, "admin"), deps)).body)).toEqual({ ...VALID, stopped: true, appAiEnabled: false, appServersEnabled: false });
   });
 
   it("criterion 5: WHEN a non-admin calls Stop or Resume THEN the answer is 404 and nothing changes", async () => {
@@ -237,7 +238,7 @@ describe("the switch Apps may use AI (ticket 3.21)", () => {
 
   it("WHEN no SETTINGS item exists THEN the switch reads off (off by default)", async () => {
     const { deps } = setup();
-    expect(json((await handleAdminRequest(get("admin"), deps)).body)).toMatchObject({ appAiEnabled: false });
+    expect(json((await handleAdminRequest(get("admin"), deps)).body)).toMatchObject({ appAiEnabled: false, appServersEnabled: false });
   });
 
   it("WHEN the admin turns it on THEN it is stored with its time, the caps and Stop stay, and off again turns it off", async () => {
@@ -245,10 +246,10 @@ describe("the switch Apps may use AI (ticket 3.21)", () => {
     settings.item = { aiBudgetUsd: { N: "8" }, stopped: { BOOL: true } };
     const on = await handleAdminRequest(appAi({ enabled: true }, "admin"), deps);
     expect(on.statusCode).toBe(200);
-    expect(json(on.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: true });
+    expect(json(on.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: true, appServersEnabled: false });
     expect(settings.item["appAiChangedAt"]).toEqual({ S: NOW.toISOString() });
     const off = await handleAdminRequest(appAi({ enabled: false }, "admin"), deps);
-    expect(json(off.body)).toMatchObject({ stopped: true, appAiEnabled: false });
+    expect(json(off.body)).toMatchObject({ stopped: true, appAiEnabled: false, appServersEnabled: false });
     expect(logs.map((l) => [l.route, l.outcome])).toEqual([
       ["app-ai", "app-ai-on"],
       ["app-ai", "app-ai-off"],
@@ -270,6 +271,41 @@ describe("the switch Apps may use AI (ticket 3.21)", () => {
     const { deps, settings } = setup();
     for (const role of ["participant", "facilitator"] as const) expect((await handleAdminRequest(appAi({ enabled: true }, role), deps)).statusCode).toBe(404);
     expect((await handleAdminRequest(appAi({ enabled: true }), deps)).statusCode).toBe(401);
+    expect(settings.writes).toBe(0);
+  });
+});
+
+describe("the switch Apps may run server code (ticket 3.32 try 2, finding F)", () => {
+  const appServers = (body: unknown, role?: Role): HttpRequest => ({
+    routeKey: APP_SERVERS_ROUTE,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    ...(role ? { cookies: cookie(role) } : {}),
+  });
+
+  it("WHEN no SETTINGS item exists THEN server code reads off (off by default)", async () => {
+    const { deps } = setup();
+    expect(json((await handleAdminRequest(get("admin"), deps)).body)).toMatchObject({ appServersEnabled: false });
+  });
+
+  it("WHEN the admin turns it on THEN it is stored with its time, apps' AI stays as it was, and off turns it off", async () => {
+    const { deps, settings, logs } = setup();
+    const on = await handleAdminRequest(appServers({ enabled: true }, "admin"), deps);
+    expect(json(on.body)).toMatchObject({ appAiEnabled: false, appServersEnabled: true });
+    expect(settings.item?.["appServersChangedAt"]).toEqual({ S: NOW.toISOString() });
+    const off = await handleAdminRequest(appServers({ enabled: false }, "admin"), deps);
+    expect(json(off.body)).toMatchObject({ appServersEnabled: false });
+    expect(logs.map((l) => [l.route, l.outcome])).toEqual([
+      ["app-servers", "app-servers-on"],
+      ["app-servers", "app-servers-off"],
+    ]);
+  });
+
+  it("refuses a bad body, and anyone but the admin", async () => {
+    const { deps, settings } = setup();
+    expect((await handleAdminRequest(appServers({ enabled: "yes" }, "admin"), deps)).statusCode).toBe(400);
+    for (const role of ["participant", "facilitator"] as const) expect((await handleAdminRequest(appServers({ enabled: true }, role), deps)).statusCode).toBe(404);
+    expect((await handleAdminRequest(appServers({ enabled: true }), deps)).statusCode).toBe(401);
     expect(settings.writes).toBe(0);
   });
 });

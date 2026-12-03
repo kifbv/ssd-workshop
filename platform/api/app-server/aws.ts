@@ -6,6 +6,12 @@
  * Rights (infra/lib/apps-stack.ts and api-stack.ts, within the access stack's boundary): the deployer may create only
  * roles named `ssd-workshop-app-server-*` on the `/ssd-workshop/` path WITH the boundary, attach only the
  * `ssd-workshop-app-server` policy, pass only those roles, and change only functions of that name. Nothing is logged here.
+ *
+ * Ticket 3.32 try 2: the registry item is written FIRST on a deploy (before the log group, role and function), and a
+ * removal tries DeleteFunction whatever the registry says, so a failed deploy never leaves a function the router reaches
+ * that no removal deletes. A reused role must carry the app's tag and the boundary, or the deploy fails. The first deploy
+ * makes the app's server key (decision "(3.32) Server code reaches its own data and media"): the value only in SSM
+ * (`appServerKeyParameter`), its SHA-256 on the registry item.
  */
 import {
   CreateLogGroupCommand,
@@ -24,7 +30,17 @@ import {
   type QueryCommandOutput,
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
-import { AttachRolePolicyCommand, CreateRoleCommand, type AttachRolePolicyCommandOutput, type CreateRoleCommandOutput } from "@aws-sdk/client-iam";
+import {
+  AttachRolePolicyCommand,
+  CreateRoleCommand,
+  GetRoleCommand,
+  type AttachRolePolicyCommandOutput,
+  type CreateRoleCommandOutput,
+  type GetRoleCommandOutput,
+} from "@aws-sdk/client-iam";
+import { DeleteParameterCommand, PutParameterCommand, type DeleteParameterCommandOutput, type PutParameterCommandOutput } from "@aws-sdk/client-ssm";
+import { randomBytes } from "node:crypto";
+import { hashAppToken, newAppToken } from "../app-token/token.js";
 import {
   CreateFunctionCommand,
   DeleteFunctionCommand,
@@ -46,7 +62,7 @@ import {
 import type { AppServers } from "../deploy/deploy.js";
 import { APP_SECRET_PREFIX, APP_SERVERS_PK, appSecretsPk, appServerKey } from "../keys.js";
 import { readFingerprint, type NamedFingerprint } from "../secrets/fingerprint.js";
-import { ACCOUNT, APP_SERVER_APP_TAG, APP_SERVER_POLICY_ARN, appSecretFolder, BOUNDARY_POLICY_ARN, IAM_ROLE_PATH } from "../settings.js";
+import { ACCOUNT, APP_SERVER_APP_TAG, APP_SERVER_POLICY_ARN, appSecretFolder, appServerKeyParameter, BOUNDARY_POLICY_ARN, IAM_ROLE_PATH } from "../settings.js";
 import {
   appServerName,
   parseSchedules,
@@ -67,6 +83,12 @@ export interface LogsSender {
 export interface IamSender {
   send(command: CreateRoleCommand, options?: { abortSignal?: AbortSignal }): Promise<CreateRoleCommandOutput>;
   send(command: AttachRolePolicyCommand, options?: { abortSignal?: AbortSignal }): Promise<AttachRolePolicyCommandOutput>;
+  send(command: GetRoleCommand, options?: { abortSignal?: AbortSignal }): Promise<GetRoleCommandOutput>;
+}
+/** Ticket 3.32 try 2: the app's server key (write and delete only: the deployer never reads a parameter). */
+export interface SsmSender {
+  send(command: PutParameterCommand, options?: { abortSignal?: AbortSignal }): Promise<PutParameterCommandOutput>;
+  send(command: DeleteParameterCommand, options?: { abortSignal?: AbortSignal }): Promise<DeleteParameterCommandOutput>;
 }
 export interface LambdaSender {
   send(command: CreateFunctionCommand, options?: { abortSignal?: AbortSignal }): Promise<CreateFunctionCommandOutput>;
@@ -101,13 +123,41 @@ const UPDATE_POLLS = 20;
 const UPDATE_PAUSE_MS = 1_000;
 /** The tick's Query reads at most this many pages (an app per item: hundreds fit in one). */
 const MAX_PAGES = 10;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** Ticket 3.32 try 2: a role named like an app's server role that is not the one the deployer made for this app. */
+export class RoleMismatch extends Error {
+  constructor() {
+    super("the existing app server role does not carry this app's tag and the workshop boundary");
+    this.name = "RoleMismatch";
+  }
+}
 
 export class AwsAppServers implements AppServers {
   constructor(
-    private readonly clients: { logs: LogsSender; iam: IamSender; lambda: LambdaSender; table: TableSender },
+    private readonly clients: { logs: LogsSender; iam: IamSender; lambda: LambdaSender; table: TableSender; ssm: SsmSender },
     private readonly tableName: string,
     private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    private readonly random: (size: number) => Buffer = randomBytes,
   ) {}
+
+  /** The registry item's server key hash (consistent), and whether the item exists. */
+  private async registry(nickname: string, opts: { abortSignal?: AbortSignal }): Promise<{ exists: boolean; keyHash?: string }> {
+    const key = appServerKey(nickname);
+    const found = await this.clients.table.send(
+      new GetItemCommand({
+        TableName: this.tableName,
+        Key: { pk: str(key.pk), sk: str(key.sk) },
+        ProjectionExpression: "#pk, #serverKeyHash",
+        ExpressionAttributeNames: { "#pk": "pk", "#serverKeyHash": "serverKeyHash" },
+        ConsistentRead: true,
+      }),
+      opts,
+    );
+    if (found.Item === undefined) return { exists: false };
+    const keyHash = found.Item["serverKeyHash"]?.S;
+    return { exists: true, ...(keyHash === undefined ? {} : { keyHash }) };
+  }
 
   async storedSecrets(nickname: string, signal?: AbortSignal): Promise<{ names: string[]; prints: NamedFingerprint[] }> {
     const names: string[] = [];
@@ -149,6 +199,36 @@ export class AwsAppServers implements AppServers {
   async deploy(nickname: string, code: ServerCode, zip: Uint8Array, secretNames: readonly string[], signal?: AbortSignal): Promise<void> {
     const name = appServerName(nickname);
     const opts = signal === undefined ? {} : { abortSignal: signal };
+    // 0. The registry item first (try 2, finding E), so the app is known to have server code before any part of it
+    // exists: a deploy that fails after this point leaves an item the next removal acts on. `lastSlot` is kept, so a
+    // redeploy never runs a slot twice. The first deploy also makes the server key: SSM first, then its hash (a failure
+    // between the two makes a new one next time, overwriting the parameter).
+    let keyHash = (await this.registry(nickname, opts)).keyHash;
+    if (keyHash === undefined || !SHA256_HEX.test(keyHash)) {
+      const serverKey = newAppToken(this.random);
+      await this.clients.ssm.send(
+        new PutParameterCommand({ Name: appServerKeyParameter(nickname), Value: serverKey, Type: "SecureString", Overwrite: true, Tier: "Standard" }),
+        opts,
+      );
+      keyHash = hashAppToken(serverKey);
+    }
+    const key = appServerKey(nickname);
+    await this.clients.table.send(
+      new UpdateItemCommand({
+        TableName: this.tableName,
+        Key: { pk: str(key.pk), sk: str(key.sk) },
+        UpdateExpression: "SET #runtime = :runtime, #schedules = :schedules, #deployedAt = :now, #serverKeyHash = :keyHash",
+        ExpressionAttributeNames: { "#runtime": "runtime", "#schedules": "schedules", "#deployedAt": "deployedAt", "#serverKeyHash": "serverKeyHash" },
+        ExpressionAttributeValues: {
+          ":runtime": str(code.runtime),
+          ":schedules": str(JSON.stringify(code.schedules)),
+          ":now": str(new Date().toISOString()),
+          ":keyHash": str(keyHash),
+        },
+        ReturnValues: "NONE",
+      }),
+      opts,
+    );
     // 1. Its log group, kept 3 days (the function would otherwise make one kept forever).
     try {
       await this.clients.logs.send(new CreateLogGroupCommand({ logGroupName: name, tags: { ...PROJECT_TAG } }), opts);
@@ -177,6 +257,12 @@ export class AwsAppServers implements AppServers {
       roleArn = created.Role?.Arn;
     } catch (error) {
       if (!named(error, "EntityAlreadyExistsException")) throw error;
+      // Try 2 (finding D): a role reused only when it carries this app's tag and the boundary.
+      const existing = await this.clients.iam.send(new GetRoleCommand({ RoleName: name }), opts);
+      const tag = existing.Role?.Tags?.find((t) => t.Key === APP_SERVER_APP_TAG)?.Value;
+      const boundary = existing.Role?.PermissionsBoundary?.PermissionsBoundaryArn;
+      if (tag !== nickname.toLowerCase() || boundary !== BOUNDARY_POLICY_ARN || existing.Role?.Path !== IAM_ROLE_PATH) throw new RoleMismatch();
+      roleArn = existing.Role?.Arn;
     }
     roleArn ??= `arn:aws:iam::${ACCOUNT}:role${IAM_ROLE_PATH}${name}`;
     await this.clients.iam.send(new AttachRolePolicyCommand({ RoleName: name, PolicyArn: APP_SERVER_POLICY_ARN }), opts);
@@ -221,19 +307,6 @@ export class AwsAppServers implements AppServers {
     // 4. Two calls at once at most; a scheduled (async) call is never retried.
     await this.clients.lambda.send(new PutFunctionConcurrencyCommand({ FunctionName: name, ReservedConcurrentExecutions: SERVER_RESERVED_CONCURRENCY }), opts);
     await this.clients.lambda.send(new PutFunctionEventInvokeConfigCommand({ FunctionName: name, MaximumRetryAttempts: 0, MaximumEventAgeInSeconds: 900 }), opts);
-    // 5. The registry item (keeps `lastSlot`, so a redeploy never runs a slot twice).
-    const key = appServerKey(nickname);
-    await this.clients.table.send(
-      new UpdateItemCommand({
-        TableName: this.tableName,
-        Key: { pk: str(key.pk), sk: str(key.sk) },
-        UpdateExpression: "SET #runtime = :runtime, #schedules = :schedules, #deployedAt = :now",
-        ExpressionAttributeNames: { "#runtime": "runtime", "#schedules": "schedules", "#deployedAt": "deployedAt" },
-        ExpressionAttributeValues: { ":runtime": str(code.runtime), ":schedules": str(JSON.stringify(code.schedules)), ":now": str(new Date().toISOString()) },
-        ReturnValues: "NONE",
-      }),
-      opts,
-    );
   }
 
   private async waitForUpdate(name: string, opts: { abortSignal?: AbortSignal }): Promise<void> {
@@ -246,23 +319,27 @@ export class AwsAppServers implements AppServers {
   }
 
   /**
-   * Removes an app's function when its registry item says it has one (the item is written last on deploy, deleted last
-   * here), so a deploy without server code makes no Lambda call at all: apps without server code keep deploying
-   * whatever the access stack allows. The role and log group stay (decision "(3.32)").
+   * Removes an app's server code: the function (tried whatever the registry says, try 2: a deploy that failed before
+   * writing the item may still have left one), then the server key and the registry item (deleted last, so a retry
+   * finds them). A function already gone is fine. Lambda's AccessDenied is accepted only when the registry has no item:
+   * before Franck applies the access stack no function can exist, so apps without server code keep deploying. The role
+   * and log group stay (decision "(3.32)"; `participant reset` and the allow-list removal delete them).
    */
   async remove(nickname: string, signal?: AbortSignal): Promise<void> {
     const opts = signal === undefined ? {} : { abortSignal: signal };
-    const key = appServerKey(nickname);
-    const found = await this.clients.table.send(
-      new GetItemCommand({ TableName: this.tableName, Key: { pk: str(key.pk), sk: str(key.sk) }, ProjectionExpression: "#pk", ExpressionAttributeNames: { "#pk": "pk" }, ConsistentRead: true }),
-      opts,
-    );
-    if (found.Item === undefined) return;
+    const { exists } = await this.registry(nickname, opts);
     try {
       await this.clients.lambda.send(new DeleteFunctionCommand({ FunctionName: appServerName(nickname) }), opts);
     } catch (error) {
-      if (!named(error, "ResourceNotFoundException")) throw error;
+      if (!named(error, "ResourceNotFoundException") && !(named(error, "AccessDeniedException") && !exists)) throw error;
     }
+    if (!exists) return;
+    try {
+      await this.clients.ssm.send(new DeleteParameterCommand({ Name: appServerKeyParameter(nickname) }), opts);
+    } catch (error) {
+      if (!named(error, "ParameterNotFound")) throw error;
+    }
+    const key = appServerKey(nickname);
     await this.clients.table.send(new DeleteItemCommand({ TableName: this.tableName, Key: { pk: str(key.pk), sk: str(key.sk) }, ReturnValues: "NONE" }), opts);
   }
 }

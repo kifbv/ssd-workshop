@@ -206,6 +206,9 @@ export const ADMIN_TEXTS = {
   appAiOn: "Apps may use AI tasks now (at most $1 per app and $10 for all apps each day).",
   appAiOff: "Apps may not use AI tasks. Their AI buttons answer that AI is switched off.",
   appAiStopped: "Apps may use AI tasks, but the workshop is stopped, so they are off until you press Resume.",
+  appServersOn: "Apps may run their server code and schedules now.",
+  appServersOff: "Apps may not run server code. Their server calls answer that server code is not switched on, and no schedule runs.",
+  appServersStopped: "Apps may run server code, but the workshop is stopped, so it is off until you press Resume.",
   appAiFailed: "The switch did not change, or its answer was lost. The state beside it was read again: check it before trying again.",
 } as const;
 

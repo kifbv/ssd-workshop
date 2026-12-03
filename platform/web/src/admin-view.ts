@@ -10,6 +10,8 @@ export const STOP_PATH = "/api/admin/stop";
 export const RESUME_PATH = "/api/admin/resume";
 /** Ticket 3.21: the switch "Apps may use AI" (`PUT {"enabled": true|false}`). */
 export const APP_AI_PATH = "/api/admin/app-ai";
+/** Ticket 3.32 try 2: the switch "Apps may run server code" (`PUT {"enabled": true|false}`), off by default. */
+export const APP_SERVERS_PATH = "/api/admin/app-servers";
 
 /** The three caps, in the order the page shows them (the API's field names). */
 export const CAP_FIELDS = ["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce"] as const;
@@ -22,6 +24,8 @@ export interface AdminSettings {
   stopped: boolean;
   /** Ticket 3.21: "Apps may use AI" (off unless the API says it is on). */
   appAiEnabled: boolean;
+  /** Ticket 3.32 try 2: "Apps may run server code" (off unless the API says it is on). */
+  appServersEnabled: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -32,7 +36,7 @@ export function parseSettings(body: unknown): AdminSettings | undefined {
   if (!isRecord(body)) return undefined;
   const { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, stopped } = body;
   if (!isNumber(aiBudgetUsd) || !isNumber(changeRequestsPerPerson) || !isNumber(buildsAtOnce) || typeof stopped !== "boolean") return undefined;
-  return { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, stopped, appAiEnabled: body["appAiEnabled"] === true };
+  return { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, stopped, appAiEnabled: body["appAiEnabled"] === true, appServersEnabled: body["appServersEnabled"] === true };
 }
 
 /** How a field shows a cap: the budget with two decimals ("5.00"), the counts as whole numbers. */
@@ -118,3 +122,7 @@ export const stateText = (stopped: boolean): string => (stopped ? ADMIN_TEXTS.wo
  */
 export const appAiText = (settings: Pick<AdminSettings, "appAiEnabled" | "stopped">): string =>
   !settings.appAiEnabled ? ADMIN_TEXTS.appAiOff : settings.stopped ? ADMIN_TEXTS.appAiStopped : ADMIN_TEXTS.appAiOn;
+
+/** Ticket 3.32 try 2: the state line beside "Apps may run server code" (the router and the tick refuse while off or stopped). */
+export const appServersText = (settings: Pick<AdminSettings, "appServersEnabled" | "stopped">): string =>
+  !settings.appServersEnabled ? ADMIN_TEXTS.appServersOff : settings.stopped ? ADMIN_TEXTS.appServersStopped : ADMIN_TEXTS.appServersOn;

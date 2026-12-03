@@ -142,6 +142,7 @@ export class FakeBuildTable implements LaunchRecords {
       buildsAtOnce: this.buildsAtOnce,
       stopped: this.stopped,
       appAiEnabled: false,
+      appServersEnabled: false,
       ...(this.resumedAt === undefined ? {} : { resumedAt: this.resumedAt }),
     };
   }
