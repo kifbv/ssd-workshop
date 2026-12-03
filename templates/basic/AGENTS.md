@@ -171,10 +171,11 @@ shell and no package manager. You cannot run or preview the app, so check your w
    - When `SPEC.md` wants each person's name with what they add (the author of a message), ask for it in a
      plain text field next to the other fields: anyone with the edit link could type any name there.
 7. No personal data in the code: no email addresses, phone numbers, names of real people, passwords or keys in
-   any file, and never invent data about real people. What the app's users type about themselves (their name,
-   their own notes, their own contact details when `SPEC.md` asks for them) may be saved with `workshop-data.js`
-   like any other data; say next to such a field that anyone with the app's address can read what is saved
-   (rule 5). Never ask for a password: the app's edit link (rule 6) is the only way to save.
+   any file, and never invent data about real people. A name or a nickname that the app's users type may be
+   saved with `workshop-data.js` like any other data, with a note next to the field that anyone with the app's
+   address can read what is saved (rule 5). Never ask visitors for an email address, a phone number, a home
+   address or a password, and never save them: everything saved is public until apps have their own sign-in.
+   The app's edit link (rule 6) is the only way to save.
 8. No `console.log` or `console.error` left in the code, and no errors in the browser console.
 9. Phones first: it must work at 375 px wide with nothing scrolling sideways (no fixed widths wider
    than the screen; use `max-width: 100%` on images). A field and a button side by side in a flex
