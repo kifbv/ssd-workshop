@@ -128,6 +128,22 @@
           <div id="spec-sections"></div>
         </article>
 
+        <!-- Ticket 3.31: the Secrets form, when the spec names secrets. A value goes from this page to the Secrets function only,
+             never to the AI; app.js builds one row per name and clears each field once it is sent. -->
+        <section id="spec-secrets" class="secrets" aria-labelledby="spec-secrets-heading" hidden>
+          <h3 id="spec-secrets-heading">Secrets</h3>
+          <p class="help">Your spec names keys or passwords your app needs. Type each one here; nobody, the AI included, sees it again.</p>
+          <ol class="mini-flow" aria-label="Where a secret goes">
+            <li>You type it here</li>
+            <li>HTTPS, straight to the workshop's Secrets function</li>
+            <li>Stored encrypted in AWS (SSM Parameter Store)</li>
+            <li>Read only by your app's server code</li>
+          </ol>
+          <p class="help secrets-never">Never the AI: a secret is not sent to Claude, not kept in your conversation and not written to GitHub. Type it here, never in a message.</p>
+          <ul id="spec-secrets-list" class="secrets-list" aria-labelledby="spec-secrets-heading"></ul>
+          <p id="spec-secrets-message" class="message" role="status" aria-live="polite"></p>
+        </section>
+
         <div id="spec-missing" class="spec-missing" hidden>
           <p>Your spec is not written yet. Press the button to ask the AI for it.</p>
           <button id="spec-write-button" type="button" data-busy-label="Asking…">Write my spec</button>
@@ -230,6 +246,22 @@
         </div>
         <p id="live-link-message" class="message" role="status" aria-live="polite"></p>
         <p id="live-repository" hidden>Your app's code is public on GitHub: <a id="live-repository-link" rel="noopener noreferrer" target="_blank"></a></p>
+
+        <!-- Ticket 3.31: the Secrets form, when the spec names secrets. A value goes from this page to the Secrets function only,
+             never to the AI; app.js builds one row per name and clears each field once it is sent. -->
+        <section id="live-secrets" class="secrets" aria-labelledby="live-secrets-heading" hidden>
+          <h3 id="live-secrets-heading">Secrets</h3>
+          <p class="help">Your spec names keys or passwords your app needs. Type, replace or remove them here; nobody, the AI included, sees them again.</p>
+          <ol class="mini-flow" aria-label="Where a secret goes">
+            <li>You type it here</li>
+            <li>HTTPS, straight to the workshop's Secrets function</li>
+            <li>Stored encrypted in AWS (SSM Parameter Store)</li>
+            <li>Read only by your app's server code</li>
+          </ol>
+          <p class="help secrets-never">Never the AI: a secret is not sent to Claude, not kept in your conversation and not written to GitHub. Type it here, never in a message.</p>
+          <ul id="live-secrets-list" class="secrets-list" aria-labelledby="live-secrets-heading"></ul>
+          <p id="live-secrets-message" class="message" role="status" aria-live="polite"></p>
+        </section>
 
         <h3 id="changes-heading">Ask for a change</h3>
         <p id="changes-left" class="changes-left" hidden></p>

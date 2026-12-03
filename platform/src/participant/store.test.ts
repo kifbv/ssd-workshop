@@ -83,6 +83,15 @@ describe("DynamoParticipantResetStore", () => {
     ]);
   });
 
+  it("ticket 3.31: lists and deletes the app's secrets' dates in APPSECRET#<lower-cased nickname>, reading only sk", async () => {
+    const { store, sent } = stub([{ Items: [{ sk: { S: "SECRET#WEATHER_KEY" } }] }, {}]);
+    await expect(store.listAppSecrets("Ada")).resolves.toEqual(["SECRET#WEATHER_KEY"]);
+    expect((sent[0] as QueryCommand).input).toMatchObject({ ExpressionAttributeValues: { ":pk": { S: "APPSECRET#ada" } }, ProjectionExpression: "#sk" });
+    await store.deleteAppSecrets("Ada", ["SECRET#WEATHER_KEY"]);
+    const requests = (sent[1] as BatchWriteItemCommand).input.RequestItems?.["ssd-workshop-data"] ?? [];
+    expect(requests.map((r) => r.DeleteRequest?.Key)).toEqual([{ pk: { S: "APPSECRET#ada" }, sk: { S: "SECRET#WEATHER_KEY" } }]);
+  });
+
   it("reads and deletes the live marker at APP#<lower-cased nickname> / LIVE, saying whether this call deleted it", async () => {
     const { store, sent } = stub([{ Item: { pk: { S: "APP#ada" } } }, {}, { Attributes: { pk: { S: "APP#ada" } } }, {}]);
     await expect(store.hasLiveMarker("Ada")).resolves.toBe(true);

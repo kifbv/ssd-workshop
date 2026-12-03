@@ -240,3 +240,11 @@ export const STUCK_BUILD_MINUTES = STUCK_BUILD_MS / 60_000;
 export const RETRY_REQUEST_MAX_MS = 30 * 60 * 1000;
 /** Ticket 3.10: what one press of Add budget grants, in dollars (set by the server, never read from the request). */
 export const BUDGET_STEP_USD = 2;
+
+/**
+ * Ticket 3.31: an app's secrets are SSM SecureString parameters (AWS-managed key, standard tier) at
+ * `/ssd-workshop/apps/<lower-cased nickname>/<NAME>`, written only by the secrets function and read only by the app's own
+ * server code (ticket 3.32).
+ */
+export const APP_SECRETS_PATH = "/ssd-workshop/apps/";
+export const appSecretParameter = (nickname: string, name: string): string => `${APP_SECRETS_PATH}${nickname.toLowerCase()}/${name}`;

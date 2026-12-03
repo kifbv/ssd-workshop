@@ -173,7 +173,8 @@ export function editResult(
     const reason = record(answer.body)?.["reason"];
     return { kind: "refused", ...(isChangeRefusal(reason) ? { reason } : {}), message: messageOf(answer.body) ?? MESSAGES.failed };
   }
-  if (answer.status === 400) return { kind: "invalid", message: messageOf(answer.body) ?? MESSAGES.failed };
+  // Ticket 3.31: 422, the edited spec holds what looks like a key: nothing was kept; the editor keeps the text to fix.
+  if (answer.status === 400 || answer.status === 422) return { kind: "invalid", message: messageOf(answer.body) ?? MESSAGES.failed };
   if (answer.status === 401) return { kind: "signed-out" };
   return common(answer);
 }

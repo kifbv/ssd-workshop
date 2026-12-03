@@ -190,6 +190,15 @@ export const appTokenKey = (tokenHash: string): ItemKey => {
 export const appEditKey = (nickname: string): ItemKey => ({ pk: `APPEDIT#${checkId("nickname", nickname).toLowerCase()}`, sk: "EDIT" });
 
 /**
+ * Ticket 3.31: when one of an app's secrets was set: `APPSECRET#<lower-cased nickname>` / `SECRET#<NAME>` (`setAt` only,
+ * never the value, which lives in SSM). Its own prefix: `APP#*`, `APPDATA#*`, `APPMEDIA#*`, `APPAI#*`, `APPTOKEN#*` and
+ * `APPEDIT#*` never match `APPSECRET#...` (the character after `APP` is `S`), so only the secrets function's role moves it.
+ */
+export const APP_SECRET_PREFIX = "SECRET#";
+export const appSecretsPk = (nickname: string): string => `APPSECRET#${checkId("nickname", nickname).toLowerCase()}`;
+export const appSecretKey = (nickname: string, name: string): ItemKey => ({ pk: appSecretsPk(nickname), sk: `${APP_SECRET_PREFIX}${checkId("secret name", name)}` });
+
+/**
  * The workshop's settings (ticket 3.2): one item, `SETTINGS` / `SETTINGS`, holding the admin's caps and the global
  * Stop. Its own partition, so only a role granted `SETTINGS` (the admin function's) may write it.
  */

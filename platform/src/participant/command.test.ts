@@ -13,10 +13,13 @@ import { parseGitHubSecret, type GitHubDeps } from "../../api/github/app.js";
 import { FAKE_TOKEN_PREFIX, FakeGitHub, TEST_SECRET_TEXT } from "../../api/github/fakes.js";
 import { openRepositoryAdmin } from "../../api/github/repository.js";
 import { STALE_PENDING_SECONDS } from "../../api/conversation/state.js";
+import { appSecretKey, appSecretsPk } from "../../api/keys.js";
+import { FakeParameters, FakeSecretDates } from "../../api/secrets/fakes.js";
+import { appSecretParameter } from "../../api/settings.js";
 import type { BuildStatus, Step } from "../../api/types.js";
 import { FakeResetStore } from "../conversation/fakes.js";
 import { runConversation, type ConversationDeps } from "../conversation/command.js";
-import { MEDIA_SETTLE_MS, runParticipant, SETTLE_MS, USAGE, type AppMediaFiles, type ParticipantDeps } from "./command.js";
+import { MEDIA_SETTLE_MS, runParticipant, SETTLE_MS, USAGE, type AppMediaFiles, type AppSecretValues, type ParticipantDeps } from "./command.js";
 import type { ParticipantResetStore } from "./store.js";
 
 const NOW = new Date("2026-11-25T10:00:00.000Z");
@@ -32,6 +35,8 @@ const PHOTO_ID = "PhotoPhotoPhotoPhoto01";
 const VOICE_ID = "VoiceVoiceVoiceVoice01";
 const ADA_EDIT_SECRET = Buffer.alloc(32, 61).toString("base64url");
 const BOB_EDIT_SECRET = Buffer.alloc(32, 62).toString("base64url");
+/** Ticket 3.31: each app's secret, built at run time from parts (no key-like literal in the repository). */
+const secretValueOf = (nickname: string): string => [nickname, "Weather", "7q", "Zx", "42"].join("-");
 
 type Method = keyof ParticipantResetStore;
 
@@ -45,6 +50,7 @@ class FakeParticipantResetStore extends FakeResetStore implements ParticipantRes
     readonly table: FakeConversationTable,
     readonly apps: FakeAppDataStore,
     readonly media: FakeAppMediaStore,
+    readonly secretDates: FakeSecretDates,
   ) {
     super(table);
     // Every method of the interface may be made to fail once.
@@ -63,6 +69,8 @@ class FakeParticipantResetStore extends FakeResetStore implements ParticipantRes
       "hasLiveMarker",
       "deleteLiveMarker",
       "deleteEditLink",
+      "listAppSecrets",
+      "deleteAppSecrets",
     ] as const) {
       const original = (this[method] as (...args: unknown[]) => Promise<unknown>).bind(this);
       (this as Record<string, unknown>)[method] = async (...args: unknown[]) => {
@@ -107,6 +115,13 @@ class FakeParticipantResetStore extends FakeResetStore implements ParticipantRes
     // One marker item in the table: the media API's fake keeps its own copy of it.
     this.media.live.delete(nickname.toLowerCase());
     return this.apps.live.delete(nickname.toLowerCase());
+  }
+  /** Ticket 3.31: the secrets' dates (`APPSECRET#<nick>` / `SECRET#<NAME>`), as the secrets route stores them. */
+  async listAppSecrets(nickname: string) {
+    return [...(this.secretDates.items.get(appSecretsPk(nickname))?.keys() ?? [])];
+  }
+  async deleteAppSecrets(nickname: string, sortKeys: readonly string[]) {
+    for (const sk of sortKeys) this.secretDates.items.get(appSecretsPk(nickname))?.delete(sk);
   }
   /** Ticket 3.26: the apps' edit links. */
   readonly tokens = new FakeAppTokenStore();
@@ -164,7 +179,15 @@ function setup(options: { step?: Step; buildStatus?: BuildStatus } = {}) {
     media.usage.set(lower, { bytes: 2000, files: 2, uploadDay: "2026-11-25", uploadedBytes: 2000 });
     github.addRepository(`ssd-${lower}`);
   }
-  const store = new FakeParticipantResetStore(table, apps, media);
+  // Ticket 3.31: each app has one secret, its value in SSM and its date in the table.
+  const parameters = new FakeParameters();
+  const secretDates = new FakeSecretDates();
+  for (const nickname of ["Ada", "Bob"]) {
+    parameters.parameters.set(appSecretParameter(nickname, "WEATHER_KEY"), { value: secretValueOf(nickname), type: "SecureString", tier: "Standard" });
+    const key = appSecretKey(nickname, "WEATHER_KEY");
+    secretDates.items.set(key.pk, new Map([[key.sk, { pk: { S: key.pk }, sk: { S: key.sk }, setAt: { S: "2026-11-25T09:30:00.000Z" } }]]));
+  }
+  const store = new FakeParticipantResetStore(table, apps, media, secretDates);
   // Ticket 3.26: each app has its edit link.
   store.tokens.addEditLink("ada", "Ada", ADA_EDIT_SECRET);
   store.tokens.addEditLink("bob", "Bob", BOB_EDIT_SECRET);
@@ -196,9 +219,29 @@ function setup(options: { step?: Step; buildStatus?: BuildStatus } = {}) {
       forgotten.push(`/app-media/${nickname.toLowerCase()}/*`);
     },
   };
+  // Ticket 3.31: SSM by name only (the real one lists with DescribeParameters, which returns no value).
+  const secretControl: { failSecrets: keyof AppSecretValues | undefined } = { failSecrets: undefined };
+  const appSecrets: AppSecretValues = {
+    list: async (nickname) => {
+      if (secretControl.failSecrets === "list") {
+        secretControl.failSecrets = undefined;
+        throw store.failure;
+      }
+      const folder = appSecretParameter(nickname, "X").slice(0, -1);
+      return [...parameters.parameters.keys()].filter((name) => name.startsWith(folder)).map((name) => name.slice(folder.length));
+    },
+    remove: async (nickname, names) => {
+      if (secretControl.failSecrets === "remove") {
+        secretControl.failSecrets = undefined;
+        throw store.failure;
+      }
+      for (const name of names) parameters.parameters.delete(appSecretParameter(nickname, name));
+    },
+  };
   const deps: ParticipantDeps = {
     createStore: () => store,
     createMediaFiles: () => mediaFiles,
+    createAppSecrets: () => appSecrets,
     openGitHub: async () => {
       githubOpened++;
       return openRepositoryAdmin(parseGitHubSecret(TEST_SECRET_TEXT), githubDeps);
@@ -210,7 +253,7 @@ function setup(options: { step?: Step; buildStatus?: BuildStatus } = {}) {
   };
   const run = (...args: string[]) => runParticipant(args, deps);
   const printed = () => [...out, ...err].join("\n");
-  return { table, apps, media, bucket, forgotten, mediaControl, github, store, deps, out, err, run, printed, waits, githubOpened: () => githubOpened };
+  return { table, apps, media, bucket, forgotten, mediaControl, parameters, secretDates, secretControl, github, store, deps, out, err, run, printed, waits, githubOpened: () => githubOpened };
 }
 
 type Setup = ReturnType<typeof setup>;
@@ -238,6 +281,8 @@ function snapshot(s: Setup): string {
     appTokens: plain(s.store.tokens.tokens),
     editLinks: plain(s.store.tokens.links),
     mediaFiles: [...s.bucket.objects.keys()],
+    secretParameters: plain(s.parameters.parameters),
+    secretDates: plain(s.secretDates.items),
     mediaRecords: plain(s.media.records),
     mediaUsage: plain(s.media.usage),
   });
@@ -263,6 +308,9 @@ function expectAdaReset(s: Setup, kept: { allow: string; nicknames: string; sess
   // Ticket 3.26 criterion 5: Ada's app's edit link and its lookup item are gone.
   expect(s.store.tokens.links.has("ada")).toBe(false);
   expect([...s.store.tokens.tokens.values()].filter((t) => t.app === "ada")).toEqual([]);
+  // Ticket 3.31 criterion 6: Ada's secrets are gone from SSM, and their dates from the table.
+  expect([...s.parameters.parameters.keys()].filter((k) => k.startsWith("/ssd-workshop/apps/ada/"))).toEqual([]);
+  expect(s.secretDates.items.get(appSecretsPk("Ada"))?.size ?? 0).toBe(0);
   expect(JSON.stringify([...s.table.allow])).toBe(kept.allow);
   expect(JSON.stringify([...s.table.nicknames])).toBe(kept.nicknames);
   expect(JSON.stringify([...s.table.sessions])).toBe(kept.sessions);
@@ -293,12 +341,14 @@ function expectBobUntouched(s: Setup) {
   expect(s.forgotten).not.toContain("/app-media/bob/*");
   expect(s.store.tokens.links.get("bob")?.secret).toBe(BOB_EDIT_SECRET);
   expect(s.store.tokens.tokens.has(hashAppToken(BOB_EDIT_SECRET))).toBe(true);
+  expect(s.parameters.parameters.get(appSecretParameter("Bob", "WEATHER_KEY"))?.value).toBe(secretValueOf("Bob"));
+  expect(s.secretDates.items.get(appSecretsPk("Bob"))?.size).toBe(1);
 }
 
 /** AC5: nothing printed holds an email address, a participant id, a token or a message or spec text. */
 function expectNothingPrivate(s: Setup) {
   const text = s.printed();
-  for (const forbidden of [ADA_EMAIL, "@", ADA_ID, BOB_ID, FAKE_TOKEN_PREFIX, SECRET, SPEC_TEXT, "Who is it for?", "PARTICIPANT#"]) {
+  for (const forbidden of [ADA_EMAIL, "@", ADA_ID, BOB_ID, FAKE_TOKEN_PREFIX, SECRET, SPEC_TEXT, "Who is it for?", "PARTICIPANT#", secretValueOf("Ada"), secretValueOf("Bob")]) {
     expect(text).not.toContain(forbidden);
   }
   for (const bearer of s.github.bearers) expect(text).not.toContain(bearer);
@@ -339,7 +389,7 @@ describe("AC1: reset without --yes", () => {
     expect(s.github.calls.filter((c) => c.method === "DELETE")).toEqual([]);
     expect(s.out).toEqual([
       "Ada is at step 3 (Build), with 2 messages and replies and 2 spec versions.",
-      "App: 2 stored values and the app's data totals, 2 photos and recordings, live marker present, repository ssd-workshop-apps/ssd-ada exists.",
+      "App: 2 stored values and the app's data totals, 2 photos and recordings, 1 secret, live marker present, repository ssd-workshop-apps/ssd-ada exists.",
       "Nothing changed. Run again with --yes to delete all of this and send Ada back to step 1 (Clarify), including the app's edit link.",
       "Kept: allow-list entry, nickname, sessions, AI usage totals and build records.",
     ]);
@@ -356,7 +406,7 @@ describe("AC1: reset without --yes", () => {
     expect(snapshot(s)).toBe(before);
     expect(s.out.slice(0, 2)).toEqual([
       "Ada is at step 1 (Clarify), with 0 messages and replies and 0 spec versions.",
-      "App: no app data, no photos or recordings, live marker absent, repository ssd-workshop-apps/ssd-ada already gone.",
+      "App: no app data, no photos or recordings, no secrets, live marker absent, repository ssd-workshop-apps/ssd-ada already gone.",
     ]);
   });
 });
@@ -376,6 +426,7 @@ describe("AC2: reset --yes at any step", () => {
       expect(s.out).toEqual([
         "Reset Ada: deleted 2 messages and replies and 2 spec versions; back at step 1 (Clarify).",
         "Waiting 30 s for uploads already under way, then deleting the app's photos and recordings once more.",
+        "Deleted 1 secret (values in SSM and their dates).",
         "Deleted the app's edit link: saving through it answers \"This link is view only.\".",
         "Deleted 2 stored values and the app's data totals; deleted the live marker.",
         "Deleted 2 photos and recordings; CloudFront stops serving the app's media within minutes.",
@@ -406,8 +457,9 @@ describe("AC2: reset --yes at any step", () => {
     expect(s.apps.usage.has("ada")).toBe(false);
     expect(s.github.repositories.has("ssd-ada")).toBe(false);
     expect(s.out[0]).toBe("Waiting 30 s for uploads already under way, then deleting the app's photos and recordings once more.");
-    expect(s.out[1]).toBe("Deleted the app's edit link: saving through it answers \"This link is view only.\".");
-    expect(s.out[2]).toBe("Deleted 2 stored values and the app's data totals; deleted the live marker.");
+    expect(s.out[1]).toBe("Deleted 1 secret (values in SSM and their dates).");
+    expect(s.out[2]).toBe("Deleted the app's edit link: saving through it answers \"This link is view only.\".");
+    expect(s.out[3]).toBe("Deleted 2 stored values and the app's data totals; deleted the live marker.");
     expectBobUntouched(s);
   });
 });
@@ -556,6 +608,44 @@ describe("ticket 3.18 criterion 8: reset and the app's photos and recordings", (
   });
 });
 
+describe("ticket 3.31 criterion 6: reset and the app's secrets", () => {
+  it("WHEN reset runs without --yes THEN it counts the app's secrets and deletes none", async () => {
+    const s = setup();
+    const before = snapshot(s);
+    await expect(s.run("reset", "Ada")).resolves.toBe(0);
+    expect(snapshot(s)).toBe(before);
+    expect(s.out[1]).toContain(", 1 secret, ");
+  });
+
+  it("WHEN `participant reset Ada --yes` ran THEN /ssd-workshop/apps/ada/* is gone from SSM with its dates, Bob's stay, and no value is printed", async () => {
+    const s = setup();
+    // A value whose date write failed (SSM saved, the table did not) and a date whose value is already gone.
+    s.parameters.parameters.set(appSecretParameter("Ada", "MAP_TOKEN"), { value: secretValueOf("Map"), type: "SecureString" });
+    const orphan = appSecretKey("Ada", "OLD_KEY");
+    s.secretDates.items.get(orphan.pk)?.set(orphan.sk, { pk: { S: orphan.pk }, sk: { S: orphan.sk }, setAt: { S: "x" } });
+    await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
+    expect([...s.parameters.parameters.keys()]).toEqual([appSecretParameter("Bob", "WEATHER_KEY")]);
+    expect(s.secretDates.items.get(appSecretsPk("Ada"))?.size).toBe(0);
+    expect(s.out).toContain("Deleted 3 secrets (values in SSM and their dates).");
+    expectBobUntouched(s);
+    expectNothingPrivate(s);
+    expect(s.printed()).not.toContain(secretValueOf("Map"));
+  });
+
+  it("WHEN a save lands while the reset waits THEN the last pass deletes it too", async () => {
+    const s = setup();
+    s.deps.sleep = async () => {
+      s.parameters.parameters.set(appSecretParameter("Ada", "LATE_KEY"), { value: secretValueOf("Late"), type: "SecureString" });
+      const late = appSecretKey("Ada", "LATE_KEY");
+      s.secretDates.items.get(late.pk)?.set(late.sk, { pk: { S: late.pk }, sk: { S: late.sk }, setAt: { S: "x" } });
+    };
+    await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
+    expect([...s.parameters.parameters.keys()].filter((k) => k.startsWith("/ssd-workshop/apps/ada/"))).toEqual([]);
+    expect(s.secretDates.items.get(appSecretsPk("Ada"))?.size).toBe(0);
+    expect(s.out).toContain("Deleted 2 secrets (values in SSM and their dates).");
+  });
+});
+
 describe("AC3: refusals", () => {
   for (const status of ["queued", "building", "deploying"] as const) {
     it(`AC3 WHEN the build is ${status} THEN nothing changes and the command says why`, async () => {
@@ -655,9 +745,10 @@ describe("AC4: retries", () => {
     s.out.length = 0;
     await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
     expect(snapshot(s)).toBe(after);
-    expect(s.out.slice(0, 6)).toEqual([
+    expect(s.out.slice(0, 7)).toEqual([
       "Reset Ada: deleted 0 messages and replies and 0 spec versions; back at step 1 (Clarify).",
       "Waiting 30 s for uploads already under way, then deleting the app's photos and recordings once more.",
+      "Deleted no secrets (values in SSM and their dates).",
       "The app had no edit link.",
       "Deleted no app data; the live marker was already gone.",
       "Deleted no photos or recordings; CloudFront stops serving the app's media within minutes.",
@@ -677,6 +768,10 @@ describe("AC4: retries", () => {
     "deleteAppMedia",
     "media files remove",
     "media files forget",
+    "listAppSecrets",
+    "deleteAppSecrets",
+    "secrets list",
+    "secrets remove",
   ] as const) {
     it(`AC4 WHEN a first run stopped at ${stop} THEN a second run finishes without error`, async () => {
       const s = setup();
@@ -692,6 +787,8 @@ describe("AC4: retries", () => {
         };
       } else if (stop === "media files remove") s.mediaControl.failMedia = "remove";
       else if (stop === "media files forget") s.mediaControl.failMedia = "forget";
+      else if (stop === "secrets list") s.secretControl.failSecrets = "list";
+      else if (stop === "secrets remove") s.secretControl.failSecrets = "remove";
       else s.store.failOnce = stop;
       await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(1);
       expect(s.err).toEqual([
@@ -744,7 +841,7 @@ describe("AC2: data written while the reset runs", () => {
     expect(s.apps.values.has("ada/late")).toBe(false);
     expectAdaReset(s, kept);
     expectBobUntouched(s);
-    expect(s.out[3]).toBe("Deleted 3 stored values and the app's data totals; deleted the live marker.");
+    expect(s.out[4]).toBe("Deleted 3 stored values and the app's data totals; deleted the live marker.");
   });
 
   it("AC2 WHEN nothing is written meanwhile THEN the second pass finds nothing and deletes nothing more", async () => {

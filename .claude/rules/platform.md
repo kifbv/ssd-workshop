@@ -429,3 +429,11 @@ paths:
   reservation counts the prompt once (the tool tasks count their text twice: in the prompt and in the tool's input)
   and every photo. Logs stay task, outcome, status, cost and writer: never the prompt or the answer. A parser that
   takes a list of this app's media (`photos`) checks each entry and de-duplicates before counting the limit.
+- Secret values (ticket 3.31): a value a participant types travels only to the function that stores it (SSM
+  SecureString), never to the conversation function, a log, the table or an answer; tests spy every fake (SSM, table,
+  log) and search all recorded commands for the value. The page reads a password field once and empties it before the
+  request is answered, never puts the value in an attribute or storage, and empties the cards on sign-out. Key-like
+  text in a message or edited spec is refused (422 `secret-value`) by `secretValueIn` before the text is stored or
+  queued; check a new detector rule against the eval corpora (`platform/api/eval/*.json`): ordinary ideas must pass,
+  and only the evals' own stand-in keys may be flagged.
+

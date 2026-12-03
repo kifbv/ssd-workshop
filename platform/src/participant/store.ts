@@ -16,7 +16,7 @@ import {
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
 import { DynamoAppTokenStore } from "../../api/app-token/store.js";
-import { appDataUsageKey, appLiveKey, appMediaUsageKey } from "../../api/keys.js";
+import { appDataUsageKey, appLiveKey, appMediaUsageKey, appSecretsPk } from "../../api/keys.js";
 import { DynamoResetStore, type ResetSender, type ResetStore } from "../conversation/store.js";
 
 export interface ParticipantResetStore extends ResetStore {
@@ -34,6 +34,10 @@ export interface ParticipantResetStore extends ResetStore {
   deleteAppMedia(nickname: string, sortKeys: readonly string[]): Promise<void>;
   /** Ticket 3.26: deletes the app's edit link and its lookup item; true when there was one. */
   deleteEditLink(nickname: string): Promise<boolean>;
+  /** Ticket 3.31: sort keys of the app's secrets' dates `APPSECRET#<lower-cased nickname>` (`SECRET#<NAME>`). */
+  listAppSecrets(nickname: string): Promise<string[]>;
+  /** Ticket 3.31: deletes the given sort keys of the app's secrets' dates. */
+  deleteAppSecrets(nickname: string, sortKeys: readonly string[]): Promise<void>;
 }
 
 /** The methods of DynamoDBClient this store uses, so tests can stub it. */
@@ -71,6 +75,14 @@ export class DynamoParticipantResetStore extends DynamoResetStore implements Par
 
   async deleteAppMedia(nickname: string, sortKeys: readonly string[]): Promise<void> {
     await this.deleteKeys(appMediaUsageKey(nickname).pk, sortKeys);
+  }
+
+  listAppSecrets(nickname: string): Promise<string[]> {
+    return this.listPartition(appSecretsPk(nickname));
+  }
+
+  async deleteAppSecrets(nickname: string, sortKeys: readonly string[]): Promise<void> {
+    await this.deleteKeys(appSecretsPk(nickname), sortKeys);
   }
 
   /** Every sort key of one partition, page by page, reading only `sk`. */

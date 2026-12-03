@@ -275,7 +275,7 @@ paths:
 - A deny "for every role but X" in the boundary (ticket 2.9 try 2): `ArnNotLike` `aws:PrincipalArn`
   `arn:aws:iam::<account>:role*/<name>` covers X with and without its path in one value (a role name is unique in
   an account), half the size of listing both forms; test look-alikes (`x-<name>`, `<name>x`, `<name>-execution`). The
-  boundary is close to 6,144 characters (6,131 after 3.21's Transcribe statement; 5,978 after 2.9's access review; `-deploy-read` 5,155 and `-ec2` 4,405 after the 2.9 follow-up): check the size test
+  boundary is close to 6,144 characters (6,133 after 3.31's SSM change, 6,131 after 3.21's Transcribe statement; 5,978 after 2.9's access review; `-deploy-read` 5,155 and `-ec2` 4,405 after the 2.9 follow-up): check the size test
   before adding to it. Every role such a deny lets through by name is then a target to borrow: deny the Claude user everything but reads on it (and on the
   functions that run as it) in `NoLauncherForSessions` (ticket 2.9 try 3), or a
   session passes it to its own task or function. `role*/<name>` works only in a condition: IAM rejects it in a
@@ -359,3 +359,13 @@ paths:
 - A CloudFront response headers policy with CORS `originOverride: true` replaces the function's
   `Access-Control-Allow-Methods` too: a route with a new method (3.21's POST) needs it in the policy's list and a new
   policy version, or browsers refuse the preflight.
+- An access-stack template handed to Franck must hold every change he has already applied (hand-made fixes, earlier
+  tickets' statements): he applies the whole file, so a template built from an older copy silently takes back what is
+  live. Before writing the note, diff the template against the last applied version he named and list each change.
+- SSM Parameter Store (ticket 3.31): `GetParametersByPath` on a parent path (`/ssd-workshop/`) returns its children's
+  values, and IAM checks only the path asked for, so a deny on `parameter/ssd-workshop/apps/*` does not stop it: deny
+  `ssm:GetParametersByPath` on `*` as well. `DescribeParameters` takes only `Resource "*"` (it lists every parameter in
+  the account): keep per-item facts (a "set on" date) in the table instead. A SecureString under the AWS-managed
+  `aws/ssm` key needs no `kms:` right (the key policy allows the account's principals via SSM). Bounded roles read no
+  parameter while the boundary has no `ssm:GetParameter*` Allow; the one reader to come (3.32's
+  `ssd-workshop-app-server-*`) gets a narrow Allow, and a synth test checks no other role names a read.

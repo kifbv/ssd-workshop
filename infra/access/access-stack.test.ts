@@ -10,6 +10,8 @@ import {
   APP_AI_FUNCTION_NAME,
   APP_AI_ROLE_ARN,
   APP_MEDIA_BUCKET_NAME,
+  APP_SECRETS_PARAMETER_PATH,
+  APP_SERVER_ROLE_PREFIX,
   APPS_BUCKET_NAME,
   ASSETS_BUCKET_NAME,
   BUILD_CHECK_QUEUE_NAME,
@@ -29,6 +31,7 @@ import {
   DEPLOYER_FUNCTION_NAME,
   IAM_PATH,
   REGION,
+  SECRETS_FUNCTION_NAME,
   SIGN_IN_CODE_FUNCTION_NAME,
   SITE_BUCKET_NAME,
   STACK_NAMES,
@@ -176,7 +179,6 @@ const BOUNDARY_ALLOW_LIST: Record<string, string> = {
   "Bedrock/bedrock:InvokeModelWithResponseStream": "calls Anthropic models only; no resource is changed",
   "SendCodes/ses:SendEmail": "identities ssd-workshop@rankly.games and rankly.games and the ssd-workshop-email configuration set only, sender pinned by ses:FromAddress (sesScopeGaps)",
   "AccountWideServiceCalls/ecr:GetAuthorizationToken": "account-wide registry login token; image pulls stay scoped to ssd-workshop-* repositories",
-  "AccountWideServiceCalls/xray:PutTraceSegments": "X-Ray has no resource scope; writes trace data only",
   "AccountWideServiceCalls/ecs:ListTasks": "returns task ARNs only (no overrides); the launcher's own grant is limited to the builds cluster with ecs:cluster (ticket 3.14, Franck's yes 2026-11-26)",
   "Transcribe/transcribe:StartTranscriptionJob": "names no resource (Service Authorization Reference); this region only; the AI function's role limits its output to the media bucket's transcripts/ (ticket 3.21)",
   "Transcribe/transcribe:GetTranscriptionJob": "this region only; the AI function's role names its own jobs, ssd-workshop-app-ai-* (ticket 3.21)",
@@ -2391,5 +2393,94 @@ describe("ticket 3.21: Amazon Transcribe for the AI tasks", () => {
     const identity = `arn:aws:ses:${REGION}:${ACCOUNT}:identity/ssd-workshop@rankly.games`;
     expect(allowedBy(boundary, "ses:SendEmail", identity, ctx)).toBe(true);
     expect(allowedBy(boundary, "ses:SendRawEmail", identity, ctx)).toBe(false);
+  });
+});
+
+describe("ticket 3.31: apps' secrets in SSM (criterion 5)", () => {
+  const deploy = deployStatements(template);
+  const boundary = boundaryStatements(template);
+  const claude = [...statements(template, "DeployPolicyRead"), ...statements(template, "SessionPolicy")];
+  const parameter = (path: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${path}`;
+  const SECRET = parameter(`${APP_SECRETS_PARAMETER_PATH}ada/WEATHER_KEY`);
+  const READS = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory", "ssm:GetParametersByPath"];
+  // GetParametersByPath on a parent path returns every parameter below it: each parent of a secret is a read of it.
+  const PARENTS = [parameter("/ssd-workshop/apps/ada"), parameter("/ssd-workshop/apps"), parameter("/ssd-workshop/apps/"), parameter("/ssd-workshop"), parameter("/ssd-workshop/"), parameter("/")];
+  const role = (name: string, path = IAM_PATH) => `arn:aws:iam::${ACCOUNT}:role${path}${name}`;
+  const SECRETS_ROLE = role(SECRETS_FUNCTION_NAME);
+  const WORKLOAD_ROLES = [
+    SECRETS_ROLE,
+    APP_AI_ROLE_ARN,
+    BUILD_LAUNCHER_ROLE_ARN,
+    role(BUILDER_TASK_ROLE_NAME),
+    role(AI_WORKER_FUNCTION_NAME),
+    role(DEPLOYER_FUNCTION_NAME),
+    role("ssd-workshop-api-conversation"),
+    // Ticket 3.32's app-server roles get their read with that ticket's access stack change; none reads them yet.
+    role(`${APP_SERVER_ROLE_PREFIX}ada`),
+    role(`${APP_SERVER_ROLE_PREFIX}ada`, "/"),
+  ];
+  const CLAUDE = { "aws:PrincipalArn": `arn:aws:iam::${ACCOUNT}:user/ssd-workshop-claude` };
+
+  it("WHEN any workload role reads an app's secret, or a parent path of it, THEN the boundary refuses it", () => {
+    expect(APP_SECRETS_PARAMETER_PATH).toBe("/ssd-workshop/apps/");
+    for (const principal of WORKLOAD_ROLES) {
+      for (const action of READS) {
+        for (const resource of [SECRET, ...PARENTS]) {
+          expect(allowedBy(boundary, action, resource, { "aws:PrincipalArn": principal }), `${principal} ${action} ${resource}`).toBe(false);
+        }
+      }
+      // No parameter read at all is left in the boundary (none was used), so a new one needs its own reviewed statement.
+      expect(allowedBy(boundary, "ssm:GetParameter", parameter("/ssd-workshop/alert-email"), { "aws:PrincipalArn": principal })).toBe(false);
+    }
+    expect(boundary.filter((st) => st.Effect === "Allow" && list(st.Action).some((a) => READS.some((r) => matches(a, r))))).toEqual([]);
+  });
+
+  it("WHEN the secrets function saves or removes a secret THEN the boundary lets it, under /ssd-workshop/apps/ only, and grants no KMS right", () => {
+    for (const action of ["ssm:PutParameter", "ssm:DeleteParameter"]) {
+      expect(allowedBy(boundary, action, SECRET, { "aws:PrincipalArn": SECRETS_ROLE }), action).toBe(true);
+      for (const other of [parameter("/ssd-workshop/alert-email"), parameter("/ssd-workshop/apps"), parameter("/other-project/key"), `arn:aws:ssm:us-east-1:${ACCOUNT}:parameter/ssd-workshop/apps/ada/K`]) {
+        expect(allowedBy(boundary, action, other, { "aws:PrincipalArn": SECRETS_ROLE }), `${action} ${other}`).toBe(false);
+      }
+    }
+    for (const action of ["ssm:DescribeParameters", "ssm:LabelParameterVersion", "ssm:PutResourcePolicy", "ssm:AddTagsToResource"]) {
+      expect(allowedBy(boundary, action, SECRET, { "aws:PrincipalArn": SECRETS_ROLE }), action).toBe(false);
+      expect(allowedBy(boundary, action, "*", { "aws:PrincipalArn": SECRETS_ROLE }), action).toBe(false);
+    }
+    // aws/ssm (AWS-managed) is used through its own key policy (kms:ViaService ssm): nothing to add here.
+    expect(JSON.stringify(boundary)).not.toContain("kms:");
+  });
+
+  it("WHEN the deploy role reads an app's secret or a parameter tree THEN it is denied; the alert address stays readable for CloudFormation", () => {
+    for (const action of READS) {
+      expect(allowedBy(deploy, action, SECRET), action).toBe(false);
+      expect(deniedBy(deploy, action, SECRET), action).toBe(true);
+    }
+    for (const resource of PARENTS) expect(deniedBy(deploy, "ssm:GetParametersByPath", resource), resource).toBe(true);
+    // {{resolve:ssm:/ssd-workshop/alert-email:1}} (ticket 3.13) is read with GetParameters.
+    expect(allowedBy(deploy, "ssm:GetParameters", parameter("/ssd-workshop/alert-email"))).toBe(true);
+    // Its deploy rights still create, update and delete the workshop's own parameters (none under apps/ today).
+    expect(allowedBy(deploy, "ssm:PutParameter", parameter("/ssd-workshop/alert-email"))).toBe(true);
+  });
+
+  it("WHEN the Claude user reads an app's secret, a parameter tree or any parameter THEN it is denied, twice over", () => {
+    for (const action of READS) {
+      for (const resource of [SECRET, ...PARENTS, parameter("/ssd-workshop/alert-email")]) {
+        expect(allowedBy(claude, action, resource, CLAUDE), `${action} ${resource}`).toBe(false);
+      }
+      // The explicit deny holds even if a resource policy or a future Allow granted the read.
+      expect(deniedBy([...claude, { Sid: "Loose", Effect: "Allow", Action: "*", Resource: "*" }], action, SECRET, CLAUDE), action).toBe(true);
+    }
+    for (const action of ["ssm:PutParameter", "ssm:DeleteParameter", "kms:Decrypt"]) expect(allowedBy(claude, action, SECRET, CLAUDE), action).toBe(false);
+  });
+
+  it("keeps the two denies in -deploy-read, which both the deploy role and the Claude user carry", () => {
+    const read = statements(template, "DeployPolicyRead");
+    expect(read.find((st) => st.Sid === "NoAppSecretReads")).toEqual({
+      Sid: "NoAppSecretReads",
+      Effect: "Deny",
+      Action: "ssm:GetParameter*",
+      Resource: { "Fn::Sub": "arn:aws:ssm:*:${AWS::AccountId}:parameter/ssd-workshop/apps/*" },
+    });
+    expect(read.find((st) => st.Sid === "NoParameterTreeReads")).toEqual({ Sid: "NoParameterTreeReads", Effect: "Deny", Action: "ssm:GetParametersByPath", Resource: "*" });
   });
 });
