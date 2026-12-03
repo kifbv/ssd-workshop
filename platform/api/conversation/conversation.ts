@@ -36,7 +36,8 @@ import { editUrl, ensureEditLink, renewEditLink, type EditLink, type EditLinkSto
 import { errorName } from "../sign-in/code-request.js";
 import type { ConversationState, MessageStatus, Step } from "../types.js";
 import { budgetOf } from "../workshop/budget.js";
-import { APP_EDIT_LINK_TEXTS, changesUsedText, PHASE_3_TEXTS } from "../workshop/texts.js";
+import { APP_EDIT_LINK_TEXTS, changesUsedText, PHASE_3_TEXTS, SECRET_TEXTS } from "../workshop/texts.js";
+import { secretValueIn } from "../secrets/detect.js";
 import { changeLimitReached } from "../workshop/settings.js";
 import type { BudgetFacts } from "../workshop/budget.js";
 import { CHANGE_BUILD_REQUEST, CHANGE_FAILURE_REPLY } from "./change.js";
@@ -162,6 +163,8 @@ export type ConversationOutcome =
   | "no-changes-left"
   | "discarded"
   | "too-long"
+  /** Ticket 3.31: the text held what looks like a key, a password or a token: refused, nothing stored, no AI call. */
+  | "secret-value"
   /** Ticket 3.26: New edit link made a new secret. */
   | "renewed"
   | "failed";
@@ -218,10 +221,20 @@ const refused = (reason: keyof typeof MESSAGES, status: number): Result => {
   };
 };
 
+/**
+ * Ticket 3.31: a message (steps 1, 2 and 4) or an edited spec that seems to hold a key, a password or a token is refused
+ * (422, reason `secret-value`) before anything is read, stored or sent to a model; only the outcome is logged.
+ */
+const secretRefusal = (): Result => ({
+  outcome: "secret-value",
+  response: jsonResponse(422, { message: SECRET_TEXTS.refusedInChat, reason: "secret-value" }),
+});
+
 async function send(request: HttpRequest, participant: ParticipantRecord, deps: ConversationDeps): Promise<Result> {
   if (!isJsonContentType(request)) return { outcome: "unsupported-media-type", response: unsupportedMediaTypeResponse() };
   const text = readMessageText(request);
   if (text === undefined) return refused("invalid", 400);
+  if (secretValueIn(text) !== undefined) return secretRefusal();
   if (participant.nickname === undefined || participant.step === "nickname") return refused("no-nickname", 409);
   // Ticket 1.9: once the spec is approved, nothing changes it until the build is live.
   if (participant.step === "approved") return refused("approved", 409);
@@ -757,11 +770,13 @@ async function editSpec(request: HttpRequest, participant: ParticipantRecord, de
   }
   // Before anything is read or stored, and before any AI call.
   if (Array.from(text).length > MAX_SPEC_CHARS) return refused("too-long", 400);
+  // Both the text as sent and as it would be stored (cleanRepositorySpec also replaces email-shaped text).
+  const editedSpec = cleanRepositorySpec(text);
+  if (secretValueIn(text) !== undefined || secretValueIn(editedSpec) !== undefined) return secretRefusal();
   const notFound: Result = { outcome: "not-found", response: jsonResponse(404, { message: NOT_FOUND_MESSAGE }) };
   if (participant.step !== "building" || participant.nickname === undefined) return notFound;
   const conversation = await deps.store.getConversation(participant.id);
   if (conversation?.approvedSpecVersion !== version) return notFound;
-  const editedSpec = cleanRepositorySpec(text);
   if (editedSpec.trim() === "") return refused("edit-empty", 400);
   const gate = await changeGate(participant.id, conversation, deps);
   if ("refusal" in gate) return gate.refusal;

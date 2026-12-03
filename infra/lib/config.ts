@@ -231,6 +231,21 @@ export const PARTICIPANT_NICK_PUT_ATTRIBUTES = ["pk", "sk", "type", "nickname", 
 export const PARTICIPANT_PROFILE_UPDATE_ATTRIBUTES = ["pk", "sk", "nickname", "step", "stepSince"] as const;
 
 /**
+ * Ticket 3.31: Lambda function, role and log group of the Secrets form's routes (`GET /api/secrets`, `PUT` and `DELETE
+ * /api/secrets/{name}`). Not the conversation function: a secret's value never reaches a prompt.
+ */
+export const SECRETS_FUNCTION_NAME = `${PREFIX}-api-secrets`;
+/** Ticket 3.31: the attribute names the secrets function may put or read in `APPSECRET#*` (the date a secret was set). */
+export const APP_SECRET_DATE_ATTRIBUTES = ["pk", "sk", "setAt"] as const;
+/**
+ * Ticket 3.31: where apps' secrets live in SSM (SecureString, AWS-managed key `aws/ssm`, standard tier): one parameter per
+ * secret at `/ssd-workshop/apps/<lower-cased nickname>/<NAME>` (platform/api/settings.ts APP_SECRETS_PATH).
+ */
+export const APP_SECRETS_PARAMETER_PATH = `/${PREFIX}/apps/`;
+/** The role-name start of ticket 3.32's per-app server code roles: the only roles that will read apps' secrets. */
+export const APP_SERVER_ROLE_PREFIX = `${PREFIX}-app-server-`;
+
+/**
  * Lambda function, role and log group of the admin routes (ticket 3.2: `GET` and `PUT /api/admin/settings`; ticket 3.5:
  * `POST /api/admin/stop` and `POST /api/admin/resume`).
  */

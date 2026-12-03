@@ -75,6 +75,8 @@ import {
   type Proposal,
 } from "./live-view.js";
 import { changeLimitReached } from "../../api/workshop/settings.js";
+import { createSecretsCard, type SecretsCard } from "./secrets-card.js";
+import { hasSecretsSection } from "./secrets-view.js";
 import type { Conversation } from "./chat.js";
 
 type ScreenName = Screen | "loading";
@@ -88,7 +90,7 @@ function byId<T extends HTMLElement>(id: string): T {
 }
 
 /** Same-origin JSON call; status 0 when there is no answer at all. */
-async function call(method: "GET" | "POST", path: string, body?: Record<string, unknown>): Promise<ApiAnswer> {
+async function call(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: Record<string, unknown>): Promise<ApiAnswer> {
   const init: RequestInit = { method, credentials: "same-origin", cache: "no-store" };
   if (body) {
     init.headers = { "content-type": "application/json" };
@@ -210,7 +212,13 @@ async function whileBusy<T>(button: HTMLButtonElement, work: () => Promise<T>): 
   }
 }
 
+/** Ticket 3.31: the Secrets cards of steps 2 and 4 (made in `wire`, once the page is parsed). */
+let secretCards: Record<"spec" | "live", SecretsCard> | undefined;
+
 function showEmail(message?: string, tone: Tone = "info"): void {
+  // Hidden screens keep their DOM: no secret row or typed value stays behind for the next person.
+  secretCards?.spec.forget();
+  secretCards?.live.forget();
   if (message) say("email", message, tone);
   else clearMessage("email");
   show("email", "email-input");
@@ -505,8 +513,12 @@ async function loadSpec(): Promise<void> {
   shownSpec = result.spec;
   const reveal = revealNextSpec && previous !== undefined && previous !== result.spec.version;
   revealNextSpec = false;
-  if (redraw) showSpecDocument(result.spec);
-  else byId("spec-version").textContent = versionLabel(result.spec);
+  if (redraw) {
+    showSpecDocument(result.spec);
+    // Ticket 3.31: the Secrets card when this version names secrets.
+    if (hasSecretsSection(result.spec.text)) void secretCards?.spec.load();
+    else secretCards?.spec.hide();
+  } else byId("spec-version").textContent = versionLabel(result.spec);
   render();
   if (reveal) revealSpec();
 }
@@ -826,6 +838,8 @@ function showLive(build: Build, linkRound: number): void {
     clearMessage("live");
     show("live", "live-heading");
     void drawChangeLoop();
+    // Ticket 3.31: the live spec's secrets (and those of a proposed change); hidden when it names none.
+    void secretCards?.live.load();
   }
   void loadConversation();
 }
@@ -863,6 +877,8 @@ async function loadProposal(): Promise<void> {
   const reveal = revealNextSpec;
   revealNextSpec = false;
   if (version === undefined) {
+    // Ticket 3.31: a proposal built or put aside: the card shows the live spec's secrets again.
+    if (proposal !== null) void secretCards?.live.load();
     proposal = null;
     render();
     return;
@@ -883,6 +899,8 @@ async function loadProposal(): Promise<void> {
   proposal = result.proposal;
   showProposal(result.proposal);
   render();
+  // Ticket 3.31: a proposed change may name a new secret.
+  void secretCards?.live.load();
   if (reveal) {
     const box = byId("proposal");
     box.scrollIntoView({ block: "start" });
@@ -1142,6 +1160,10 @@ function sendMessage(): void {
       say(screen, result.message, "error");
       if (result.reason === "no-changes-left") await loadConversation();
       else await refreshLive();
+    } else if (result.kind === "secret-value") {
+      // Ticket 3.31: refused before anything was kept or sent to the AI; the box is emptied so the value goes too.
+      input.value = "";
+      say(screen, result.message, "error");
     } else if (result.kind === "no-nickname") {
       await goToOwnStep(screen);
     } else if (result.kind === "signed-out") {
@@ -1173,6 +1195,11 @@ async function requestCode(email: string): Promise<boolean> {
 }
 
 function wire(): void {
+  const onSignedOut = (): void => {
+    stopPolling();
+    showEmail(MESSAGES.signedOut);
+  };
+  secretCards = { spec: createSecretsCard("spec", { call, onSignedOut }), live: createSecretsCard("live", { call, onSignedOut }) };
   const emailForm = byId<HTMLFormElement>("email-form");
   const emailInput = byId<HTMLInputElement>("email-input");
   const codeForm = byId<HTMLFormElement>("code-form");

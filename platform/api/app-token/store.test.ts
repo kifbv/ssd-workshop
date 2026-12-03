@@ -217,7 +217,8 @@ const renewLink: Actor = async (client) => {
 const renewTwice: Actor = async (client) => `${await renewLink(client)},${await renewLink(client)}`;
 const resetDelete: Actor = async (client) => String(await builderStore(client).deleteEditLink("Ada"));
 const removeLikeTheCommand: Actor = async (client) => {
-  const result = await new DynamoAllowListStore(client, TABLE, () => NOW).remove(ADDRESS);
+  // The app's secrets (ticket 3.31) are not part of this race: an SSM stand-in that holds none.
+  const result = await new DynamoAllowListStore(client, TABLE, () => NOW, undefined, async () => 0).remove(ADDRESS);
   return String(result.removed);
 };
 /** Control: the removal in the wrong order (link deleted before the profile is marked). */

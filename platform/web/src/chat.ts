@@ -161,12 +161,15 @@ export function sendResult(
   | { kind: "no-nickname" }
   | { kind: "approved" }
   | { kind: "change-refused"; reason: ChangeRefusal; message: string }
+  | { kind: "secret-value"; message: string }
   | { kind: "signed-out" }
   | Show {
   if (answer.status === 202) {
     const id = record(answer.body)?.["id"];
     return typeof id === "string" ? { kind: "sent", id } : show(MESSAGES.failed);
   }
+  // Ticket 3.31: the message looked like a key, a password or a token: nothing was kept or sent to the AI.
+  if (answer.status === 422 && reasonOf(answer.body) === "secret-value") return { kind: "secret-value", message: messageOf(answer.body) ?? MESSAGES.failed };
   if (answer.status === 409) {
     const reason = reasonOf(answer.body);
     // Busy: a message is in flight that this page does not know (another tab): reload the conversation.

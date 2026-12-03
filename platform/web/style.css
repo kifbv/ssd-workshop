@@ -996,3 +996,56 @@ button.resume {
 .caps .message {
   margin: 0.75rem 0 0;
 }
+
+/* Ticket 3.31: the Secrets card of steps 2 and 4: one row per secret, its value in a password field. */
+.secrets {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 2px solid var(--accent);
+  border-radius: 0.5rem;
+  background: var(--bg);
+}
+#screen-spec .secrets h3,
+#screen-live .secrets h3 {
+  margin: 0 0 0.5rem;
+}
+.secrets > .help {
+  margin: 0 0 0.75rem;
+}
+.secrets-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.secret-row {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+.secret-row p {
+  margin: 0 0 0.4rem;
+}
+.secret-name code {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.secret-status {
+  font-weight: 600;
+}
+.secret-status[data-set="false"] {
+  color: var(--muted);
+}
+.secret-field label {
+  display: block;
+  margin: 0 0 0.25rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.secret-field input {
+  margin: 0 0 0.5rem;
+}
+.secret-row .proposal-buttons {
+  margin: 0 0 0.25rem;
+}
+.secrets .message {
+  margin: 0.5rem 0 0;
+}

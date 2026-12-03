@@ -12,6 +12,7 @@ import {
   type HttpResponse,
 } from "../http.js";
 import { clearedSessionCookie, requireSession, type ParticipantRecord, type SessionReader } from "../session/session.js";
+import { NICKNAME_PATTERN } from "../settings.js";
 import { errorName } from "../sign-in/code-request.js";
 
 export const ME_ROUTE = "GET /api/me";
@@ -20,8 +21,8 @@ export const PARTICIPANT_ROUTE = "GET /api/participants/{id}";
 export const SIGN_OUT_ROUTE = "POST /api/sign-out";
 export const PARTICIPANT_ROUTES = [ME_ROUTE, NICKNAME_ROUTE, PARTICIPANT_ROUTE, SIGN_OUT_ROUTE] as const;
 
-/** 3 to 20 letters, digits or dashes (ASCII). */
-export const NICKNAME_PATTERN = /^[A-Za-z0-9-]{3,20}$/;
+/** 3 to 20 letters, digits or dashes (ASCII); defined in ../settings.ts since ticket 3.31 (appSecretParameter checks it). */
+export { NICKNAME_PATTERN };
 
 /**
  * Nicknames nobody may take, compared regardless of case: names of the site's own paths (so a

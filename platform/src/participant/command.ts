@@ -22,6 +22,7 @@ import {
   type ResetCommand,
 } from "../conversation/command.js";
 import type { ParticipantResetStore } from "./store.js";
+import { deleteAppSecrets, type AppSecretValues } from "./app-secrets.js";
 
 export const USAGE = `Usage: npm run participant -- reset <nickname> [--yes]
 
@@ -29,7 +30,7 @@ export const USAGE = `Usage: npm run participant -- reset <nickname> [--yes]
   reset <nickname> --yes   start the participant's workshop over: delete their messages, the AI's replies and
                            every spec version, send them back to step 1 (Clarify), end their sign-ins to save
                            in apps (app write tokens), and delete their app's data, its photos and recordings,
-                           its live marker and its GitHub repository
+                           its secrets (SSM parameters), its live marker and its GitHub repository
 
 Kept: the allow-list entry, the nickname, sessions, AI usage totals and build records. The app's published
 files stay online until the next build's deploy replaces them. It refuses while a build is queued, building
@@ -47,11 +48,16 @@ export interface AppMediaFiles {
   forget(nickname: string): Promise<void>;
 }
 
+/** Ticket 3.31: the app's secrets in SSM (./app-secrets.ts, shared with the allow-list's `remove`). */
+export type { AppSecretValues };
+
 export interface ParticipantDeps {
   /** Called only once the arguments are accepted, so a usage error makes no AWS call. */
   createStore: () => ParticipantResetStore;
   /** Ticket 3.18: the media bucket and the distribution; called with createStore. */
   createMediaFiles: () => AppMediaFiles;
+  /** Ticket 3.31: SSM Parameter Store; called with createStore. */
+  createAppSecrets: () => AppSecretValues;
   /** Reads the GitHub App's secret and mints the administration token; called before anything changes. */
   openGitHub: () => Promise<RepositoryAdmin>;
   now: () => Date;
@@ -95,7 +101,12 @@ function describeMedia(files: number): string {
   return files === 0 ? "no photos or recordings" : plural(files, "photo or recording", "photos and recordings");
 }
 
-async function reset(command: ResetCommand, deps: ParticipantDeps, store: ParticipantResetStore, media: AppMediaFiles): Promise<number> {
+/** "2 secrets", "no secrets". */
+function describeSecrets(count: number): string {
+  return count === 0 ? "no secrets" : plural(count, "secret", "secrets");
+}
+
+async function reset(command: ResetCommand, deps: ParticipantDeps, store: ParticipantResetStore, media: AppMediaFiles, secrets: AppSecretValues): Promise<number> {
   const { nickname } = command;
   const participantId = await store.findParticipantId(nickname);
   if (participantId === undefined) {
@@ -119,6 +130,7 @@ async function reset(command: ResetCommand, deps: ParticipantDeps, store: Partic
   const items = stepName === undefined ? { messages: [], specs: [] } : await store.listResetItems(participantId);
   const appData = await store.listAppData(nickname);
   const mediaFiles = await media.list(nickname);
+  const secretNames = new Set([...(await secrets.list(nickname)), ...(await store.listAppSecrets(nickname)).map((sk) => sk.replace(/^SECRET#/, ""))]);
   const live = await store.hasLiveMarker(nickname);
   // GitHub before any change: a missing secret or an unreachable GitHub stops the reset with nothing changed.
   const github = await deps.openGitHub();
@@ -131,7 +143,7 @@ async function reset(command: ResetCommand, deps: ParticipantDeps, store: Partic
       : `${nickname} is at ${stepName}, with ${plural(items.messages.length, "message or reply", "messages and replies")} and ${plural(items.specs.length, "spec version", "spec versions")}`;
   if (!command.confirmed) {
     deps.out(`${conversation}.`);
-    deps.out(`App: ${describeAppData(appData)}, ${describeMedia(mediaFiles.length)}, live marker ${live ? "present" : "absent"}, repository ${repository} ${repositoryExists ? "exists" : "already gone"}.`);
+    deps.out(`App: ${describeAppData(appData)}, ${describeMedia(mediaFiles.length)}, ${describeSecrets(secretNames.size)}, live marker ${live ? "present" : "absent"}, repository ${repository} ${repositoryExists ? "exists" : "already gone"}.`);
     deps.out(`Nothing changed. Run again with --yes to delete all of this${stepName === undefined ? "" : ` and send ${nickname} back to step 1 (Clarify)`}, including the app's edit link.`);
     deps.out(KEPT);
     return 0;
@@ -182,6 +194,10 @@ async function reset(command: ResetCommand, deps: ParticipantDeps, store: Partic
   deps.out(`Waiting ${MEDIA_SETTLE_MS / 1000} s for uploads already under way, then deleting the app's photos and recordings once more.`);
   await deps.sleep(MEDIA_SETTLE_MS);
   await mediaPass();
+  // Ticket 3.31: the app's secrets, values (SSM) then dates (table), after the waits above, so a save that was under way
+  // when the reset began has landed and goes too (after the restart no spec names a secret, so no new save is accepted).
+  const secretsDeleted = new Set([...secretNames, ...(await deleteAppSecrets(nickname, secrets, store))]).size;
+  deps.out(`Deleted ${describeSecrets(secretsDeleted)} (values in SSM and their dates).`);
   const lateEditLink = await store.deleteEditLink(nickname);
   deps.out(editLinkDeleted || lateEditLink ? "Deleted the app's edit link: saving through it answers \"This link is view only.\"." : "The app had no edit link.");
   await media.forget(nickname);
@@ -202,7 +218,7 @@ export async function runParticipant(args: readonly string[], deps: ParticipantD
     return 1;
   }
   try {
-    return await reset(parsed, deps, deps.createStore(), deps.createMediaFiles());
+    return await reset(parsed, deps, deps.createStore(), deps.createMediaFiles(), deps.createAppSecrets());
   } catch (error) {
     // A GitHubProblem's message is written to be shown (step and status, or what to load in the secret).
     const reason = error instanceof GitHubProblem ? `${errorName(error)}: ${error.message.replace(/\.$/, "")}` : errorName(error);

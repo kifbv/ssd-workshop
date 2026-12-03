@@ -115,6 +115,8 @@ import {
   SIGN_IN_CODE_FUNCTION_NAME,
   SIGN_IN_VERIFY_FUNCTION_NAME,
   PARTICIPANT_FUNCTION_NAME,
+  SECRETS_FUNCTION_NAME,
+  APP_SECRET_DATE_ATTRIBUTES,
   CONVERSATION_FUNCTION_NAME,
   AI_WORKER_FUNCTION_NAME,
   APP_DATA_FUNCTION_NAME,
@@ -1096,13 +1098,17 @@ describe("api stack: HTTP API and health function (ticket 1.1 criteria 1, 2, 3)"
       "DELETE /api/apps/{nickname}/media/{id}",
       "OPTIONS /api/apps/{nickname}/media/{id}",
       ...APP_AI_ROUTE_KEYS,
+      // Ticket 3.31: the Secrets form.
+      "GET /api/secrets",
+      "PUT /api/secrets/{name}",
+      "DELETE /api/secrets/{name}",
     ]);
     const health = routes.find(([, , r]) => r.Properties?.RouteKey === "GET /api/health")?.[2];
     const integrationId = (health?.Properties?.Target as { "Fn::Join": [string, unknown[]] })["Fn::Join"][1][1] as {
       Ref: string;
     };
     const integration = apiResources().find(([id]) => id === integrationId.Ref)?.[1];
-    expect(ofType("AWS::ApiGatewayV2::Integration")).toHaveLength(10);
+    expect(ofType("AWS::ApiGatewayV2::Integration")).toHaveLength(11);
     const fnId = apiResources().find(([, r]) => r.Properties?.FunctionName === HEALTH_FUNCTION_NAME)?.[0];
     expect(integration?.Properties).toMatchObject({
       IntegrationType: "AWS_PROXY",
@@ -1161,6 +1167,7 @@ describe("api stack: HTTP API and health function (ticket 1.1 criteria 1, 2, 3)"
       APP_DATA_FUNCTION_NAME,
       APP_MEDIA_FUNCTION_NAME,
       APP_AI_FUNCTION_NAME,
+      SECRETS_FUNCTION_NAME,
     ]);
     expect(fns.find(([, r]) => r.Properties?.FunctionName === HEALTH_FUNCTION_NAME)?.[1].Properties).toMatchObject({
       Runtime: "nodejs22.x",
@@ -1579,8 +1586,109 @@ describe("api stack: session check (ticket 3.1)", () => {
         // Ticket 3.10: the facilitator routes run the same session check.
         `read ${roleOf(FACILITATOR_FUNCTION_NAME)}`,
         `delete ${roleOf(FACILITATOR_FUNCTION_NAME)}`,
+        // Ticket 3.31: the Secrets form's routes run the same session check.
+        `read ${roleOf(SECRETS_FUNCTION_NAME)}`,
+        `delete ${roleOf(SECRETS_FUNCTION_NAME)}`,
       ].sort(),
     );
+  });
+});
+
+describe("api stack: secrets function (ticket 3.31)", () => {
+  const f = apiFunction(SECRETS_FUNCTION_NAME);
+  const SAMPLE_SECRET = `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/ssd-workshop/apps/ada/WEATHER_KEY`;
+
+  it("names the function, role and log group ssd-workshop-api-secrets (path, boundary); Node.js 22 arm64", () => {
+    expect(SECRETS_FUNCTION_NAME).toBe("ssd-workshop-api-secrets");
+    expect(f.fnEntry()?.[1].Properties).toMatchObject({ Runtime: "nodejs22.x", Architectures: ["arm64"], MemorySize: 256, Timeout: 10, Code: { S3Bucket: ASSETS_BUCKET_NAME } });
+    expect(f.apiResources().find(([id]) => id === f.logGroupId())?.[1].Properties).toMatchObject({ LogGroupName: SECRETS_FUNCTION_NAME, RetentionInDays: 14 });
+    expect(f.roleEntry()?.[1].Properties).toMatchObject({ Path: IAM_PATH, PermissionsBoundary: BOUNDARY_ARN });
+  });
+
+  it("routes GET /api/secrets, PUT and DELETE /api/secrets/{name} to it (not to the conversation function), invoked only by this API", () => {
+    for (const routeKey of ["GET /api/secrets", "PUT /api/secrets/{name}", "DELETE /api/secrets/{name}"]) {
+      expect(f.integrationOf(routeKey), routeKey).toMatchObject({ IntegrationType: "AWS_PROXY", PayloadFormatVersion: "2.0", IntegrationUri: { "Fn::GetAtt": [f.fnEntry()?.[0], "Arn"] } });
+    }
+    expect(f.permissions()).toHaveLength(1);
+    expect(JSON.stringify(f.permissions()[0]?.[2].Properties?.SourceArn)).toContain('"/*/*/*"');
+  });
+
+  it("allows only its logs, the session and spec reads, the dates in APPSECRET#* (pk, sk, setAt, nothing returned) and SSM writes under /ssd-workshop/apps/", () => {
+    expect(APP_SECRET_DATE_ATTRIBUTES).toEqual(["pk", "sk", "setAt"]);
+    expect(f.statements()).toEqual([
+      { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [f.logGroupId(), "Arn"] } },
+      { Effect: "Allow", Action: "dynamodb:GetItem", Resource: f.tableArn(), Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["SESSION#*", "PARTICIPANT#*"] } } },
+      ...sessionCheckStatements(f.tableArn()),
+      {
+        Effect: "Allow",
+        Action: "dynamodb:Query",
+        Resource: f.tableArn(),
+        Condition: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "setAt"] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      },
+      {
+        Effect: "Allow",
+        Action: ["dynamodb:PutItem", "dynamodb:DeleteItem"],
+        Resource: f.tableArn(),
+        Condition: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "setAt"] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      },
+      { Effect: "Allow", Action: ["ssm:PutParameter", "ssm:DeleteParameter"], Resource: `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/ssd-workshop/apps/*` },
+    ]);
+  });
+
+  it("APPSECRET# never overlaps another partition pattern, and only this role reaches it", () => {
+    for (const pattern of ["APP#*", "APPDATA#*", "APPMEDIA#*", "APPAI#*", "APPTOKEN#*", "APPEDIT#*", "PARTICIPANT#*", "SESSION#*"]) {
+      expect(actionCovers(pattern, "APPSECRET#ada"), pattern).toBe(false);
+    }
+    const reachers = new Set<string>();
+    for (const [st, , policy] of [...ofType("AWS::IAM::Policy"), ...ofType("AWS::IAM::ManagedPolicy")]) {
+      for (const statement of (policy.Properties?.PolicyDocument as { Statement: Record<string, unknown>[] }).Statement) {
+        const actions = ([] as unknown[]).concat(statement.Action ?? []).map(String);
+        if (statement.Effect !== "Allow" || !actions.some((a) => a.startsWith("dynamodb:") || a === "*")) continue;
+        if (JSON.stringify(statement.Resource).includes("/index/")) continue;
+        const keys = Object.values((statement.Condition ?? {}) as Record<string, Record<string, unknown>>).flatMap((c) =>
+          c["dynamodb:LeadingKeys"] === undefined ? [] : ([] as unknown[]).concat(c["dynamodb:LeadingKeys"]),
+        );
+        if (keys.length > 0 && !keys.some((k) => typeof k === "string" && actionCovers(k, "APPSECRET#ada"))) continue;
+        reachers.add(`${st} ${JSON.stringify(policy.Properties?.Roles)}`);
+      }
+    }
+    expect([...reachers]).toEqual([`${STACK_NAMES.api} ${JSON.stringify([{ Ref: f.roleEntry()?.[0] }])}`]);
+  });
+
+  it("ticket 3.31 criterion 1 (CDK output): no role may read an app's secret, and only this one may write or delete one", () => {
+    const readers: string[] = [];
+    const writers: string[] = [];
+    for (const [st, id, policy] of [...ofType("AWS::IAM::Policy"), ...ofType("AWS::IAM::ManagedPolicy")]) {
+      for (const statement of (policy.Properties?.PolicyDocument as { Statement: Record<string, unknown>[] }).Statement) {
+        if (statement.Effect !== "Allow") continue;
+        const actions = ([] as unknown[]).concat(statement.Action ?? []).map(String);
+        if (statement.NotAction !== undefined) readers.push(`${st}/${id} NotAction`);
+        const resources = ([] as unknown[]).concat(statement.Resource ?? []).map(resourcePattern);
+        if (!resources.some((r) => actionCovers(r, SAMPLE_SECRET))) continue;
+        for (const action of ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory"]) {
+          if (actions.some((a) => actionCovers(a, action))) readers.push(`${st}/${id} ${action}`);
+        }
+        for (const action of ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion"]) {
+          if (actions.some((a) => actionCovers(a, action))) writers.push(`${st}/${id} ${action}`);
+        }
+      }
+    }
+    expect(readers).toEqual([]);
+    const policyOfRole = f.statements().length > 0 ? f.apiResources().find(([, r]) => r.Type === "AWS::IAM::Policy" && JSON.stringify(r.Properties?.Roles).includes(f.roleEntry()?.[0] ?? "?"))?.[0] : undefined;
+    expect(writers).toEqual([`${STACK_NAMES.api}/${policyOfRole} ssm:PutParameter`, `${STACK_NAMES.api}/${policyOfRole} ssm:DeleteParameter`]);
+  });
+
+  it("bundles the handler into a self-contained index.js that answers a call without a session 401", async () => {
+    const bundle = f.bundle<{ handler: (event: { routeKey: string }) => Promise<{ statusCode: number }> }>();
+    await expect(quietly(() => bundle.handler({ routeKey: "GET /api/secrets" }))).resolves.toMatchObject({ statusCode: 401 });
   });
 });
 

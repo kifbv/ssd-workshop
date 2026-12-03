@@ -93,7 +93,7 @@ flowchart LR
 
 | Sid | Why |
 | --- | --- |
-| `WorkshopData` | Lambda, ECS and EC2 roles read and write only `ssd-workshop-*` tables, queues, secrets and parameters, and the log groups `ssd-workshop-*`, `/aws/lambda/ssd-workshop-*` and `/ecs/ssd-workshop-*`. |
+| `WorkshopData` | Lambda, ECS and EC2 roles read and write only `ssd-workshop-*` tables and queues, read `ssd-workshop-*` secrets, and use the log groups `ssd-workshop-*`, `/aws/lambda/ssd-workshop-*` and `/ecs/ssd-workshop-*`. Parameters (ticket 3.31): no read at all, and only `ssm:PutParameter` and `ssm:DeleteParameter` under `/ssd-workshop/apps/` (apps' secrets, written by the Secrets form's function `ssd-workshop-api-secrets`; ticket 3.32 adds the read for its `ssd-workshop-app-server-*` roles only). |
 | `NoDeployAssetWrites` | Deny every workload role everything but reads on the CDK assets bucket and its objects (Lambda code and templates, written only by deploys): a role a session creates could otherwise plant the launcher's next code, or open the bucket to anyone with a bucket policy (ticket 2.6). |
 | `GitHubKeyForTheLauncherOnly` | Deny `GetSecretValue` on the GitHub App's key (`secret:ssd-workshop-github-*`, ticket 2.6) to every workload role but `ssd-workshop-builds-launcher` (with and without its path), whatever the role's own policy says: no other role, created by a session or a deploy, can read the key. |
 | `WorkshopBuckets` | `ssd-workshop-*` buckets, only in this account (`aws:ResourceAccount`: bucket names are global, so someone else could own a bucket with a matching name). |
@@ -107,7 +107,7 @@ flowchart LR
 | `BuildsFromTheirSendersOnly` | Ticket 2.9 try 2 (Franck's yes, 2026-11-24). Deny `sqs:SendMessage` on `ssd-workshop-builds*` (launch queue, its dead-letter queue, check queue) to every workload role but the AI worker (`ssd-workshop-api-ai-worker`, the launch queue's sender) and the check's scheduler role (`ssd-workshop-builds-check-scheduler`, the check queue's sender): a launch message makes the launcher mint a token and start a task. |
 | `PullImages` | Pull images only from `ssd-workshop-*` repositories. |
 | `InvalidateWorkshopSite` | Invalidate only distributions tagged `project=ssd-workshop`. |
-| `AccountWideServiceCalls` | ECR login token and X-Ray traces; neither has a resource scope. `ecs:ListTasks` (ticket 3.14, Franck's yes 2026-11-26): the launcher's minute check lists the builds cluster's tasks to stop any outside the build subnets; it returns task ARNs only, and the launcher's own CDK grant limits it to the builds cluster (`ecs:cluster`). A tighter boundary statement did not fit in the 6,144 characters. |
+| `AccountWideServiceCalls` | ECR login token, which has no resource scope (ticket 3.31 removed `xray:PutTraceSegments`: no function or task sends traces, and the boundary needed the room). `ecs:ListTasks` (ticket 3.14, Franck's yes 2026-11-26): the launcher's minute check lists the builds cluster's tasks to stop any outside the build subnets; it returns task ARNs only, and the launcher's own CDK grant limits it to the builds cluster (`ecs:cluster`). A tighter boundary statement did not fit in the 6,144 characters. |
 | `WorkshopMetrics` | Metrics only in the CloudWatch namespace `ssd-workshop`. |
 | `PassWorkshopRoles` | A role may hand only `/ssd-workshop/` roles, and only to ECS tasks. |
 | `ServicesInWorkshopSubnetsOnly` | Deny, as in the deploy policies: ECS services (Express Gateway services included) only in the two workshop subnets. The boundary grants no service rights today; the deny keeps it so if it ever does. |
@@ -222,6 +222,9 @@ flowchart LR
 | `NoUserDataReads` | Deny instance attributes, launch template versions and spot requests (they hold user data) outside the project tag. Launch template versions and spot requests have no resource tag in IAM, so they are denied for every resource. |
 | `NoApiKeyReads` | Deny reading API Gateway keys. |
 | `NoVpnKeyReads` | Deny `ec2:DescribeVpnConnections` everywhere: it returns the VPN pre-shared keys. |
+| `NoAppSecretReads` | Ticket 3.31. Deny `ssm:GetParameter*` on `parameter/ssd-workshop/apps/*` (apps' secrets, SSM SecureString) to the deploy role and the Claude user, which both carry this policy: only an app's own server code (3.32) reads them. |
+| `NoParameterTreeReads` | Ticket 3.31. Deny `ssm:GetParametersByPath` on every path to the same two: a read of a parent path returns every parameter below it, whatever a deny on the child says (AWS Systems Manager documentation). Nothing in the workshop reads parameters by path. |
+| `NoAppSecretWrites` | Ticket 3.31 try 2. Deny `ssm:PutParameter`, `ssm:DeleteParameter*`, `ssm:LabelParameterVersion` and `ssm:AddTagsToResource` on `parameter/ssd-workshop/apps/*` to the same two: `-deploy`'s `ssm:*` on `parameter/ssd-workshop/*` (and the boundary's Put/Delete for the secrets function) would otherwise let the deploy role overwrite or delete an app's secret. Only the secrets function, and Franck's `participant reset` and `allowlist remove`, change them. |
 
 **`ssd-workshop-session`** (ticket 2.12, the Claude user only: reads of the workshop's own resources, Bedrock and
 test emails; no deploy rights). Every Allow is a read except Bedrock invoke, SES `SendEmail` and the log reads
@@ -386,7 +389,7 @@ follow-up.
    other distributions), and cannot change or delete them: a stack update that would change one
    fails, and changing one needs Franck or a replacement under a new name.
 8. **Channels without a resource scope in the boundary:** `ssmmessages:*`, `ec2messages:*`
-   (Session Manager and Run Command of the calling k3s node), `xray:PutTraceSegments`,
+   (Session Manager and Run Command of the calling k3s node),
    `ecr:GetAuthorizationToken`, and `ecs:ListTasks` (ticket 3.14): any workload role whose own policy
    allows it could list the task ARNs (cluster names and task ids, never overrides) of every cluster
    in the account and region, other projects' included. Today only the launcher has it, held to the

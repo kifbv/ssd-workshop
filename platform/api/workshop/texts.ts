@@ -285,3 +285,27 @@ export const APP_AI_TEXTS = {
   outOfTime: "The AI service is slow right now. Please try again in a moment.",
   failed: "The AI service had a problem. Please try again in a moment.",
 } as const;
+
+/**
+ * Ticket 3.31: the Secrets form's API answers (`/api/secrets`) and the conversation's refusal of a key, a password or a
+ * token typed in a message or an edited spec. No text ever holds a secret's value. `setOn` is the "Set on 3 Dec" line.
+ */
+export const SECRET_TEXTS = {
+  /** A message (steps 1, 2 and 4) or an edited spec holding what looks like a key: nothing stored, nothing sent to the AI. */
+  refusedInChat:
+    "That looks like a key, a password or a token. For your safety it was not kept or sent to the AI. Type it in the Secrets form on this page instead (it appears once your spec names the secret).",
+  badValue: "Type a value of 1 to 4,096 characters (accents and emoji count as 2 to 4).",
+  badRequest: 'Send JSON with the secret\'s value: {"value": "..."}.',
+  notInSpec: "Your spec does not name this secret. Ask the AI to add it to the spec's Secrets section first.",
+  tooMany: "Your app already keeps 20 secrets, the most it can have. Remove one first.",
+  saved: "Saved. The value is stored encrypted and is never shown again.",
+  removed: "Removed.",
+} as const;
+
+/** Ticket 3.31: "Set on 3 Dec" from a stored ISO date (UTC day, English month), never the value. */
+export function secretSetOnText(setAtIso: string): string {
+  const date = new Date(setAtIso);
+  if (Number.isNaN(date.getTime())) return "Set";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `Set on ${date.getUTCDate()} ${months[date.getUTCMonth()] ?? ""}`;
+}

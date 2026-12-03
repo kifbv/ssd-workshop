@@ -468,6 +468,43 @@ Each app may also write 50 MB per UTC day (ticket 3.17; was 5 MB), counted as Dy
 `PUT` and `DELETE` answer 429 "This app has saved a lot of data today. Saving starts again tomorrow." until
 midnight UTC.
 
+## Secrets form (ticket 3.31)
+
+```mermaid
+flowchart LR
+  page[Workshop page: Secrets card] -->|HTTPS, PUT value once| fn[ssd-workshop-api-secrets]
+  fn -->|PutParameter SecureString| ssm[(SSM /ssd-workshop/apps/nick/NAME)]
+  fn -->|PutItem setAt only| table[(ssd-workshop-data APPSECRET#nick)]
+  chat[Conversation routes] -.->|key-like text: 422, nothing stored or queued| ai[AI worker]
+  ssm -.->|3.32 only| server[ssd-workshop-app-server-* roles]
+```
+
+### Before merging (Franck)
+
+Apply the access stack first (`infra/access/access-stack.yaml`; details in the note for this ticket): the boundary
+trades `ssm:GetParameter*` for `ssm:PutParameter` and `ssm:DeleteParameter` on `parameter/ssd-workshop/apps/*` and
+drops `xray:PutTraceSegments`; `-deploy-read` denies the deploy role and the Claude user every read of
+`/ssd-workshop/apps/*` and every `GetParametersByPath`. Merged before that, the secrets function answers 500
+(AccessDeniedException, logged by name) on every save.
+
+### Live check (after the deploy and the access stack)
+
+1. As a test participant whose spec has `## Secrets` with `- TEST_KEY: a test value`, open step 2 (or step 4): the
+   Secrets card shows `TEST_KEY`, "Not set yet". Type a made-up value, Save: "Set on <today>", the field is empty.
+2. As Franck (`AWS_PROFILE=franck`), check the parameter's type without its value:
+   `aws ssm describe-parameters --region eu-central-1 --parameter-filters Key=Name,Values=/ssd-workshop/apps/<nick>/TEST_KEY --query 'Parameters[].[Name,Type,Tier]'`
+   gives `SecureString`, `Standard`.
+3. From a session (Claude user): `aws ssm get-parameter --name /ssd-workshop/apps/<nick>/TEST_KEY --region eu-central-1`
+   and `aws ssm get-parameters-by-path --path /ssd-workshop/ --recursive --region eu-central-1` both answer
+   AccessDenied.
+4. The function's log group `/aws/lambda/ssd-workshop-api-secrets` holds lines with `"outcome":"saved"` and
+   `"name":"TEST_KEY"`, never the value; `aws logs filter-log-events` for the value across `/aws/lambda/ssd-workshop-*`
+   finds nothing.
+5. In the chat, send "my key is " followed by a made-up 32-character mix of letters and digits: the page says it was
+   not kept or sent to the AI and empties the box; the conversation shows no new bubble.
+6. Remove the secret on the page (in-page confirmation), then `npm run participant -- reset <nick>` on a test app with
+   a secret: it prints "Deleted 1 secret (values in SSM and their dates)." and `describe-parameters` finds nothing.
+
 ## Check after the libraries and looks deploy (ticket 3.30)
 
 CloudFront gets a new apps headers policy, `ssd-workshop-apps-v4` (v3 stays, retained: Franck may delete it after the

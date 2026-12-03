@@ -16,7 +16,7 @@ import { PAGES_CONTENT_SECURITY_POLICY } from "../../infra/lib/config.js";
 import { buildWeb } from "./build.js";
 import { MESSAGES } from "./src/flow.js";
 import { BUILD_TEXTS } from "./src/build-view.js";
-import { changeBuildFailedText, changeBuildingText, EDIT_REQUEST, PHASE_3_TEXTS, proposalVersionText, REBUILD_REQUEST } from "../api/workshop/texts.js";
+import { changeBuildFailedText, changeBuildingText, EDIT_REQUEST, PHASE_3_TEXTS, proposalVersionText, REBUILD_REQUEST, SECRET_TEXTS } from "../api/workshop/texts.js";
 
 const jsQR = jsQRModule.default;
 
@@ -2725,5 +2725,182 @@ describe("built site", () => {
     expect(html).toContain("This page does not exist.");
     expect(html).not.toMatch(/<script|<style|<link rel="stylesheet"|\son[a-z]+=|\sstyle=/i);
     expect(html).not.toMatch(/[^\s@]+@[^\s@]+\.[a-z]+/i);
+  });
+});
+
+// ---- Ticket 3.31: the Secrets form on steps 2 and 4 ----
+
+/** A secret's value for the page tests, built at run time from parts (no key-like literal in the repository). */
+const SECRET_VALUE = ["page", "Test", "Value", "9x"].join("-");
+const SET_AT = "2026-12-03T10:00:00.000Z";
+
+/** The secrets routes: rows by name; a save answers SET_AT, a removal null; every PUT body is kept. */
+function fakeSecretsApi(rows: { name: string; purpose: string; inSpec?: boolean; setAt?: string | null }[]) {
+  const state = new Map(rows.map((r) => [r.name, { purpose: r.purpose, inSpec: r.inSpec ?? true, setAt: r.setAt ?? null }]));
+  const handlers: Record<string, Handler> = {
+    "GET /api/secrets": () => ({ status: 200, body: { secrets: [...state].map(([name, r]) => ({ name, ...r })) } }),
+  };
+  for (const name of state.keys()) {
+    handlers[`PUT /api/secrets/${name}`] = () => {
+      const row = state.get(name);
+      if (row === undefined || !row.inSpec) return { status: 404, body: { message: SECRET_TEXTS.notInSpec } };
+      row.setAt = SET_AT;
+      return { status: 200, body: { name, setAt: SET_AT } };
+    };
+    handlers[`DELETE /api/secrets/${name}`] = () => {
+      const row = state.get(name);
+      if (row !== undefined && !row.inSpec) state.delete(name);
+      else if (row !== undefined) row.setAt = null;
+      return { status: 200, body: { name, setAt: null } };
+    };
+  }
+  return { state, handlers };
+}
+
+/** The value is nowhere in the page: no element, attribute, field value or storage holds it. */
+async function expectValueGone(): Promise<void> {
+  const found = await page.evaluate((value) => {
+    const fields = [...document.querySelectorAll("input, textarea")].map((e) => (e as HTMLInputElement).value);
+    return {
+      html: document.documentElement.outerHTML.includes(value),
+      fields: fields.some((f) => f.includes(value)),
+      local: JSON.stringify({ ...localStorage }).includes(value),
+      session: JSON.stringify({ ...sessionStorage }).includes(value),
+    };
+  }, SECRET_VALUE);
+  expect(found).toEqual({ html: false, fields: false, local: false, session: false });
+}
+
+const secretsCalls = (calls: Call[]) => calls.filter((c) => c.path.startsWith("/api/secrets"));
+
+describe("the Secrets form (ticket 3.31)", () => {
+  it("ticket 3.31 criterion 1: WHEN step 2 shows a spec with ## Secrets THEN the form shows each name and purpose; after Save it says Set on 3 Dec and holds no value", async () => {
+    const dialogs: string[] = [];
+    page.on("dialog", (dialog) => {
+      dialogs.push(dialog.message());
+      void dialog.dismiss();
+    });
+    const api = fakeSpecApi("spec", [SPEC_OPTIONAL]);
+    const secrets = fakeSecretsApi([{ name: "STRAVA_KEY", purpose: "the key of your Strava account, to read your runs." }]);
+    const calls = await mockApi({ ...api.handlers, ...secrets.handlers });
+    await page.goto(origin);
+    await expect.poll(() => page.locator("#spec-secrets").isVisible()).toBe(true);
+    const row = page.locator("#spec-secrets-list li");
+    await expect.poll(() => row.count()).toBe(1);
+    expect(await row.locator(".secret-name").textContent()).toBe("STRAVA_KEY");
+    expect(await row.locator(".secret-status").textContent()).toBe("Not set yet");
+    expect(await row.textContent()).toContain("the key of your Strava account, to read your runs.");
+    const field = page.getByLabel("Value of STRAVA_KEY");
+    expect(await field.getAttribute("type")).toBe("password");
+    expect(await field.getAttribute("autocomplete")).toBe("off");
+    await expectNoSideScroll();
+
+    await field.fill(SECRET_VALUE);
+    await page.getByRole("button", { name: "Save STRAVA_KEY" }).click();
+    await expect.poll(() => row.locator(".secret-status").textContent()).toBe("Set on 3 Dec");
+    expect(await page.locator("#spec-secrets-message").textContent()).toBe(SECRET_TEXTS.saved);
+    expect(await field.isVisible()).toBe(false);
+    expect(await page.getByRole("button", { name: "Replace STRAVA_KEY" }).isVisible()).toBe(true);
+    expect(await page.getByRole("button", { name: "Remove STRAVA_KEY" }).isVisible()).toBe(true);
+    const puts = secretsCalls(calls).filter((c) => c.method === "PUT");
+    expect(puts).toEqual([{ method: "PUT", path: "/api/secrets/STRAVA_KEY", search: "", contentType: "application/json", body: { value: SECRET_VALUE } }]);
+    // Sent once, to the secrets route only: never to the conversation routes.
+    expect(calls.filter((c) => JSON.stringify(c.body ?? "").includes(SECRET_VALUE))).toHaveLength(1);
+    await expectValueGone();
+    await expectNoSideScroll();
+    expect(dialogs).toEqual([]);
+  });
+
+  it("WHEN step 2's spec names no secret THEN there is no form and the page does not ask for secrets", async () => {
+    const api = fakeSpecApi("spec", [SPEC_1]);
+    const calls = await mockApi(api.handlers);
+    await page.goto(origin);
+    await expect.poll(() => page.locator("#spec-sections h4").count()).toBeGreaterThan(0);
+    await settle();
+    expect(await page.locator("#spec-secrets").isVisible()).toBe(false);
+    expect(secretsCalls(calls)).toEqual([]);
+  });
+
+  it("ticket 3.31 criterion 1: WHEN step 4 shows THEN the form lists the live spec's secrets; Replace, then Remove with an in-page confirmation; a name the spec dropped can only be removed", async () => {
+    const dialogs: string[] = [];
+    page.on("dialog", (dialog) => {
+      dialogs.push(dialog.message());
+      void dialog.dismiss();
+    });
+    const four = fakeStepFour();
+    four.step4.liveText = SPEC_OPTIONAL;
+    const secrets = fakeSecretsApi([
+      { name: "STRAVA_KEY", purpose: "the key of your Strava account, to read your runs.", setAt: "2026-12-02T08:00:00.000Z" },
+      { name: "OLD_KEY", purpose: "", inSpec: false, setAt: "2026-12-01T08:00:00.000Z" },
+    ]);
+    const calls = await mockApi({ ...four.handlers, ...secrets.handlers });
+    await openStepFour();
+    await expect.poll(() => page.locator("#live-secrets").isVisible()).toBe(true);
+    const rows = page.locator("#live-secrets-list li");
+    await expect.poll(() => rows.locator(".secret-status").allTextContents()).toEqual(["Set on 2 Dec", "Set on 1 Dec"]);
+    expect(await page.getByRole("button", { name: "Replace OLD_KEY" }).isVisible()).toBe(false);
+    await expectNoSideScroll();
+
+    // Replace opens the field, Cancel closes it again without a call.
+    await page.getByRole("button", { name: "Replace STRAVA_KEY" }).click();
+    await page.getByLabel("Value of STRAVA_KEY").fill(SECRET_VALUE);
+    await page.getByRole("button", { name: "Cancel replacing STRAVA_KEY" }).click();
+    expect(await page.getByLabel("Value of STRAVA_KEY").isVisible()).toBe(false);
+    await expectValueGone();
+
+    // Replace and save.
+    await page.getByRole("button", { name: "Replace STRAVA_KEY" }).click();
+    await page.getByLabel("Value of STRAVA_KEY").fill(SECRET_VALUE);
+    await page.getByLabel("Value of STRAVA_KEY").press("Enter");
+    await expect.poll(() => rows.first().locator(".secret-status").textContent()).toBe("Set on 3 Dec");
+    await expectValueGone();
+
+    // Remove asks on the page first; Keep changes nothing.
+    await page.getByRole("button", { name: "Remove STRAVA_KEY" }).click();
+    expect(await rows.first().locator(".link-confirm").textContent()).toContain("Remove STRAVA_KEY? Your app can no longer use it until you type it again.");
+    await page.getByRole("button", { name: "Keep STRAVA_KEY" }).click();
+    expect(secretsCalls(calls).filter((c) => c.method === "DELETE")).toEqual([]);
+    await page.getByRole("button", { name: "Remove STRAVA_KEY" }).click();
+    await page.getByRole("button", { name: "Yes, remove STRAVA_KEY" }).click();
+    await expect.poll(() => rows.first().locator(".secret-status").textContent()).toBe("Not set yet");
+    expect(await page.getByLabel("Value of STRAVA_KEY").isVisible()).toBe(true);
+
+    // The stored secret the spec no longer names leaves the list once removed.
+    await page.getByRole("button", { name: "Remove OLD_KEY" }).click();
+    await page.getByRole("button", { name: "Yes, remove OLD_KEY" }).click();
+    await expect.poll(() => rows.count()).toBe(1);
+    expect(secretsCalls(calls).filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/api/secrets/STRAVA_KEY", "/api/secrets/OLD_KEY"]);
+    await expectNoSideScroll();
+    expect(dialogs).toEqual([]);
+  });
+
+  it("ticket 3.31 criterion 1: WHEN a key typed in step 4's box is refused (422) THEN the box is emptied, the reason shows and no bubble is added", async () => {
+    const four = fakeStepFour();
+    const calls = await mockApi({
+      ...four.handlers,
+      "POST /api/conversation/messages": () => ({ status: 422, body: { message: SECRET_TEXTS.refusedInChat, reason: "secret-value" } }),
+    });
+    await openStepFour();
+    const before = await liveBubbles();
+    await page.getByRole("textbox", { name: "Describe a change" }).fill(`Use this key ${SECRET_VALUE}`);
+    await page.locator("#live-chat-send").click();
+    await expect.poll(() => page.locator("#message-live").textContent()).toBe(SECRET_TEXTS.refusedInChat);
+    expect(await page.getByRole("textbox", { name: "Describe a change" }).inputValue()).toBe("");
+    expect(await liveBubbles()).toEqual(before);
+    expect(sends(calls)).toHaveLength(1);
+    await expectValueGone();
+  });
+
+  it("WHEN the person signs out THEN the cards forget their rows", async () => {
+    const api = fakeSpecApi("spec", [SPEC_OPTIONAL]);
+    const secrets = fakeSecretsApi([{ name: "STRAVA_KEY", purpose: "p" }]);
+    await mockApi({ ...api.handlers, ...secrets.handlers, "POST /api/sign-out": () => ({ status: 200, body: {} }) });
+    await page.goto(origin);
+    await expect.poll(() => page.locator("#spec-secrets-list li").count()).toBe(1);
+    await page.getByLabel("Value of STRAVA_KEY").fill(SECRET_VALUE);
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect.poll(() => screen("email").isVisible()).toBe(true);
+    expect(await page.locator("#spec-secrets-list li").count()).toBe(0);
+    await expectValueGone();
   });
 });

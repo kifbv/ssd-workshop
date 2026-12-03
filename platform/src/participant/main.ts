@@ -5,6 +5,7 @@ import { Agent, type AgentOptions } from "node:https";
 import { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
+import { SSMClient } from "@aws-sdk/client-ssm";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { parseGitHubSecret } from "../../api/github/app.js";
@@ -13,6 +14,7 @@ import { MEDIA_KEY_PREFIX } from "../../api/app-media/media.js";
 import { CloudFrontCdn, S3AppObjects } from "../../api/deploy/aws.js";
 import { APP_MEDIA_BUCKET_NAME, DISTRIBUTION_ID, GITHUB_SECRET_NAME, REGION, TABLE_NAME } from "../../api/settings.js";
 import { proxyFromEnv } from "../smoke/logic.js";
+import { ssmAppSecrets } from "./app-secrets.js";
 import { runParticipant, type AppMediaFiles } from "./command.js";
 import { DynamoParticipantResetStore } from "./store.js";
 
@@ -39,6 +41,7 @@ function mediaFiles(): AppMediaFiles {
 runParticipant(process.argv.slice(2), {
   createStore: () => new DynamoParticipantResetStore(new DynamoDBClient(clientConfig()), TABLE_NAME),
   createMediaFiles: mediaFiles,
+  createAppSecrets: () => ssmAppSecrets(new SSMClient(clientConfig())),
   openGitHub: async () => {
     const secret = await new SecretsManagerClient(clientConfig()).send(new GetSecretValueCommand({ SecretId: GITHUB_SECRET_NAME }));
     // GitHub's calls are not logged: the command prints its own lines (never a token or the JWT).

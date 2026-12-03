@@ -28,6 +28,7 @@ import {
   SPEC_PROMPT_VERSION,
   SPEC_SECTIONS,
   SPEC_SYSTEM_PROMPT,
+  specSecrets,
   specSystemPrompt,
   WRITE_SPEC_REQUEST,
 } from "./spec.js";
@@ -487,5 +488,27 @@ describe("criterion 5: another participant's spec is not found", () => {
     s.table.conversationFailOn = "getLatestSpec";
     expect((await s.call(getSpec())).statusCode).toBe(500);
     expect(s.logs.at(-1)).toEqual({ event: "conversation", route: "spec", outcome: "failed", error: "InternalServerError" });
+  });
+});
+
+describe("specSecrets (ticket 3.31)", () => {
+  const withSecrets = (lines: string): string =>
+    `# App\n\n\`\`\`mermaid\nflowchart TD\n  a[A] --> b[B]\n\`\`\`\n\n## What it does\nX.\n\n## Screens\n- A: a.\n\n## Data it keeps\n- Nothing.\n\n## Secrets\n${lines}`;
+
+  it("reads each name and what it is for, in order, once, in the forms the AI writes", () => {
+    expect(
+      specSecrets(withSecrets("- WEATHER_KEY: the forecast\n* `MAP_TOKEN` - the map\n- MAIL_PASSWORD — emails\n- WEATHER_KEY: again\n- lower_case: no\n- 9KEY: no\n- JUST_A_NAME")),
+    ).toEqual([
+      { name: "WEATHER_KEY", purpose: "the forecast" },
+      { name: "MAP_TOKEN", purpose: "the map" },
+      { name: "MAIL_PASSWORD", purpose: "emails" },
+      { name: "JUST_A_NAME", purpose: "" },
+    ]);
+  });
+
+  it("is empty without a Secrets section, and keeps at most 20", () => {
+    expect(specSecrets(withSecrets("").replace("## Secrets\n", ""))).toEqual([]);
+    const many = Array.from({ length: 25 }, (_, i) => `- KEY_${i}: x`).join("\n");
+    expect(specSecrets(withSecrets(many)).map((s) => s.name)).toEqual(Array.from({ length: 20 }, (_, i) => `KEY_${i}`));
   });
 });

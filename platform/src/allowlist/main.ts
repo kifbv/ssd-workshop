@@ -6,7 +6,10 @@ import { Agent, type AgentOptions } from "node:https";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { SSMClient } from "@aws-sdk/client-ssm";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
+import { deleteAppSecrets, ssmAppSecrets } from "../participant/app-secrets.js";
+import { DynamoParticipantResetStore } from "../participant/store.js";
 import { proxyFromEnv } from "../smoke/logic.js";
 import { findRepoRoot, runAllowlist } from "./command.js";
 import { REGION, TABLE_NAME } from "./logic.js";
@@ -22,7 +25,13 @@ const clientConfig = {
 
 runAllowlist(process.argv.slice(2), {
   repoRoot: findRepoRoot(dirname(fileURLToPath(import.meta.url))),
-  createStore: () => new DynamoAllowListStore(new DynamoDBClient(clientConfig), TABLE_NAME),
+  createStore: () => {
+    const dynamo = new DynamoDBClient(clientConfig);
+    // Ticket 3.31: removing a person deletes their app's secrets with the code `participant reset` runs.
+    const appSecrets = async (nickname: string) =>
+      (await deleteAppSecrets(nickname, ssmAppSecrets(new SSMClient(clientConfig)), new DynamoParticipantResetStore(dynamo, TABLE_NAME))).size;
+    return new DynamoAllowListStore(dynamo, TABLE_NAME, undefined, undefined, appSecrets);
+  },
   out: (line) => console.log(line),
   err: (line) => console.error(line),
 }).then((code) => {

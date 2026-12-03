@@ -59,9 +59,13 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
+          # Ticket 3.31: no parameter reads at all (no workload role read one; apps' secrets live under
+          # /ssd-workshop/apps/, and 3.32 adds the read for its app-server roles only); writes and deletes of apps'
+          # secrets only (the Secrets form's function). PutParameter of a SecureString needs no KMS right here: the
+          # AWS-managed key aws/ssm's own policy lets the account's principals use it through SSM.
           - Sid: WorkshopData
             Effect: Allow
-            Action: [dynamodb:*, sqs:*, logs:*, secretsmanager:GetSecretValue, ssm:GetParameter*]
+            Action: [dynamodb:*, sqs:*, logs:*, secretsmanager:GetSecretValue, ssm:PutParameter, ssm:DeleteParameter]
             Resource:
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/ssd-workshop-*
               - !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:ssd-workshop-*
@@ -69,7 +73,7 @@ Resources:
               - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/ssd-workshop-*
               - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/ssd-workshop-*
               - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:ssd-workshop-*
-              - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ssd-workshop/*
+              - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ssd-workshop/apps/*
           - Sid: WorkshopBuckets
             Effect: Allow
             Action: s3:*
@@ -166,7 +170,7 @@ Resources:
               StringEquals: {aws:ResourceTag/project: ssd-workshop}
           - Sid: AccountWideServiceCalls
             Effect: Allow
-            Action: [ecr:GetAuthorizationToken, xray:PutTraceSegments, ecs:ListTasks]
+            Action: [ecr:GetAuthorizationToken, ecs:ListTasks]
             Resource: "*"
           # Ticket 3.21: the AI tasks' Transcribe jobs, in this region only (the AI function's role names its jobs and
           # output: transcripts/ of the media bucket).
@@ -850,6 +854,23 @@ Resources:
             Effect: Deny
             Action: ec2:DescribeVpnConnections
             Resource: "*"
+          # Ticket 3.31: apps' secrets (SSM SecureString under /ssd-workshop/apps/) are read only by the apps' own server
+          # code (3.32), never by the deploy role or the Claude user, which both carry this policy. GetParametersByPath on
+          # a parent path returns every parameter below it, whatever a deny on the child says: denied on every path.
+          - Sid: NoAppSecretReads
+            Effect: Deny
+            Action: ssm:GetParameter*
+            Resource: !Sub arn:aws:ssm:*:${AWS::AccountId}:parameter/ssd-workshop/apps/*
+          - Sid: NoParameterTreeReads
+            Effect: Deny
+            Action: ssm:GetParametersByPath
+            Resource: "*"
+          # Ticket 3.31: and neither may write, label, tag or delete one (-deploy's ssm:* on parameter/ssd-workshop/*
+          # covers apps/*): only the secrets function and Franck's reset and allow-list removal change them.
+          - Sid: NoAppSecretWrites
+            Effect: Deny
+            Action: [ssm:PutParameter, ssm:DeleteParameter*, ssm:LabelParameterVersion, ssm:AddTagsToResource]
+            Resource: !Sub arn:aws:ssm:*:${AWS::AccountId}:parameter/ssd-workshop/apps/*
 
   # Claude's cloud sessions (ticket 2.12, Franck's choice 2026-11-24): reads of the workshop's own
   # resources, Bedrock and test emails, and no deploy rights, so only deploys from main change

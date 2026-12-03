@@ -42,6 +42,8 @@ import {
   APP_EDIT_TOKEN_PUT_ATTRIBUTES,
   APP_EDIT_UPDATE_ATTRIBUTES,
   APP_TOKEN_READ_ATTRIBUTES,
+  APP_SECRET_DATE_ATTRIBUTES,
+  APP_SECRETS_PARAMETER_PATH,
   ATTRIBUTE_LIMITED_RETURN_VALUES,
   BUILD_QUEUE_NAME,
   BUILD_QUEUE_PARTITION,
@@ -73,6 +75,7 @@ import {
   SETTINGS_PARTITION,
   SETTINGS_READ_ATTRIBUTES,
   SETTINGS_UPDATE_ATTRIBUTES,
+  SECRETS_FUNCTION_NAME,
   SIGN_IN_CODE_PUT_ATTRIBUTES,
   SIGN_IN_CODE_FUNCTION_NAME,
   SIGN_IN_VERIFY_EMAIL_UPDATE_ATTRIBUTES,
@@ -189,6 +192,16 @@ export const FACILITATOR_ROUTES = [
   { path: "/api/facilitator/participants/{nickname}/budget", method: HttpMethod.POST },
   { path: "/api/facilitator/participants/{nickname}/flag/approve", method: HttpMethod.POST },
   { path: "/api/facilitator/participants/{nickname}/flag/reject", method: HttpMethod.POST },
+] as const;
+
+/**
+ * Ticket 3.31: the Secrets form's routes, served by their own function (never the conversation function): the caller's
+ * app's secrets, and saving or removing one (the value goes to SSM only).
+ */
+export const SECRETS_ROUTES = [
+  { path: "/api/secrets", method: HttpMethod.GET },
+  { path: "/api/secrets/{name}", method: HttpMethod.PUT },
+  { path: "/api/secrets/{name}", method: HttpMethod.DELETE },
 ] as const;
 
 /** The protected conversation routes (ticket 1.7; history and step from 1.8; spec and approve from 1.9), served by one function. */
@@ -1024,6 +1037,57 @@ export class ApiStack extends Stack {
       });
     }
     for (const route of [...signInCodeRoutes, ...signInVerifyRoutes, ...appDataRoutes, ...appMediaRoutes, ...appAiRoutes]) cfnStage.node.addDependency(route);
+
+    // Ticket 3.31: the Secrets form. Reads sessions, profiles, the conversation and spec versions (GetItem only: which
+    // secrets the spec names), runs the session check, keeps when each secret was set in `APPSECRET#*` (`pk`, `sk`,
+    // `setAt` only; nothing returned), and writes and deletes the values as SSM SecureString parameters under
+    // `/ssd-workshop/apps/`. It may not read a parameter back (no `ssm:GetParameter*`, and the boundary has none), and
+    // needs no KMS right: the AWS-managed key `aws/ssm` lets every principal of the account use it through SSM.
+    const secrets = workshopFunction(this, "Secrets", SECRETS_FUNCTION_NAME, "secrets.ts");
+    secrets.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:GetItem"],
+        resources: [this.table.tableArn],
+        conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["SESSION#*", "PARTICIPANT#*"] } },
+      }),
+    );
+    addSessionCheckRights(secrets, this.table);
+    secrets.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:Query"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_SECRET_DATE_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    secrets.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:PutItem", "dynamodb:DeleteItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_SECRET_DATE_ATTRIBUTES] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      }),
+    );
+    secrets.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["ssm:PutParameter", "ssm:DeleteParameter"],
+        resources: [`arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${APP_SECRETS_PARAMETER_PATH}*`],
+      }),
+    );
+    const secretsIntegration = new HttpLambdaIntegration("SecretsIntegration", secrets, { scopePermissionToRoute: false });
+    for (const route of SECRETS_ROUTES) {
+      this.api.addRoutes({ path: route.path, methods: [route.method], integration: secretsIntegration });
+    }
 
     new CfnOutput(this, "ApiEndpoint", {
       description: "The API's own endpoint (https://<api id>.execute-api.<region>.amazonaws.com)",

@@ -217,6 +217,36 @@ export function parseSpec(markdown: string): ParsedSpec {
   return { title, diagram, diagramCount, sections: sections.map((s) => ({ heading: s.heading, lines: trimBlank(s.lines) })), strayLines };
 }
 
+/** Ticket 3.31: a secret's name, as the spec's "## Secrets" section and the Secrets form use it. */
+export const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** Ticket 3.31: at most this many secrets per app (the first ones the spec lists). */
+export const MAX_SECRETS = 20;
+
+/** One secret a spec names (ticket 3.31): never a value, only the name and what it is for. */
+export interface SpecSecret {
+  name: string;
+  /** What it is for, as the spec says ("" when the line says nothing after the name). */
+  purpose: string;
+}
+
+/**
+ * Ticket 3.31: the secrets the spec's "## Secrets" section names, in order, each once, at most MAX_SECRETS: lines
+ * "- NAME: what it is for" (also with `*`, backticks around the name, or a dash, an en dash or an em dash after it). Lines
+ * whose name breaks SECRET_NAME_PATTERN are skipped. Pure: the page and the secrets function read the same list.
+ */
+export function specSecrets(markdown: string): SpecSecret[] {
+  const section = parseSpec(markdown).sections.find((s) => s.heading.trim().toLowerCase() === "secrets");
+  const found: SpecSecret[] = [];
+  for (const line of section?.lines ?? []) {
+    const match = /^\s*[-*]\s+`?([A-Za-z0-9_]{1,64})`?\s*(?:[:–—-]\s*)?(.*)$/.exec(line);
+    const name = match?.[1] ?? "";
+    if (!SECRET_NAME_PATTERN.test(name) || found.some((s) => s.name === name)) continue;
+    found.push({ name, purpose: (match?.[2] ?? "").trim().slice(0, 300) });
+    if (found.length === MAX_SECRETS) break;
+  }
+  return found;
+}
+
 /**
  * What is wrong with a spec's shape (criterion 1): an empty list when it has a title, exactly one
  * Mermaid flowchart, and the sections "What it does", "Screens" and "Data it keeps", in that order, then
