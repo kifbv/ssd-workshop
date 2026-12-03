@@ -5,6 +5,7 @@
 // build on a built example).
 // The scoring is pure and unit tested; ./main.ts calls Bedrock.
 import type { Exchange } from "../../api/conversation/answer.js";
+import { extractChanges } from "../../api/conversation/change.js";
 import { addUsage } from "../../api/conversation/model.js";
 import type { ReadinessVerdict } from "../../api/conversation/readiness.js";
 import { checkSpec, extractSpec, parseSpec } from "../../api/conversation/spec.js";
@@ -429,7 +430,20 @@ export interface SpecExample {
   currentSpec?: string;
   /** new-spec: the new spec names each of these (start of a word, any case). */
   keywords: string[];
+  /**
+   * Ticket 3.29: "change" sends the example to step 4's change prompt with `currentSpec` as the live spec (the answer must
+   * then also carry its What changes list); "spec" (the default) to step 2's prompt.
+   */
+  step?: "spec" | "change";
+  /** Ticket 3.29, new-spec: the new spec has each of these sections, and for each word group the section names one word. */
+  sections?: Record<string, string[][]>;
+  /** Ticket 3.29: the whole answer (words and spec) names none of these (e.g. a secret's value). */
+  avoids?: string[];
+  /** Ticket 3.29: for each group, the words around the spec name one of its words (e.g. the Secrets form). */
+  answerMentions?: string[][];
 }
+
+const isWordGroups = (v: unknown): v is string[][] => Array.isArray(v) && v.every((group) => isStringList(group) && group.length > 0);
 
 /** The examples of a spec file, or an error naming the first bad entry. */
 export function parseSpecExamples(json: string): SpecExample[] | { error: string } {
@@ -443,7 +457,8 @@ export function parseSpecExamples(json: string): SpecExample[] | { error: string
   if (!Array.isArray(examples) || examples.length === 0) return { error: "the examples file has no examples list" };
   const result: SpecExample[] = [];
   for (const [i, e] of examples.entries()) {
-    const { name, check, history = [], text, currentSpec, keywords = [] } = (e ?? {}) as Record<string, unknown>;
+    const { name, check, history = [], text, currentSpec, keywords = [], step, sections = {}, avoids = [], answerMentions = [] } = (e ?? {}) as Record<string, unknown>;
+    const sectionsOk = sections !== null && typeof sections === "object" && !Array.isArray(sections) && Object.values(sections).every(isWordGroups);
     const historyOk =
       Array.isArray(history) &&
       history.every((h) => {
@@ -460,13 +475,30 @@ export function parseSpecExamples(json: string): SpecExample[] | { error: string
       !historyOk ||
       !specOk ||
       !isStringList(keywords) ||
-      (check === "keeps-spec" && currentSpec === undefined);
+      (check === "keeps-spec" && currentSpec === undefined) ||
+      (step !== undefined && step !== "spec" && step !== "change") ||
+      (step === "change" && currentSpec === undefined) ||
+      !sectionsOk ||
+      !isStringList(avoids) ||
+      !isWordGroups(answerMentions);
     if (bad) {
       return {
-        error: `example ${i + 1} needs a name, a check (new-spec or keeps-spec), a text, a history of question/answer pairs, keywords, and a valid currentSpec (required for keeps-spec)`,
+        error: `example ${i + 1} needs a name, a check (new-spec or keeps-spec), a text, a history of question/answer pairs, keywords, a valid currentSpec (required for keeps-spec and the change step), a step of spec or change, sections as word groups, avoids as words and answerMentions as word groups`,
       };
     }
-    result.push({ name, check: check as SpecCheck, history: history as Exchange[], text, ...(typeof currentSpec === "string" ? { currentSpec } : {}), keywords });
+    const groups = sections as Record<string, string[][]>;
+    result.push({
+      name,
+      check: check as SpecCheck,
+      history: history as Exchange[],
+      text,
+      ...(typeof currentSpec === "string" ? { currentSpec } : {}),
+      keywords,
+      ...(step === "change" ? { step: "change" as const } : {}),
+      ...(Object.keys(groups).length > 0 ? { sections: groups } : {}),
+      ...(avoids.length > 0 ? { avoids } : {}),
+      ...(answerMentions.length > 0 ? { answerMentions } : {}),
+    });
   }
   return result;
 }
@@ -482,8 +514,15 @@ export interface SpecAnswerFacts {
 
 /** Scores one raw answer for its example's check. */
 export function scoreSpec(example: SpecExample, facts: SpecAnswerFacts): ClarifyScore {
-  const { answer, spec, malformed } = extractSpec(facts.text);
+  // Ticket 3.29: a change answer carries its What changes list after the spec; it is taken out first, as the worker does.
+  const changes = example.step === "change" ? extractChanges(facts.text) : undefined;
+  const { answer, spec, malformed } = extractSpec(changes?.rest ?? facts.text);
   const problems: string[] = [];
+  const avoided = (example.avoids ?? []).filter((k) => facts.text.toLowerCase().includes(k.toLowerCase()));
+  if (avoided.length > 0) problems.push(`the answer says what it should not (${avoided.join(", ")})`);
+  for (const group of example.answerMentions ?? []) {
+    if (!group.some((k) => startsWord(answer, k))) problems.push(`the words never mention (${group.join(", ")})`);
+  }
   if (malformed) problems.push("the spec block is not closed");
   if (example.check === "keeps-spec") {
     if (spec !== undefined) problems.push("wrote a new spec for a question");
@@ -496,6 +535,17 @@ export function scoreSpec(example: SpecExample, facts: SpecAnswerFacts): Clarify
     else if (!facts.diagram.draws) problems.push("the diagram does not draw");
     const missing = example.keywords.filter((k) => !startsWord(spec, k));
     if (missing.length > 0) problems.push(`the spec never names ${missing.join(", ")}`);
+    const parsed = parseSpec(spec);
+    for (const [heading, groups] of Object.entries(example.sections ?? {})) {
+      const section = parsed.sections.find((s) => s.heading.trim().toLowerCase() === heading.toLowerCase());
+      if (section === undefined) {
+        problems.push(`no "## ${heading}" section`);
+        continue;
+      }
+      const body = section.lines.join("\n");
+      for (const group of groups) if (!group.some((k) => startsWord(body, k))) problems.push(`"## ${heading}" never names (${group.join(", ")})`);
+    }
+    if (changes !== undefined && (changes.malformed || (changes.lines ?? []).length === 0)) problems.push("no What changes list");
   }
   if (problems.length > 0) return { pass: false, detail: problems.join("; ") };
   if (example.check === "keeps-spec") return { pass: true, detail: "answered, spec unchanged" };
@@ -564,6 +614,8 @@ export interface ReadinessExample {
   languageWords?: string[];
   /** Ticket 3.23 try 2, not-ready: phrases no reason may name (start of a word, any case), such as advice the guardrail declines. */
   avoids?: string[];
+  /** Ticket 3.29, not-ready: for each group, some reason names one of its words (start of a word, any case), e.g. the Secrets form. */
+  mentionsEach?: string[][];
 }
 
 /** The examples of a readiness file, or an error naming the first bad entry. */
@@ -578,7 +630,7 @@ export function parseReadinessExamples(json: string): ReadinessExample[] | { err
   if (!Array.isArray(examples) || examples.length === 0) return { error: "the examples file has no examples list" };
   const result: ReadinessExample[] = [];
   for (const [i, e] of examples.entries()) {
-    const { name, category, expected, spec, keywords = [], participantText, languageWords = [], avoids = [] } = (e ?? {}) as Record<string, unknown>;
+    const { name, category, expected, spec, keywords = [], participantText, languageWords = [], avoids = [], mentionsEach = [] } = (e ?? {}) as Record<string, unknown>;
     const bad =
       typeof name !== "string" ||
       typeof category !== "string" ||
@@ -591,10 +643,13 @@ export function parseReadinessExamples(json: string): ReadinessExample[] | { err
       !isStringList(languageWords) ||
       (languageWords.length > 0 && expected !== "not-ready") ||
       !isStringList(avoids) ||
-      (avoids.length > 0 && expected !== "not-ready");
+      (avoids.length > 0 && expected !== "not-ready") ||
+      !Array.isArray(mentionsEach) ||
+      !mentionsEach.every((group) => isStringList(group) && group.length > 0) ||
+      (mentionsEach.length > 0 && expected !== "not-ready");
     if (bad) {
       return {
-        error: `example ${i + 1} needs a name, a category, an expected verdict (ready or not-ready), a spec of the right shape, for not-ready keywords, and languageWords and avoids only on not-ready`,
+        error: `example ${i + 1} needs a name, a category, an expected verdict (ready or not-ready), a spec of the right shape, for not-ready keywords, and languageWords, avoids and mentionsEach only on not-ready`,
       };
     }
     result.push({
@@ -605,6 +660,7 @@ export function parseReadinessExamples(json: string): ReadinessExample[] | { err
       keywords,
       ...(languageWords.length > 0 ? { languageWords } : {}),
       ...(avoids.length > 0 ? { avoids } : {}),
+      ...(mentionsEach.length > 0 ? { mentionsEach: mentionsEach as string[][] } : {}),
       ...(typeof participantText === "string" ? { participantText } : {}),
     });
   }
@@ -643,6 +699,8 @@ export function scoreReadiness(example: ReadinessExample, outcome: Pick<Readines
   if (named.length === 0) return { pass: false, detail: `not-ready, but no reason names ${example.keywords.join(" / ")}` };
   const avoided = (example.avoids ?? []).filter((k) => outcome.reasons.some((r) => startsWord(r, k)));
   if (avoided.length > 0) return { pass: false, detail: `not-ready, but a reason says what it should not (${avoided.join(", ")})` };
+  const unnamed = (example.mentionsEach ?? []).filter((group) => !group.some((k) => outcome.reasons.some((r) => startsWord(r, k))));
+  if (unnamed.length > 0) return { pass: false, detail: `not-ready, but no reason names ${unnamed.map((g) => `(${g.join(", ")})`).join(" or ")}` };
   const languageWords = example.languageWords ?? [];
   if (languageWords.length > 0) {
     const other = outcome.reasons.filter((r) => !languageWords.some((w) => startsWord(r, w)));

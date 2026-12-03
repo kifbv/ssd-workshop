@@ -43,6 +43,16 @@ describe("specView and specBlocks", () => {
       { kind: "paragraph", text: "after" },
     ]);
   });
+
+  it("ticket 3.29 criterion 7: shows the optional Look, Server and Secrets sections like the others, in order", () => {
+    const optional = `${SPEC}\n\n## Look\n- Background: a photo of the Pyrénées.\n\n## Server\nEvery Monday the workshop emails the **week's** total.\n\n## Secrets\n- STRAVA_KEY: to read your runs.`;
+    expect(specView(optional).sections.slice(3)).toEqual([
+      { heading: "Look", blocks: [{ kind: "list", items: ["Background: a photo of the Pyrénées."] }] },
+      { heading: "Server", blocks: [{ kind: "paragraph", text: "Every Monday the workshop emails the week's total." }] },
+      { heading: "Secrets", blocks: [{ kind: "list", items: ["STRAVA_KEY: to read your runs."] }] },
+    ]);
+    expect(specView(optional).sections.map((s) => s.heading)).toEqual(["What it does", "Screens", "Data it keeps", "Look", "Server", "Secrets"]);
+  });
 });
 
 describe("API answers", () => {

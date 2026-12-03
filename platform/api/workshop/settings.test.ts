@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   budgetFor,
   CAP_NAMES,
+  CAP_RANGES,
+  changeLimitReached,
   DEFAULT_SETTINGS,
+  NO_CHANGE_LIMIT,
   limitsFromItem,
   parseCaps,
   PARTICIPANT_LIMIT_ATTRIBUTES,
@@ -13,10 +16,25 @@ import { CHANGE_BUILD_REQUEST, changeBuildFailedText, changeBuildingText, change
 const VALID = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15 };
 
 describe("workshop settings (ticket 3.2)", () => {
-  it("defaults to $5, 5 change requests, 15 builds at once and Stop off", () => {
-    expect(DEFAULT_SETTINGS).toEqual({ aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
+  it("WHEN no admin setting is stored THEN the budget is $10 and change requests are not limited by count (ticket 3.29 criterion 8; was $5 and 5)", () => {
+    expect(DEFAULT_SETTINGS).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: NO_CHANGE_LIMIT, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
+    expect(NO_CHANGE_LIMIT).toBe(0);
+    expect(settingsFromItem(undefined)).toMatchObject({ aiBudgetUsd: 10, changeRequestsPerPerson: 0 });
+    // No count stops a change: only the dollar budget does.
+    for (const used of [0, 5, 20, 1000]) expect(changeLimitReached(used, settingsFromItem(undefined).changeRequestsPerPerson)).toBe(false);
+    expect(budgetFor(settingsFromItem(undefined), { extraBudget: 0 })).toBe(10);
     expect(Object.isFrozen(DEFAULT_SETTINGS)).toBe(true);
     expect(CAP_NAMES).toEqual(["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce"]);
+  });
+
+  it("still lets a facilitator cap change requests: 1 to 20 is a limit, 0 is none (ticket 3.29)", () => {
+    expect(changeLimitReached(4, 5)).toBe(false);
+    expect(changeLimitReached(5, 5)).toBe(true);
+    expect(changeLimitReached(6, 5)).toBe(true);
+    expect(changeLimitReached(0, 1)).toBe(false);
+    expect(changeLimitReached(1, 1)).toBe(true);
+    expect(changeLimitReached(99, 0)).toBe(false);
+    expect(CAP_RANGES.changeRequestsPerPerson).toEqual({ min: 0, max: 20, whole: true });
   });
 
   it("reads a missing item as the defaults, and each missing or out-of-range value as its default", () => {
@@ -84,7 +102,7 @@ describe("workshop settings (ticket 3.2)", () => {
   });
 
   it("gives a participant the workshop's budget plus their extra budget, in cents", () => {
-    expect(budgetFor(DEFAULT_SETTINGS, { extraBudget: 0 })).toBe(5);
+    expect(budgetFor(DEFAULT_SETTINGS, { extraBudget: 0 })).toBe(10);
     expect(budgetFor({ aiBudgetUsd: 5.1 }, { extraBudget: 0.2 })).toBe(5.3);
   });
 });

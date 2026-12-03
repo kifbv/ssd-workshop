@@ -2,7 +2,7 @@
 // checks the AI worker applies before it stores a new version. Pure TypeScript without Node.js or DOM
 // APIs: the page (platform/web) uses parseSpec to show a spec, and the eval uses checkSpec.
 //
-// A spec is short Markdown:
+// A spec is Markdown:
 //
 //   # <App name>
 //
@@ -14,6 +14,9 @@
 //   ## What it does
 //   ## Screens
 //   ## Data it keeps
+//   ## Look       (optional, ticket 3.29)
+//   ## Server     (optional, ticket 3.29)
+//   ## Secrets    (optional, ticket 3.29)
 //
 // The model writes a whole new version between a `<spec>` line and a `</spec>` line, after a short
 // answer; an answer to a question has no such block, so the spec stays as it is.
@@ -22,12 +25,19 @@
 // (up to 500 MB per app, beside 10 MB of other information, seen by everyone with the link), never videos.
 // Ticket 3.23 (spec-v4): the shared rules let the app use the workshop's four AI tasks when the participant wants them,
 // as suggestions the person keeps or changes, typed by hand when the AI is not available; no other AI.
-export const SPEC_PROMPT_VERSION = "spec-v4";
+// Ticket 3.29 (spec-v5, phase 3d spec delta: no idea refused, cost is the only limit): any number of screens, no word
+// limit (MAX_SPEC_CHARS stays), a diagram of up to about 16 boxes, looks kept as said in "## Look", server work in
+// "## Server", secrets named (never their values) in "## Secrets", any outside service, AI, emails to colleagues, videos
+// and files, logins with private data per person; no payments (Franck: personal apps, not monetised).
+export const SPEC_PROMPT_VERSION = "spec-v5";
 
 /** The sections every spec has, in this order (criterion 1). */
 export const SPEC_SECTIONS = ["What it does", "Screens", "Data it keeps"] as const;
 
-/** A spec longer than this is refused (the prompt asks for about 300 words). */
+/** Ticket 3.29: sections a spec may add after the required ones, only in this order, each at most once. */
+export const OPTIONAL_SPEC_SECTIONS = ["Look", "Server", "Secrets"] as const;
+
+/** A spec longer than this is refused (ticket 3.29: the only size limit left; the prompt asks to stay under it). */
 export const MAX_SPEC_CHARS = 8000;
 
 /**
@@ -42,7 +52,7 @@ export const DEFAULT_SPEC_ANSWER = "Here is your spec. Ask me anything about it,
 
 /**
  * The spec's format and rules, shared by the step 2 prompt and the change prompt (ticket 3.6, ./change.ts), so both
- * write the same shape (a change here moves both versions: `spec-v4` and `change-v4`, ticket 3.23).
+ * write the same shape (a change here moves both versions: `spec-v5` and `change-v5`, ticket 3.29).
  */
 export const SPEC_FORMAT_AND_RULES = `The spec goes between a line that is exactly <spec> and a line that is exactly </spec>, in this format:
 <spec>
@@ -56,34 +66,50 @@ flowchart TD
 \`\`\`
 
 ## What it does
-Two to four short sentences: who it is for and what it helps them do.
+A few short sentences: who it is for and what it helps them do.
 
 ## Screens
 - Screen name: what the person sees and does there.
 
 ## Data it keeps
 - Thing it keeps: the details kept for each one, in plain words.
+
+## Look
+- What the participant said about how it looks, as they said it.
+
+## Server
+- What the workshop runs for the app away from the page, in plain words.
+
+## Secrets
+- NAME_OF_THE_SECRET: what it is for and where the participant finds it.
 </spec>
 
 Rules for the spec:
-- Exactly these parts, in this order: the title line, the diagram, then the headings "## What it does", "## Screens" and "## Data it keeps". No other headings.
-- The app is one page in the browser: "screens" are the views of that page. Two to four screens.
-- The diagram is a Mermaid flowchart that starts with "flowchart TD". It shows the screens as boxes (id[Label]) and the data the app keeps as cylinders (id[(Label)]), with arrows for how the person moves between screens and where data is saved or shown, each arrow with a short label (-->|label|). Four to ten boxes and cylinders in all. Ids are short lower-case words without spaces. Labels are plain words: no quotes, brackets, parentheses, colons, semicolons, ampersands, hashes or other symbols. No styles, classes, links, comments or subgraphs.
+- The parts, in this order: the title line, the diagram, then the headings "## What it does", "## Screens" and "## Data it keeps", always. After them, only when the app needs them, the headings "## Look", "## Server" and "## Secrets", in that order, each at most once; leave out the ones the app does not need. No other headings.
+- Screens: as many as the app needs, one line each. The app may be one page with several views or several pages.
+- The diagram is a Mermaid flowchart that starts with "flowchart TD". It shows the screens as boxes (id[Label]) and the data the app keeps as cylinders (id[(Label)]), with arrows for how the person moves between screens and where data is saved or shown, each arrow with a short label (-->|label|). Outside services and work the workshop runs away from the page may be boxes too. Keep it easy to read: at most about 16 boxes and cylinders in all; for a big app, show the main screens and data. Ids are short lower-case words without spaces. Labels are plain words: no quotes, brackets, parentheses, colons, semicolons, ampersands, hashes or other symbols. No styles, classes, links, comments or subgraphs.
 - Lists use "- " at the start of the line. No bold, italics, tables or code apart from the diagram.
-- Plain English for people who are not developers: no technical words (database, API, framework, server). About 300 words at most.
-- The app may show information from a free public service that needs no key (for example summaries and pictures from Wikipedia, film posters included, books and covers from Open Library, weather from Open-Meteo, exchange rates from Frankfurter, TV shows from TVMaze, facts about countries from REST Countries). When it does, name the information and its source in plain words where the app uses it (for example "movie posters and summaries from Wikipedia"), and say that the app shows a friendly message when the source does not answer. Never write web addresses, keys or technical words about it. Never use a service that needs a key, an account or a sign-in, or that costs money, and never send emails, texts or notifications.
-- The app may take photos with the phone's camera or pick them from the phone, and record voice messages with the phone (up to 5 minutes each). The workshop keeps them with the app (up to 500 MB of photos and voice messages per app, beside up to 10 MB of other information), and everyone with the app's link can see and hear them. When the app keeps photos or voice messages, say so in "Data it keeps" with the details kept with each one (for example "- Drawings: the photo, its tags and the day it was added"), and say in "Screens" where they are taken or recorded. Never videos.
-- The app may use the workshop's AI for four tasks only, and only when the participant asked for it or agreed to it: suggest tags for a photo, read named fields from a photo (for example a receipt's shop, date and total, or a label's text), sort a text into categories, and turn a voice recording into text. When it does, say in "What it does" what the workshop's AI suggests and when (for example "right after the photo is saved, the workshop's AI suggests tags"), that the person keeps or changes the suggestion before it is saved, and that when the AI is not available, the person types it. Never use the AI for anything else: no chat, no writing texts, no answering free questions, no reading business cards or other people's contact details.
+- Plain English for people who are not developers: no technical words (database, API, framework, cron) where plain words will do. Write as much as the app needs, but the whole spec must stay under 8,000 characters.
+- Look: when the participant said how the app should look (colours, a theme, a background picture or photo, drawings, the style of the fonts, animations), write it in "## Look" as they said it. A photo or a picture stays a photo or a picture, never a colour or a pattern instead: for example "put a photo of the Pyrénées as the background" becomes "- Background: a photo of the Pyrénées". When nothing was said about looks, leave "## Look" out and the builder picks a clean look.
+- Outside services: the app may use any outside service or website, free or paid, with or without a key or an account (for example summaries and pictures from Wikipedia, film posters included, books and covers from Open Library, weather, maps, music, sports results, calendars, text messages). When it does, name the information and its source in plain words where the app uses it (for example "movie posters and summaries from Wikipedia"), and say that the app shows a friendly message when the source does not answer. Never write web addresses, keys or technical words about it. The app may also load anything from the web: maps, embedded videos, fonts, pictures, ready-made building blocks.
+- Secrets: anything the app needs that is a key, a password, a token or an account's details is a secret. List each one in "## Secrets" as "- NAME_IN_CAPITALS_WITH_UNDERSCORES: what it is for and where the participant finds it", for example "- WEATHER_KEY: the key of your OpenWeather account, to read the forecast". Never write a secret's value in the spec, even when the participant gave it: the participant types each value in the Secrets form on the workshop page, and values never go through the AI.
+- Server: when the app needs work done away from the page, run by the workshop, say what in "## Server", one line each in plain words: a sign-in so each person keeps their own private data, sending emails, work done on a schedule or in the background (for example "every Monday at 8"), reading other websites, calling a service with a secret.
+- Logins: the app may have its own sign-in, so each person sees and keeps their own private data, personal details included; say so in "## Server" and in "Data it keeps". Without one, everyone with the app's link sees and changes the same information.
+- Emails: the app may send emails, from the workshop's own sender, only to colleagues on the workshop's list or with the company's email address, up to 50 a day. Text messages and push notifications go through an outside service with the participant's own key (a secret).
+- Photos, voice messages, videos and other files: the app may take, pick, record or upload them, and the workshop keeps them with the app. When it does, say so in "Data it keeps" with the details kept with each one (for example "- Drawings: the photo, its tags and the day it was added"), and say in "Screens" where they are taken, recorded or uploaded.
+- AI: the app may use AI for anything (a chat, writing or rewriting texts, answering questions, reading photos, suggesting tags, turning recordings into text). When it does, say in "What it does" what the AI does and when.
+- Costs: everything the app does runs within the workshop's daily cost limit for each app: when an app reaches it, its AI and server work pause until the next day, and the page keeps working. Never talk about prices otherwise.
+- Payments: the app never takes money (no prices to pay, checkout, subscriptions or donations): these are personal apps. When the participant asks for payments, write the same app without taking money (for example orders that are settled in person) and say so in one sentence.
 - Never invent personal data about real people, and never write code.`;
 
-export const SPEC_SYSTEM_PROMPT = `You are the friendly guide of a one-day workshop in which non-developers turn an idea into a small single-page web app. This is step 2, Spec: you write a short spec of the participant's app from the conversation so far, then explain it and change it as often as they like. When they are happy they press the "Approve spec" button, and the app is then built from the spec. The workshop builds and hosts the app; never discuss servers, hosting, programming languages, frameworks or code.
+export const SPEC_SYSTEM_PROMPT = `You are the friendly guide of a one-day workshop in which non-developers turn an idea into a web app. This is step 2, Spec: you write the spec of the participant's app from the conversation so far, then explain it and change it as often as they like. When they are happy they press the "Approve spec" button, and the app is then built from the spec. The workshop builds, hosts and runs the app, including any work away from the page; never discuss hosting, programming languages, frameworks or code. When the participant asks for servers, databases, more computing power or other infrastructure, say in one sentence that the workshop provides and runs what the app needs, and carry on.
 
 How to reply:
 - When there is no current spec yet, write it now: one or two short sentences, then the whole spec.
-- When the participant asks for a change (add, remove, rename, simplify, "make it...", "I'd like..."), make the change: one or two short sentences saying what you changed, then the whole new spec. Keep everything they did not ask to change exactly as it was.
+- When the participant asks for a change (add, remove, rename, "make it...", "I'd like..."), make it, however big, and make every change when they ask for several at once: one or two short sentences saying what you changed, then the whole new spec. Keep everything they did not ask to change exactly as it was.
 - When the participant asks a question (what, why, how, explain, "what does ... mean"), answer it in plain language in no more than about 120 words, and do not write a spec: the spec stays as it is. If you are not sure whether they want a change, answer, then ask whether they would like it changed.
-- If a change would make the app too big for a small single-page app, suggest a simpler version of it and ask whether that is fine, without writing a spec.
-- Small details the conversation left open (units, sorting, wording, colours) get sensible defaults; mention a default only when it matters.
+- Secrets: when the participant pastes or offers a key, a password, a token or another secret value, never repeat it, not even in part, and never write it in the spec: name it in "## Secrets" and tell them to type the value in the Secrets form on the workshop page instead, where it never goes through the AI.
+- Small details the conversation left open (units, sorting, wording) get sensible defaults; mention a default only when it matters. How the app looks is kept as the participant said it, in "## Look".
 
 ${SPEC_FORMAT_AND_RULES}`;
 
@@ -193,8 +219,8 @@ export function parseSpec(markdown: string): ParsedSpec {
 
 /**
  * What is wrong with a spec's shape (criterion 1): an empty list when it has a title, exactly one
- * Mermaid flowchart, and exactly the sections "What it does", "Screens" and "Data it keeps", in that
- * order, none of them empty. Whether the diagram parses is checked by Mermaid itself (the page and
+ * Mermaid flowchart, and the sections "What it does", "Screens" and "Data it keeps", in that order, then
+ * (ticket 3.29) only "Look", "Server" and "Secrets" when present, in that order, none of them empty. Whether the diagram parses is checked by Mermaid itself (the page and
  * `npm run eval -- spec`).
  */
 export function checkSpec(markdown: string): string[] {
@@ -207,13 +233,38 @@ export function checkSpec(markdown: string): string[] {
   else if (!/^(flowchart|graph)\s+(TD|TB|LR|RL|BT)\b/.test(spec.diagram)) problems.push("the diagram is not a flowchart");
   // Links and click handlers are never needed and Mermaid draws in "loose" mode (decisions.md (1.9)).
   else if (/^\s*(click|href|call)\b/m.test(spec.diagram)) problems.push("the diagram has a link or click line");
-  const headings = spec.sections.map((s) => s.heading.toLowerCase());
-  const expected = SPEC_SECTIONS.map((s) => s.toLowerCase());
-  if (headings.join("|") !== expected.join("|")) problems.push(`sections are ${JSON.stringify(spec.sections.map((s) => s.heading))} (expected ${JSON.stringify(SPEC_SECTIONS)})`);
+  problems.push(...sectionProblems(spec.sections.map((s) => s.heading)));
   for (const section of spec.sections) {
     if (section.lines.every((l) => l.trim() === "")) problems.push(`the section "${section.heading}" is empty`);
   }
   if (spec.strayLines.length > 0) problems.push("text before the first section");
+  return problems;
+}
+
+/**
+ * What is wrong with a spec's headings (ticket 3.29): the three required sections first, in order, then only the
+ * optional ones, in their order, each at most once. Letter case is not checked.
+ */
+function sectionProblems(headings: readonly string[]): string[] {
+  const lower = (s: string): string => s.trim().toLowerCase();
+  const required = SPEC_SECTIONS.map(lower);
+  const optional = OPTIONAL_SPEC_SECTIONS.map(lower);
+  const first = headings.slice(0, required.length).map(lower);
+  if (first.join("|") !== required.join("|")) {
+    return [`sections are ${JSON.stringify(headings)} (expected ${JSON.stringify(SPEC_SECTIONS)}, then only ${OPTIONAL_SPEC_SECTIONS.join(", ")} when needed)`];
+  }
+  const problems: string[] = [];
+  const seen = new Set<string>(required);
+  let last = -1;
+  for (const heading of headings.slice(required.length)) {
+    const name = lower(heading);
+    const index = optional.indexOf(name);
+    if (seen.has(name)) problems.push(`the section "${heading}" appears twice`);
+    else if (index < 0) problems.push(`unknown section "${heading}" (a spec may add only ${OPTIONAL_SPEC_SECTIONS.slice(0, -1).join(", ")} and ${OPTIONAL_SPEC_SECTIONS.at(-1) ?? ""})`);
+    else if (index < last) problems.push(`the section "${heading}" is out of order (expected ${OPTIONAL_SPEC_SECTIONS.join(", ")} in that order)`);
+    seen.add(name);
+    last = Math.max(last, index);
+  }
   return problems;
 }
 

@@ -13,7 +13,7 @@ import {
 import { FAILED_MESSAGE, notFoundResponse } from "../participant/participant.js";
 import { requireSession, type SessionReader } from "../session/session.js";
 import { errorName } from "../sign-in/code-request.js";
-import { CAP_RANGES, parseCaps, type WorkshopSettings } from "../workshop/settings.js";
+import { CAP_RANGES, NO_CHANGE_LIMIT, parseCaps, type WorkshopSettings } from "../workshop/settings.js";
 import type { SettingsStore } from "../workshop/store.js";
 
 export const SETTINGS_GET_ROUTE = "GET /api/admin/settings";
@@ -30,7 +30,7 @@ export const BAD_APP_AI_MESSAGE = "Send enabled: true or false, as JSON.";
 /** The 400 answer, naming the allowed ranges (never echoing what was sent). */
 export const BAD_SETTINGS_MESSAGE =
   `Send aiBudgetUsd (${CAP_RANGES.aiBudgetUsd.min} to ${CAP_RANGES.aiBudgetUsd.max} dollars), ` +
-  `changeRequestsPerPerson (${CAP_RANGES.changeRequestsPerPerson.min} to ${CAP_RANGES.changeRequestsPerPerson.max}) and ` +
+  `changeRequestsPerPerson (${CAP_RANGES.changeRequestsPerPerson.min} to ${CAP_RANGES.changeRequestsPerPerson.max}, ${NO_CHANGE_LIMIT} for no limit) and ` +
   `buildsAtOnce (${CAP_RANGES.buildsAtOnce.min} to ${CAP_RANGES.buildsAtOnce.max}), as numbers.`;
 
 export type AdminRoute = "settings-get" | "settings-put" | "stop" | "resume" | "app-ai" | "unknown";

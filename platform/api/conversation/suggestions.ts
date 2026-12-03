@@ -2,11 +2,13 @@
 // its spec, which step 4 shows as buttons that fill the change box (ticket 3.8). One model call on the live spec alone,
 // strict JSON; anything else is unreadable and nothing is stored (the next page load asks again later). Pure TypeScript:
 // the worker, `npm run eval -- suggestions` and the tests share it.
+// Ticket 3.29 (suggestions-v2, phase 3d spec delta): any change that fits the app, a login, emails, an outside service, AI
+// or a new look included; still never payments (Franck: personal apps) and never personal data about real people.
 import type { TokenUsage } from "../types.js";
 import { usageOf, type ModelClient, type ModelRequest } from "./model.js";
 import { withoutTags } from "./tags.js";
 
-export const SUGGESTIONS_PROMPT_VERSION = "suggestions-v1";
+export const SUGGESTIONS_PROMPT_VERSION = "suggestions-v2";
 export const SUGGESTIONS_MAX_TOKENS = 400;
 /** Exactly this many suggestions are stored. */
 export const SUGGESTION_COUNT = 3;
@@ -15,13 +17,13 @@ export const SUGGESTION_MAX_CHARS = 80;
 /** A spec longer than this is not sent (specs are refused above 8000 characters when written). */
 const MAX_SPEC_TEXT = 12_000;
 
-export const SUGGESTIONS_SYSTEM_PROMPT = `You suggest changes for a small app in a one-day workshop. Non-developers described the app in a short spec; it was built and is now live. Next, the participant can ask for a few small changes in plain English, and a coding AI changes the app to match. You never talk to the participant directly: you return three suggestions as strict JSON.
+export const SUGGESTIONS_SYSTEM_PROMPT = `You suggest changes for an app in a one-day workshop. Non-developers described the app in a spec; it was built and is now live. Next, the participant can ask for any changes in plain words, and a coding AI changes the app to match. You never talk to the participant directly: you return three suggestions as strict JSON.
 
 Each suggestion:
-- is one small change that fits this app and makes it nicer or more useful: a new detail shown, a total, a filter, a sort, a simple chart drawn in the page, a reminder text, a colour theme, an extra field, an undo;
+- is one change that fits this app and makes it nicer or more useful, of any kind: a new detail shown, a total, a filter, a chart, a new screen, a new look or a background photo, a sign-in so each person keeps their own data, a weekly email to the team, information from an outside service, help from AI, a reminder on a schedule;
 - is written as the participant would ask for it, starting with a verb, for example "Add a weekly total to the home screen";
 - is at most 60 characters, plain words, no quotes, no technical words;
-- can be built in the same single page: never a login or accounts, payments, a service that needs a key, an account or money, sending emails, texts or notifications, sharing to social media, AI or chat, a server or programs running in the background, or uploads of large files;
+- never takes money (no prices, payments, subscriptions or donations): these are personal apps;
 - never asks for personal data about real people.
 
 The three suggestions are different from each other and do not repeat what the app already does.

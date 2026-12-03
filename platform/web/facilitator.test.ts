@@ -611,7 +611,7 @@ function fakeAdminApi() {
         return typeof value !== "number" || value < min || value > max || (whole && !Number.isInteger(value));
       });
       if (invalid.length > 0) {
-        return { status: 400, body: { message: "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20) and buildsAtOnce (1 to 30), as numbers.", invalid } };
+        return { status: 400, body: { message: "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20, 0 for no limit) and buildsAtOnce (1 to 30), as numbers.", invalid } };
       }
       admin.caps = { aiBudgetUsd: Math.round((sent["aiBudgetUsd"] as number) * 100) / 100, changeRequestsPerPerson: sent["changeRequestsPerPerson"] as number, buildsAtOnce: sent["buildsAtOnce"] as number };
       return body();

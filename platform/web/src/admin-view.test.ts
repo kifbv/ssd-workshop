@@ -59,7 +59,7 @@ describe("admin view (ticket 3.12)", () => {
     expect(stateText(true)).toMatch(/^Workshop paused/);
     expect(stateText(false)).toBe(ADMIN_TEXTS.workshopRunning);
     expect(capErrorText("aiBudgetUsd")).toBe("Enter an amount from $0 to $50.");
-    expect(capErrorText("changeRequestsPerPerson")).toBe("Enter a whole number from 0 to 20.");
+    expect(capErrorText("changeRequestsPerPerson")).toBe("Enter a whole number from 0 to 20 (0 for no limit).");
     expect(capErrorText("buildsAtOnce")).toBe("Enter a whole number from 1 to 30.");
   });
 });

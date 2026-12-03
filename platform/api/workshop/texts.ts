@@ -1,7 +1,7 @@
 // Every participant-facing text of phase 3 (ticket 3.2), in one place so the API, the workers and the pages say the
 // same thing (wording from docs/phases/phase-3.md). Plain text only: pages set it with `textContent`. No text here
 // names an amount spent, another participant or an email address.
-import { CAP_RANGES } from "./settings.js";
+import { CAP_RANGES, NO_CHANGE_LIMIT } from "./settings.js";
 
 export const PHASE_3_TEXTS = {
   /** Ticket 3.3: spend at or over the budget plus extra budget; no AI call is made. */
@@ -23,9 +23,9 @@ export const PHASE_3_TEXTS = {
   /** Ticket 3.9 try 2: SPEC.md (cleaned) is longer than the 8,000 characters every stored spec keeps to (checkSpec). */
   specTooLongForPlatform:
     "Your repository's SPEC.md is longer than 8,000 characters, the most the workshop can build from. Make it shorter, then press Rebuild from my repository again. Your live app stays as it is.",
-  /** Ticket 3.9 try 2: SPEC.md lacks the spec's shape (title, one flowchart diagram, the three sections; checkSpec). */
+  /** Ticket 3.9 try 2: SPEC.md lacks the spec's shape (title, one flowchart diagram, the three sections, ticket 3.29's optional three; checkSpec). */
   specWrongShape:
-    "Your repository's SPEC.md does not have the shape of a spec, so it was not built. Keep the title line (# App name), one Mermaid diagram that starts with flowchart TD, then the headings ## What it does, ## Screens and ## Data it keeps, in this order and with nothing else. Fix it, then press Rebuild from my repository again. Your live app stays as it is.",
+    "Your repository's SPEC.md does not have the shape of a spec, so it was not built. Keep the title line (# App name), one Mermaid diagram that starts with flowchart TD, then the headings ## What it does, ## Screens and ## Data it keeps, in this order, and after them only ## Look, ## Server and ## Secrets when needed, in that order. Fix it, then press Rebuild from my repository again. Your live app stays as it is.",
   /** Ticket 3.9: GitHub (or the platform's GitHub App) could not be used. */
   repositoryUnavailable: "Your repository could not be read just now. Please press Rebuild from my repository again in a minute.",
   /** Ticket 3.9: the guardrail or the readiness check gave no answer (a model error, a time limit). */
@@ -44,7 +44,7 @@ export const PHASE_3_TEXTS = {
     "Your spec is longer than 8,000 characters, the most the workshop can build from. Make it shorter, then press Rebuild with my edits again. Your live app stays as it is.",
   /** Ticket 3.15: the edited text lacks the spec's shape (checkSpec). */
   editWrongShape:
-    "Your edited spec does not have the shape of a spec, so it was not built. Keep the title line (# App name), one Mermaid diagram that starts with flowchart TD, then the headings ## What it does, ## Screens and ## Data it keeps, in this order and with nothing else. Fix it, then press Rebuild with my edits again. Your live app stays as it is.",
+    "Your edited spec does not have the shape of a spec, so it was not built. Keep the title line (# App name), one Mermaid diagram that starts with flowchart TD, then the headings ## What it does, ## Screens and ## Data it keeps, in this order, and after them only ## Look, ## Server and ## Secrets when needed, in that order. Fix it, then press Rebuild with my edits again. Your live app stays as it is.",
   /** Ticket 3.15: the edited text is empty once cleaned (refused by the route). */
   editEmpty: "Your spec is empty. Write your spec in the box, then press Rebuild with my edits.",
   /** Ticket 3.15: the live spec changed since the editor was opened (another tab, a rebuild): 404 from the route. */
@@ -213,6 +213,8 @@ export const ADMIN_TEXTS = {
 export function capErrorText(name: keyof typeof CAP_RANGES): string {
   const range = CAP_RANGES[name];
   if (name === "aiBudgetUsd") return `Enter an amount from $${range.min} to $${range.max}.`;
+  // Ticket 3.29: 0 change requests per person means no limit (the default).
+  if (name === "changeRequestsPerPerson") return `Enter a whole number from ${range.min} to ${range.max} (${NO_CHANGE_LIMIT} for no limit).`;
   return `Enter a whole number from ${range.min} to ${range.max}.`;
 }
 

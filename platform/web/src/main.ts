@@ -74,6 +74,7 @@ import {
   stepFourView,
   type Proposal,
 } from "./live-view.js";
+import { changeLimitReached } from "../../api/workshop/settings.js";
 import type { Conversation } from "./chat.js";
 
 type ScreenName = Screen | "loading";
@@ -1055,7 +1056,7 @@ function stopSuggestionsReread(): void {
 
 function rereadForSuggestions(): void {
   const missing = (stepFour.suggestions?.length ?? 0) === 0;
-  const left = stepFour.changeRequestsUsed === undefined || stepFour.changeRequestsPerPerson === undefined || stepFour.changeRequestsUsed < stepFour.changeRequestsPerPerson;
+  const left = stepFour.changeRequestsUsed === undefined || stepFour.changeRequestsPerPerson === undefined || !changeLimitReached(stepFour.changeRequestsUsed, stepFour.changeRequestsPerPerson);
   if (!missing || !left || current !== "live" || suggestionsTimer !== undefined || suggestionsRereads >= SUGGESTIONS_REREADS) return;
   suggestionsTimer = window.setTimeout(() => {
     suggestionsTimer = undefined;

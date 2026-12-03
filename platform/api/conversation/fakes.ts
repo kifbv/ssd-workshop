@@ -5,7 +5,7 @@
 import type { AttributeValue } from "@aws-sdk/client-dynamodb";
 import { FakeTable } from "../fakes.js";
 import type { BudgetFacts } from "../workshop/budget.js";
-import { limitsFromItem, settingsFromItem, type WorkshopSettings } from "../workshop/settings.js";
+import { changeLimitReached, limitsFromItem, settingsFromItem, type WorkshopSettings } from "../workshop/settings.js";
 import type { BuildStatus, ConversationState, MessageStatus, ReplyKind, Step, TokenUsage } from "../types.js";
 import type { Exchange } from "./answer.js";
 import type { ModelClient, ModelReply, ModelRequest } from "./model.js";
@@ -127,6 +127,12 @@ function withoutInFlight(c: FakeConversation): FakeConversation {
   delete copy.pendingSince;
   return copy;
 }
+
+/**
+ * Ticket 3.29: the caps the phase 3 tests were written against ($5 a person, 5 change requests), now set by a facilitator
+ * since the defaults became $10 and no limit on changes by count. Tests of those caps' behaviour store this item.
+ */
+export const FIVE_AND_FIVE: Readonly<Record<string, AttributeValue>> = Object.freeze({ aiBudgetUsd: { N: "5" }, changeRequestsPerPerson: { N: "5" } });
 
 export class FakeConversationTable extends FakeTable implements ConversationStore {
   /** Participant messages by participant id, then message id. */
@@ -552,7 +558,7 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     if (outcome.kind === "ready") {
       const used = profile?.changeRequestsUsed;
       if (profile?.step !== "building") return false;
-      if (!((used === undefined && outcome.used === 0) || used === outcome.used) || outcome.used >= outcome.cap) return false;
+      if (!((used === undefined && outcome.used === 0) || used === outcome.used) || changeLimitReached(outcome.used, outcome.cap)) return false;
       const previous = this.builds.get(outcome.previousBuildId)?.status;
       if (previous !== "live" && previous !== "failed") return false;
       if (this.builds.has(outcome.build.buildId)) return false;
@@ -605,7 +611,7 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     if (outcome.kind === "ready") {
       const used = profile?.changeRequestsUsed;
       if (profile?.step !== "building") return false;
-      if (!((used === undefined && outcome.used === 0) || used === outcome.used) || outcome.used >= outcome.cap) return false;
+      if (!((used === undefined && outcome.used === 0) || used === outcome.used) || changeLimitReached(outcome.used, outcome.cap)) return false;
       const previous = this.builds.get(outcome.previousBuildId)?.status;
       if (previous !== "live" && previous !== "failed") return false;
       if (this.builds.has(outcome.build.buildId)) return false;

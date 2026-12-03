@@ -464,7 +464,7 @@ export interface LaunchItem extends Keyed {
 
 /**
  * The workshop's settings (ticket 3.2), one item at `SETTINGS` / `SETTINGS`, written only by the admin function
- * (`SETTINGS_UPDATE_ATTRIBUTES` in infra/lib/config.ts). Missing values read as the defaults ($5, 5, 15, Stop off;
+ * (`SETTINGS_UPDATE_ATTRIBUTES` in infra/lib/config.ts). Missing values read as the defaults ($10, no change limit, 15, Stop off;
  * `settingsFromItem` in workshop/settings.ts).
  */
 export interface SettingsItem extends Keyed {

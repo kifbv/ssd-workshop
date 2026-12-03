@@ -142,7 +142,7 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
     expect(body["viewer"]).toEqual({ role: "facilitator", group: "red" });
     expect(body["stopped"]).toBe(false);
     const [ada, cy, bob] = rows(res);
-    expect(must(ada)).toMatchObject({ nickname: "Ada", group: "blue", step: "clarify", build: null, paused: false, spentUsd: expect.any(Number) as number, budgetUsd: 5, changeRequestsUsed: 0, changeRequestsPerPerson: 5 });
+    expect(must(ada)).toMatchObject({ nickname: "Ada", group: "blue", step: "clarify", build: null, paused: false, spentUsd: expect.any(Number) as number, budgetUsd: 10, changeRequestsUsed: 0, changeRequestsPerPerson: 0 });
     expect(must(ada).flags).toHaveLength(1);
     expect(must(must(ada).flags[0]).text).toContain("An app that tells my colleagues which pills to take");
     expect(cy).toMatchObject({ nickname: null, group: "blue", step: "nickname" });
@@ -154,10 +154,10 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
       minutesInStep: 20,
       build: { status: "building", kind: "change", changeNumber: 1, stuck: true, minutesBuilding: 18, retryRequested: false },
       spentUsd: 1.23,
-      budgetUsd: 7,
+      budgetUsd: 12,
       extraBudgetUsd: 2,
       changeRequestsUsed: 1,
-      changeRequestsPerPerson: 5,
+      changeRequestsPerPerson: 0,
       paused: true,
       flags: [],
     });
@@ -422,11 +422,11 @@ describe("facilitator actions (ticket 3.10)", () => {
     const s = setup();
     const first = await s.call(action(BUDGET_ROUTE, "Ada", FACILITATOR, JSON.stringify({ dollars: 1000, amount: 1000 })));
     expect(first.statusCode).toBe(200);
-    expect(json(first)).toEqual({ message: FACILITATOR_TEXTS.budgetAdded, extraBudgetUsd: 2, budgetUsd: 7 });
-    expect(json(await s.call(action(BUDGET_ROUTE, "Ada", ADMIN, "not json")))).toMatchObject({ extraBudgetUsd: 4, budgetUsd: 9 });
+    expect(json(first)).toEqual({ message: FACILITATOR_TEXTS.budgetAdded, extraBudgetUsd: 2, budgetUsd: 12 });
+    expect(json(await s.call(action(BUDGET_ROUTE, "Ada", ADMIN, "not json")))).toMatchObject({ extraBudgetUsd: 4, budgetUsd: 14 });
     await Promise.all([s.call(action(BUDGET_ROUTE, "Ada")), s.call(action(BUDGET_ROUTE, "Ada"))]);
     expect(s.table.profiles.get("p-ada")?.extraBudget).toBe(8);
-    expect(must(rows(await s.call(list()))[0])).toMatchObject({ extraBudgetUsd: 8, budgetUsd: 13 });
+    expect(must(rows(await s.call(list()))[0])).toMatchObject({ extraBudgetUsd: 8, budgetUsd: 18 });
   });
 
   it("criterion 4 (the route): WHEN Retry is pressed on a failed build or one building for over 15 minutes THEN a Retry request is stored for the launcher; otherwise 409 and nothing is stored", async () => {

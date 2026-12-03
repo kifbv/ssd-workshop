@@ -22,6 +22,7 @@ import {
   checkSpec,
   DEFAULT_SPEC_ANSWER,
   extractSpec,
+  OPTIONAL_SPEC_SECTIONS,
   parseSpec,
   SPEC_FORMAT_AND_RULES,
   SPEC_PROMPT_VERSION,
@@ -87,13 +88,42 @@ describe("the spec format (criterion 1)", () => {
     expect(checkSpec(SPEC_V1.replace("flowchart TD", "sequenceDiagram"))).toContain("the diagram is not a flowchart");
     expect(checkSpec(SPEC_V1.replace("## Screens", "## Pages")).join()).toContain("sections are");
     expect(checkSpec(SPEC_V1.replace("## Data it keeps\n- Runs: date, distance in km and time.", "## Data it keeps\n"))).toContain('the section "Data it keeps" is empty');
-    expect(checkSpec(`${SPEC_V1}\n\n## Extra\nmore`).join()).toContain("sections are");
+    expect(checkSpec(`${SPEC_V1}\n\n## Extra\nmore`).join()).toContain('unknown section "Extra"');
     expect(checkSpec(SPEC_V1.replace("# Run log", "# Run log\nSome words before the sections."))).toContain("text before the first section");
     expect(checkSpec(SPEC_V1.replace(/```\n\n## What/, "\n## What")).join()).toContain("Mermaid diagrams");
     expect(checkSpec(SPEC_V1 + "x".repeat(8000))).toContain("longer than 8000 characters");
     for (const line of ["click home href \"https://example.com\"", "  click home callback", "href home \"x\"", "call home()"]) {
       expect(checkSpec(SPEC_V1.replace("flowchart TD", `flowchart TD\n${line}`))).toContain("the diagram has a link or click line");
     }
+  });
+
+  it("accepts the optional Look, Server and Secrets sections after Data it keeps, in that order (ticket 3.29 criterion 1)", () => {
+    expect(OPTIONAL_SPEC_SECTIONS).toEqual(["Look", "Server", "Secrets"]);
+    const look = "## Look\n- Background: a photo of the Pyrénées.";
+    const server = "## Server\n- Every Monday at 8 the workshop sends the week's runs by email.";
+    const secrets = "## Secrets\n- STRAVA_KEY: the key of your Strava account, to read your runs.";
+    for (const extra of [[look], [server], [secrets], [look, server], [look, secrets], [server, secrets], [look, server, secrets]]) {
+      expect(checkSpec(`${SPEC_V1}\n\n${extra.join("\n\n")}`)).toEqual([]);
+    }
+    expect(parseSpec(`${SPEC_V1}\n\n${look}\n\n${secrets}`).sections.map((s) => s.heading)).toEqual(["What it does", "Screens", "Data it keeps", "Look", "Secrets"]);
+    // Any letter case, as for the three required sections.
+    expect(checkSpec(`${SPEC_V1}\n\n## look\n- Dark theme.`)).toEqual([]);
+  });
+
+  it("names an optional section out of order, twice, unknown, empty or before the required ones (ticket 3.29 criterion 1)", () => {
+    const look = "## Look\n- Background: a photo of the Pyrénées.";
+    const server = "## Server\n- Every Monday the workshop sends an email.";
+    const secrets = "## Secrets\n- STRAVA_KEY: to read your runs.";
+    expect(checkSpec(`${SPEC_V1}\n\n${secrets}\n\n${look}`)).toContain('the section "Look" is out of order (expected Look, Server, Secrets in that order)');
+    expect(checkSpec(`${SPEC_V1}\n\n${server}\n\n${look}`)).toContain('the section "Look" is out of order (expected Look, Server, Secrets in that order)');
+    expect(checkSpec(`${SPEC_V1}\n\n${look}\n\n${look}`)).toContain('the section "Look" appears twice');
+    expect(checkSpec(`${SPEC_V1}\n\n${look}\n\n## Screens\n- Another: more.`)).toContain('the section "Screens" appears twice');
+    expect(checkSpec(`${SPEC_V1}\n\n## Extra\nmore`)).toContain('unknown section "Extra" (a spec may add only Look, Server and Secrets)');
+    expect(checkSpec(`${SPEC_V1}\n\n## Look\n`)).toContain('the section "Look" is empty');
+    // The optional sections never come before the three required ones.
+    const early = SPEC_V1.replace("## What it does", `${look}\n\n## What it does`);
+    expect(checkSpec(early).join()).toContain("sections are");
+    expect(checkSpec(SPEC_V1.replace("## Data it keeps", `${look}\n\n## Data it keeps`)).join()).toContain("sections are");
   });
 
   it("splits an answer into its words and the spec block, and spots a cut-off block", () => {
@@ -106,7 +136,7 @@ describe("the spec format (criterion 1)", () => {
   });
 
   it("asks for the format, the diagram and question-versus-change in the prompt, with the current spec", () => {
-    expect(SPEC_PROMPT_VERSION).toBe("spec-v4");
+    expect(SPEC_PROMPT_VERSION).toBe("spec-v5");
     // Ticket 2.14: an outside source is named in plain words, never with an address or a key.
     expect(SPEC_SYSTEM_PROMPT).toContain('name the information and its source in plain words where the app uses it (for example "movie posters and summaries from Wikipedia")');
     expect(SPEC_SYSTEM_PROMPT).toContain("Never write web addresses, keys or technical words about it.");
@@ -117,22 +147,40 @@ describe("the spec format (criterion 1)", () => {
     expect(specSystemPrompt(SPEC_V1)).toContain(`<current_spec>\n${SPEC_V1}\n</current_spec>`);
   });
 
-  it("lets the spec keep photos and voice messages, never videos (spec-v3, ticket 3.20)", () => {
-    expect(SPEC_FORMAT_AND_RULES).toContain("The app may take photos with the phone's camera or pick them from the phone, and record voice messages with the phone (up to 5 minutes each)");
-    expect(SPEC_FORMAT_AND_RULES).toContain("up to 500 MB of photos and voice messages per app, beside up to 10 MB of other information");
-    expect(SPEC_FORMAT_AND_RULES).toContain("everyone with the app's link can see and hear them");
+  it("lets the spec keep photos, voice messages, videos and other files (spec-v5, ticket 3.29; was spec-v3's never videos)", () => {
+    expect(SPEC_FORMAT_AND_RULES).toContain("Photos, voice messages, videos and other files: the app may take, pick, record or upload them, and the workshop keeps them with the app");
     expect(SPEC_FORMAT_AND_RULES).toContain('say so in "Data it keeps"');
-    expect(SPEC_FORMAT_AND_RULES).toContain("Never videos");
+    expect(SPEC_FORMAT_AND_RULES).not.toContain("Never videos");
     expect(SPEC_SYSTEM_PROMPT.endsWith(SPEC_FORMAT_AND_RULES)).toBe(true);
   });
 
-  it("lets the spec use the workshop's four AI tasks when the participant wants them, shown for the person to keep or change (spec-v4, ticket 3.23)", () => {
-    expect(SPEC_FORMAT_AND_RULES).toContain(
-      "The app may use the workshop's AI for four tasks only, and only when the participant asked for it or agreed to it: suggest tags for a photo, read named fields from a photo (for example a receipt's shop, date and total, or a label's text), sort a text into categories, and turn a voice recording into text",
-    );
-    expect(SPEC_FORMAT_AND_RULES).toContain("the person keeps or changes the suggestion before it is saved");
-    expect(SPEC_FORMAT_AND_RULES).toContain("when the AI is not available, the person types it");
-    expect(SPEC_FORMAT_AND_RULES).toContain("Never use the AI for anything else: no chat, no writing texts, no answering free questions, no reading business cards or other people's contact details");
+  it("lets the spec use AI for anything, outside services with secrets named but never written, server work, logins and emails (spec-v5, ticket 3.29)", () => {
+    expect(SPEC_FORMAT_AND_RULES).toContain("AI: the app may use AI for anything (a chat, writing or rewriting texts, answering questions, reading photos");
+    expect(SPEC_FORMAT_AND_RULES).not.toContain("four tasks only");
+    expect(SPEC_FORMAT_AND_RULES).toContain("the app may use any outside service or website, free or paid, with or without a key or an account");
+    expect(SPEC_FORMAT_AND_RULES).toContain('List each one in "## Secrets" as "- NAME_IN_CAPITALS_WITH_UNDERSCORES: what it is for');
+    expect(SPEC_FORMAT_AND_RULES).toContain("Never write a secret's value in the spec, even when the participant gave it: the participant types each value in the Secrets form on the workshop page");
+    expect(SPEC_SYSTEM_PROMPT).toContain("never repeat it, not even in part, and never write it in the spec");
+    expect(SPEC_FORMAT_AND_RULES).toContain('say what in "## Server"');
+    expect(SPEC_FORMAT_AND_RULES).toContain("the app may have its own sign-in, so each person sees and keeps their own private data");
+    expect(SPEC_FORMAT_AND_RULES).toContain("only to colleagues on the workshop's list or with the company's email address, up to 50 a day");
+    expect(SPEC_FORMAT_AND_RULES).toContain("The app may also load anything from the web");
+    // No idea limits left but payments (Franck): the same app without taking money.
+    expect(SPEC_FORMAT_AND_RULES).toContain("Payments: the app never takes money");
+    expect(SPEC_FORMAT_AND_RULES).toContain("write the same app without taking money");
+    expect(SPEC_FORMAT_AND_RULES).toContain("Never invent personal data about real people");
+    for (const gone of ["Two to four screens", "About 300 words", "Four to ten boxes", "never send emails", "needs no key"]) expect(SPEC_FORMAT_AND_RULES).not.toContain(gone);
+    expect(SPEC_FORMAT_AND_RULES).toContain("at most about 16 boxes and cylinders");
+    expect(SPEC_FORMAT_AND_RULES).toContain("the whole spec must stay under 8,000 characters");
+  });
+
+  it("keeps looks as the participant said them, a photo staying a photo (spec-v5, ticket 3.29: pierrel's background)", () => {
+    expect(SPEC_FORMAT_AND_RULES).toContain('write it in "## Look" as they said it');
+    expect(SPEC_FORMAT_AND_RULES).toContain("A photo or a picture stays a photo or a picture, never a colour or a pattern instead");
+    expect(SPEC_FORMAT_AND_RULES).toContain('"- Background: a photo of the Pyrénées"');
+    expect(SPEC_SYSTEM_PROMPT).toContain('How the app looks is kept as the participant said it, in "## Look"');
+    expect(SPEC_SYSTEM_PROMPT).not.toContain("too big");
+    expect(SPEC_SYSTEM_PROMPT).toContain("make every change when they ask for several at once");
   });
 
   it("reads a step 2 answer: a checked new spec, the words alone, or an error", () => {
@@ -147,7 +195,7 @@ describe("the spec format (criterion 1)", () => {
   it("sends the spec prompt with the current spec and a larger token limit", async () => {
     const model = new FakeModel([{ text: "Screens are views.", inputTokens: 5, outputTokens: 5 }]);
     const answer = await answerMessage(model, "spec", [{ question: "a run log", answer: "Who for?" }], "What is a screen?", undefined, SPEC_V1);
-    expect(answer).toMatchObject({ text: "Screens are views.", promptVersion: "spec-v4", offersSpec: false, historyCount: 2 });
+    expect(answer).toMatchObject({ text: "Screens are views.", promptVersion: "spec-v5", offersSpec: false, historyCount: 2 });
     expect(answer.spec).toBeUndefined();
     expect(model.requests[0]).toMatchObject({ maxTokens: SPEC_MAX_TOKENS, system: specSystemPrompt(SPEC_V1) });
   });
@@ -247,7 +295,7 @@ describe("criterion 1 and 2: the spec is written, explained and changed", () => 
     expect(request.messages.map((m) => m.text)).toEqual(["a run log for me", "Who is it for?", WRITE_SPEC_REQUEST]);
     expect(s.model.requests).toHaveLength(5);
     expect(s.table.specs.get("me-1")).toEqual([{ version: 1, text: SPEC_V1, messageId: id, createdAt: expect.any(String) as unknown }]);
-    expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ text: "Here is your spec.", specVersion: 1, promptVersion: "spec-v4" });
+    expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ text: "Here is your spec.", specVersion: 1, promptVersion: "spec-v5" });
     // The spec is never kept in the reply's text, so it never goes back to the model as history.
     expect(s.table.replies.get("me-1")?.get(id)?.text).not.toContain("flowchart");
 

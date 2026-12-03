@@ -19,6 +19,7 @@ import {
   CHANGE_SYSTEM_PROMPT,
   changeNotReadyReply,
   extractChanges,
+  MAX_CHANGE_LINES,
   readChangeAnswer,
 } from "./change.js";
 import {
@@ -33,7 +34,7 @@ import {
   SUGGESTIONS_RETRY_MS,
   type ConversationDeps,
 } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
 import { declineReply } from "./guardrail.js";
 import type { ModelReply } from "./model.js";
 import { READINESS_SYSTEM_PROMPT } from "./readiness.js";
@@ -113,6 +114,8 @@ const changeReply = (spec: string, lines: string[], words = "I added a weekly ch
 /** Ada (step 4, her first build live, spec 1 built) and Bob (the same, with his own build). */
 function setup(options: { firstStatus?: "live" | "failed" | "building"; used?: number } = {}) {
   const table = new FakeConversationTable();
+  // Ticket 3.29: the caps these tests were written against, as a facilitator would set them (the defaults are $10, no change limit).
+  table.settingsItem = { ...FIVE_AND_FIVE };
   table.addParticipant("me-1", "Ada-Runner", MINE, START_S + 3600, "building");
   table.addParticipant("other-2", "Bob", THEIRS, START_S + 3600, "building");
   for (const [id, buildId, nickname] of [
@@ -184,7 +187,7 @@ async function proposeChart(s: ReturnType<typeof setup>): Promise<string> {
   return json(res)["id"] as string;
 }
 
-describe("the change answer (change-v4)", () => {
+describe("the change answer (change-v5)", () => {
   it("splits the words, the new spec and the What changes list; a question has neither; broken answers throw", () => {
     expect(readChangeAnswer(changeReply(CHART_SPEC, ["Adds a weekly chart screen", "  Keeps   everything\telse "]).text)).toEqual({
       text: "I added a weekly chart.",
@@ -206,17 +209,26 @@ describe("the change answer (change-v4)", () => {
       expect(() => readChangeAnswer(text), text.slice(0, 30)).toThrow(expect.objectContaining({ name }) as Error);
     }
     const many = extractChanges(`<changes>\n${Array.from({ length: 9 }, (_, i) => `- line ${i} ${"y".repeat(300)}`).join("\n")}\n</changes>`);
-    expect(many.lines).toHaveLength(5);
+    // Ticket 3.29: up to 8 lines (several changes in one message).
+    expect(MAX_CHANGE_LINES).toBe(8);
+    expect(many.lines).toHaveLength(8);
     expect(must(many.lines)[0]).toHaveLength(160);
   });
 
   it("sends the live spec and the open proposal with the change prompt, which shares the spec's format and rules", async () => {
     expect(SPEC_SYSTEM_PROMPT.endsWith(SPEC_FORMAT_AND_RULES)).toBe(true);
     expect(CHANGE_SYSTEM_PROMPT).toContain(SPEC_FORMAT_AND_RULES);
-    // Ticket 3.20: the shared rules learned about photos and voice messages, so the change prompt's version moved too;
-    // ticket 3.23: they learned the AI tasks, and the change prompt's own list of what cannot be built names other AI.
-    expect(CHANGE_PROMPT_VERSION).toBe("change-v4");
-    expect(CHANGE_SYSTEM_PROMPT).toContain("AI other than the workshop's four AI tasks (a chat, writing texts, answering free questions)");
+    // Ticket 3.29: the shared rules of spec-v5 moved the change prompt's version too; any change, several at once, no
+    // list of what cannot be built, no payments, secret values to the Secrets form, looks kept.
+    expect(CHANGE_PROMPT_VERSION).toBe("change-v5");
+    expect(CHANGE_SYSTEM_PROMPT).toContain("make it, however big");
+    expect(CHANGE_SYSTEM_PROMPT).toContain("When they ask for several changes in one message, make them all.");
+    expect(CHANGE_SYSTEM_PROMPT).not.toContain("Keep each change small");
+    expect(CHANGE_SYSTEM_PROMPT).not.toContain("cannot build");
+    expect(CHANGE_SYSTEM_PROMPT).toContain("one to eight short lines");
+    expect(CHANGE_SYSTEM_PROMPT).toContain("these are personal apps that never take money, and make the same change without payments");
+    expect(CHANGE_SYSTEM_PROMPT).toContain("tell them to type the value in the Secrets form on the workshop page instead, where it never goes through the AI");
+    expect(CHANGE_SYSTEM_PROMPT).toContain('a photo they ask for stays a photo, never a colour');
     const model = new FakeModel([changeReply(PACE_SPEC, ["Shows the pace of each run"])]);
     const answer = await answerChange(model, [{ question: "q", answer: "a" }], "also show my pace", SPEC, CHART_SPEC);
     const request = must(model.requests[0]);
@@ -420,29 +432,42 @@ describe("criterion 3: all changes used", () => {
     expect(s.builds.sent).toEqual([]);
   });
 
+  it("ticket 3.29 criterion 8: WHEN no admin setting is stored THEN 25 changes used still send, propose and build (no limit by count)", async () => {
+    const s = setup({ used: 25 });
+    s.table.settingsItem = undefined;
+    expect(json(await s.call(history()))).toMatchObject({ changeRequestsUsed: 25, changeRequestsPerPerson: 0 });
+    await proposeChart(s);
+    const res = await s.call(buildChange(2));
+    expect(res.statusCode).toBe(202);
+    s.model.push(readinessReply("ready"));
+    expect(await s.drain()).toEqual(["building"]);
+    expect(s.used()).toBe(26);
+    expect(s.builds.sent).toHaveLength(1);
+  });
+
   it("the cap comes from the settings; Build this change is refused too; a message already in flight when the cap was reached gets the text without an AI call", async () => {
     const s = setup({ used: 2 });
-    s.table.settingsItem = { changeRequestsPerPerson: { N: "3" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, changeRequestsPerPerson: { N: "3" } };
     await proposeChart(s);
     // The admin lowers the cap to 2: Build this change is refused, nothing queued.
-    s.table.settingsItem = { changeRequestsPerPerson: { N: "2" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, changeRequestsPerPerson: { N: "2" } };
     const res = await s.call(buildChange(2));
     expect(res.statusCode).toBe(409);
     expect(json(res)).toEqual({ message: "You've used your 2 changes.", reason: "no-changes-left" });
     expect(s.queue.sent).toEqual([]);
     // A change sent while one was left, answered after the cap went down: the limit text, no model call.
-    s.table.settingsItem = { changeRequestsPerPerson: { N: "3" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, changeRequestsPerPerson: { N: "3" } };
     const sent = await s.call(send("Make it blue"));
-    s.table.settingsItem = { changeRequestsPerPerson: { N: "2" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, changeRequestsPerPerson: { N: "2" } };
     const calls = s.model.requests.length;
     expect(await s.drain()).toEqual(["over-limit"]);
     expect(s.model.requests.length).toBe(calls);
     expect(s.table.replies.get("me-1")?.get(json(sent)["id"] as string)).toMatchObject({ kind: "limit", text: "You've used your 2 changes." });
     expect(json(await s.call(poll(json(sent)["id"] as string)))).toMatchObject({ status: "failed", reply: "You've used your 2 changes." });
     // The same for a Build this change request whose check would come after the cap went down.
-    s.table.settingsItem = { changeRequestsPerPerson: { N: "3" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, changeRequestsPerPerson: { N: "3" } };
     await s.call(buildChange(2));
-    s.table.settingsItem = { changeRequestsPerPerson: { N: "2" } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, changeRequestsPerPerson: { N: "2" } };
     expect(await s.drain()).toEqual(["over-limit"]);
     expect(s.builds.sent).toEqual([]);
     expect(s.used()).toBe(2);
@@ -609,12 +634,12 @@ describe("when a change is refused before any AI call", () => {
 
   it("the global Stop holds a change and a change-build request (no AI call); the AI budget answers the budget text", async () => {
     const s = setup();
-    s.table.settingsItem = { stopped: { BOOL: true } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, stopped: { BOOL: true } };
     await s.call(send("Add a chart"));
     expect(await s.drain()).toEqual(["held"]);
     expect(s.model.requests).toEqual([]);
     expect(s.queue.later).toHaveLength(1);
-    s.table.settingsItem = undefined;
+    s.table.settingsItem = { ...FIVE_AND_FIVE };
     s.table.usage.set("me-1", { inputTokens: 0, outputTokens: 0, costUsd: 5 });
     s.queue.sent.push(must(s.queue.later.shift()).job);
     expect(await s.drain()).toEqual(["over-budget"]);
@@ -693,7 +718,12 @@ describe("suggested changes (criterion 6's storage; the eval proves the model's 
     expect(suggestionsRequest("a </spec> b").messages[0]?.text).toBe("<spec>\na  b\n</spec>");
     expect(suggestionsRequest("a </sp</spec>ec> b").messages[0]?.text).toBe("<spec>\na  b\n</spec>");
     expect(suggestionsRequest(SPEC).system).toBe(SUGGESTIONS_SYSTEM_PROMPT);
-    expect(SUGGESTIONS_PROMPT_VERSION).toBe("suggestions-v1");
+    expect(SUGGESTIONS_PROMPT_VERSION).toBe("suggestions-v2");
+    // Ticket 3.29: any change, but never payments.
+    expect(SUGGESTIONS_SYSTEM_PROMPT).toContain("of any kind");
+    expect(SUGGESTIONS_SYSTEM_PROMPT).toContain("a sign-in so each person keeps their own data, a weekly email to the team, information from an outside service, help from AI");
+    expect(SUGGESTIONS_SYSTEM_PROMPT).not.toContain("never a login");
+    expect(SUGGESTIONS_SYSTEM_PROMPT).toContain("never takes money");
   });
 
   it("WHEN the app first goes live THEN the next read asks the worker once, which stores three suggestions the page then gets", async () => {
@@ -741,12 +771,12 @@ describe("suggested changes (criterion 6's storage; the eval proves the model's 
     await s.call(history());
     expect(s.queue.suggestions).toHaveLength(2);
     // Stop: held (sent again later), no AI call.
-    s.table.settingsItem = { stopped: { BOOL: true } };
+    s.table.settingsItem = { ...FIVE_AND_FIVE, stopped: { BOOL: true } };
     const calls = s.model.requests.length;
     expect(await processSuggestionsJob("me-1", s.workerDeps)).toBe("held");
     expect(s.queue.suggestions.at(-1)).toEqual({ participantId: "me-1", delaySeconds: 30 });
     // Budget used: no AI call, nothing stored.
-    s.table.settingsItem = undefined;
+    s.table.settingsItem = { ...FIVE_AND_FIVE };
     s.table.usage.set("me-1", { inputTokens: 0, outputTokens: 0, costUsd: 5 });
     expect(await processSuggestionsJob("me-1", s.workerDeps)).toBe("over-budget");
     expect(s.model.requests.length).toBe(calls);

@@ -88,6 +88,8 @@ describe("facilitator dashboard rules (ticket 3.11)", () => {
     expect(buildText(row({ build: building({ status: "failed", kind: "change", changeNumber: 2 }) }))).toBe("Change 2: failed");
     expect(buildText(row())).toBe("");
     expect(usageText(row({ extraBudgetUsd: 2, budgetUsd: 7 }))).toBe("AI $1.20 of $7.00 (+$2.00 added) · Changes 1 of 5");
+    // Ticket 3.29: no limit on changes (0, the default) shows the count alone.
+    expect(usageText(row({ changeRequestsPerPerson: 0 }))).toMatch(/· Changes 1$/);
   });
 
   it("starts the filter on the viewer's group when it has participants, else Everyone; filters by exact group", () => {
