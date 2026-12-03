@@ -12,6 +12,12 @@ Choices made while building that the specification left open. Newest phase first
 - **Spec deltas:** a change to signed-off behaviour is recorded here as ADDED, CHANGED or REMOVED,
   with the date and the pull request.
 
+## Phase 3d: any idea, limited only by cost
+
+- **Direction (Franck, 2026-12-03, project thread):** first "we need to relax the spec rules a lot" (after tester `pierrel`'s background image became a dark colour), then: no blocking of any idea; the only limit is that apps cost no more than X; anything secret or personal an app needs is stored and deployed outside the AI. Brief and questions: `docs/phases/phase-3d.md`.
+- **Answers to the brief (Franck, 2026-12-03 14:03 UTC, project thread):** spec delta yes (no idea refused, cost is the only limit); X = $1 per app per day running cost, $15 per day all apps, $10 build budget per participant; server code per app accepted; guardrail keeps safety refusals only; apps email through the workshop's sender `ssd-workshop@rankly.games` (no own provider); NO payments at all (personal apps, not monetised); apps with logins may keep their users' personal data, deleted after the workshop; apps may load anything and use any outside API. Open: secrets via SSM (asked how), server-code limits (asked what), email recipients.
+- **Spec delta (approved by Franck 2026-12-03):** REMOVED every limit on what an app may do except payments; ADDED server code and schedules per app, a Secrets form whose values never reach the AI, any AI use and any outside resource within the caps, emails through the workshop's sender; CHANGED the guardrail to safety refusals only, and cost (build budget, per-app and all-apps daily caps) as the only limit.
+
 ## Phase 3c: one edit link per app
 
 - **Direction (Franck, 2026-11-27 09:02 UTC, decision card in the project thread):** "One edit link per app" replaces the per-person sign-in to save of 3.24/3.25 (alternatives declined: keep personal sign-in and fix the flow; a separate address per app). Brief and questions: `docs/phases/phase-3c.md`; the spec delta waits for Franck's yes there.
