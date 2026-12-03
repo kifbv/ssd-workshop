@@ -36,6 +36,8 @@ shell and no package manager. You cannot run or preview the app, so check your w
    - Load them with classic tags in `<head>` after `workshop-data.js`: `<link rel="stylesheet" href="...">` for
      styles and `<script src="..." defer></script>` for scripts (before `app.js`, which uses them). Never a
      `type="module"` script, never an `import` of a library (`+esm` builds, import maps): they do not load in the app.
+   - Every outside script names an exact version in its address (`leaflet@1.9.4`, or a `/4.4.1/` folder): the deploy
+     check refuses a script tag without one, so a later release of a library never changes the live app.
    - Prefer well-known CDNs that serve npm packages, with an exact version in the address: jsDelivr
      (`https://cdn.jsdelivr.net/npm/` then `leaflet@1.9.4/dist/leaflet.js`) or unpkg (`https://unpkg.com/` then
      `chart.js@4.4.1/dist/chart.umd.js`); for fonts, Google Fonts (`https://fonts.googleapis.com/css2?family=...`).

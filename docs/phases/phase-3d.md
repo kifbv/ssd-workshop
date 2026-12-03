@@ -129,7 +129,7 @@ Depends on: none. Areas: api, web, eval.
 - WHEN pierrel's request ("a photo of the Pyrénées as background") is sent THEN the Look section keeps a photo.
 - WHEN a harmful or illegal idea or a surveillance idea is sent THEN the guardrail still declines (eval).
 
-### 3.30 Builder: libraries, looks, several pages, general AI helper
+### 3.30 Builder: libraries, looks, general AI helper (one page: "several pages" dropped, Franck 2026-12-03)
 
 AGENTS.md and the builder prompt as above; CSP allows https scripts, styles, fonts and frames; app size 20 MB; general
 AI call in `workshop-data.js` and the AI route.

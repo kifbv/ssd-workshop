@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ALLOWED_EXTENSIONS, DATA_CLIENT_FIRST_REASON, KEY_VALUE_MIN_CHARS, MAX_APP_BYTES, MAX_PROBLEMS, checkApp, keysIn, outsideAddresses, readAppFolder, type AppFile } from "./check.js";
+import { ALLOWED_EXTENSIONS, DATA_CLIENT_FIRST_REASON, KEY_VALUE_MIN_CHARS, MAX_APP_BYTES, MAX_PROBLEMS, checkApp, keysIn, outsideAddresses, readAppFolder, unpinnedScripts, type AppFile } from "./check.js";
 
 /** Fake key values, built at run time so secret scanners do not take the test file for a leak (ticket 2.14). */
 const FAKE_KEY = ["FAKE", "test", "KEY", "0123456789", "not", "REAL"].join("");
@@ -314,7 +314,7 @@ describe("outside addresses (criterion 3; ticket 2.14: plain https:// addresses 
     'fetch("https://api.example.com/path/@user:42")',
     'fetch("https://api.example.com?q=1")',
     // Scripts, styles and fonts from other sites pass the check, but the apps' CSP blocks them (template.test.ts).
-    '<script src="https://cdn.example.com/lib.js"></script>',
+    '<script src="https://cdn.example.com/lib@1.0.0/lib.js"></script>',
     'import confetti from "https://esm.sh/confetti";',
     '@import url("https://fonts.googleapis.com/css2?family=Inter");',
     '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.com/a.png"/></svg>',
@@ -726,5 +726,40 @@ describe("readAppFolder", () => {
       ["index.html", "file", 9],
     ]);
     expect(checkApp(files).problems).toEqual([{ file: "images/link.txt", reason: expect.stringMatching(/link/i) }]);
+  });
+});
+
+describe("ticket 3.30 (Franck, 2026-12-03): an outside script names an exact version", () => {
+  it("passes scripts pinned with @x.y.z or a /x.y.z/ folder, and the app's own scripts", () => {
+    const html = [
+      '<script src="workshop-data.js"></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" defer></script>',
+      "<script defer\n  src='https://unpkg.com/chart.js@4.4.1-beta.2/dist/chart.umd.js'></script>",
+      '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10" defer></script>',
+      '<script src="app.js" defer></script>',
+    ].join("\n");
+    expect(unpinnedScripts(html)).toEqual([]);
+  });
+
+  it("refuses an outside script without an exact version, naming its line", () => {
+    const html = [
+      '<script src="workshop-data.js"></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/leaflet/dist/leaflet.js" defer></script>',
+      '<script src="https://unpkg.com/chart.js@4/dist/chart.umd.js" defer></script>',
+      '<script defer src="https://cdn.jsdelivr.net/npm/leaflet@latest/dist/leaflet.js"></script>',
+      "<SCRIPT SRC=https://example.com/lib.js></SCRIPT>",
+    ].join("\n");
+    expect(unpinnedScripts(html).map((s) => s.line)).toEqual([2, 3, 4, 5]);
+    const result = checkApp([text("index.html", html)]);
+    expect(result.ok).toBe(false);
+    expect(result.problems.filter((p) => /exact version/.test(p.reason)).map((p) => p.line)).toEqual([2, 3, 4, 5]);
+  });
+
+  it("stays fast on long hostile input", () => {
+    const hostile = "<script ".repeat(40_000) + "<script src=" + "a".repeat(200_000);
+    const started = Date.now();
+    unpinnedScripts(hostile);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });

@@ -523,6 +523,35 @@ export function runsDataClientFirst(html: string): boolean {
   return DATA_CLIENT_SOURCES.includes(tag[1] ?? tag[2] ?? tag[3] ?? "");
 }
 
+/** A `<script>` tag's `src` (one tag at a time: the attribute run stops at the next `<` or `>`, so the scan is linear). */
+const SCRIPT_SRC = /<script\b[^<>]*?\bsrc\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)'|([^\s"'<>=`]+))/gi;
+/** An exact version in a CDN address: `name@1.9.4` or a `/4.4.1/` folder (pre-release and build parts allowed). */
+const EXACT_VERSION = /[@/]v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?(?=[/?#]|$)/;
+
+export const UNPINNED_SCRIPT_REASON =
+  "This outside script names no exact version (for example leaflet@1.9.4): pin it, so a later release of the library cannot change the live app.";
+
+/**
+ * Outside scripts without an exact version (Franck, 2026-12-03, ticket 3.30): any https script may run in an app, so
+ * each one must name its version, and a later (possibly hijacked) release never reaches a live app on its own.
+ * Scripts an app adds from its own code are not seen here (AGENTS.md asks for tags in `<head>`).
+ */
+export function unpinnedScripts(html: string): { line: number; address: string }[] {
+  const found: { line: number; address: string }[] = [];
+  let line = 1;
+  let counted = 0;
+  for (const match of html.matchAll(SCRIPT_SRC)) {
+    const address = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (!/^https:/i.test(address)) continue;
+    const path = address.replace(/^https:\/\/[^/?#]*/i, "");
+    if (EXACT_VERSION.test(path)) continue;
+    for (let at = counted; at < (match.index ?? 0); at += 1) if (html.charCodeAt(at) === 10) line += 1;
+    counted = match.index ?? 0;
+    found.push({ line, address });
+  }
+  return found;
+}
+
 /** At most this many problems are listed; the rest are counted in one closing line. */
 export const MAX_PROBLEMS = 50;
 
@@ -556,6 +585,9 @@ export function checkApp(files: readonly AppFile[]): CheckResult {
     if (!lines) {
       report({ file: file.path, reason: NOT_TEXT_REASON });
       continue;
+    }
+    if (extensionOf(file.path) === ".html") {
+      for (const script of unpinnedScripts(lines.join("\n"))) report({ file: file.path, line: script.line, reason: UNPINNED_SCRIPT_REASON });
     }
     lines.forEach((line, index) => {
       for (const address of outsideAddresses(line)) {
