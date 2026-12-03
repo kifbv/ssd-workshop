@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ALLOWED_EXTENSIONS, DATA_CLIENT_FIRST_REASON, KEY_VALUE_MIN_CHARS, MAX_APP_BYTES, MAX_PROBLEMS, checkApp, keysIn, outsideAddresses, readAppFolder, type AppFile } from "./check.js";
+import { ALLOWED_EXTENSIONS, DATA_CLIENT_FIRST_REASON, KEY_VALUE_MIN_CHARS, MAX_APP_BYTES, MAX_PROBLEMS, checkApp, keysIn, outsideAddresses, readAppFolder, unpinnedScripts, type AppFile } from "./check.js";
 
 /** Fake key values, built at run time so secret scanners do not take the test file for a leak (ticket 2.14). */
 const FAKE_KEY = ["FAKE", "test", "KEY", "0123456789", "not", "REAL"].join("");
@@ -313,8 +313,8 @@ describe("outside addresses (criterion 3; ticket 2.14: plain https:// addresses 
     'fetch("https://xn--bcher-kva.example/x")',
     'fetch("https://api.example.com/path/@user:42")',
     'fetch("https://api.example.com?q=1")',
-    // Scripts, styles and fonts from other sites pass the check, but the apps' CSP blocks them (template.test.ts).
-    '<script src="https://cdn.example.com/lib.js"></script>',
+    // Scripts, styles and fonts from other sites pass the address rule (since 3.30 the apps' CSP allows https scripts; an outside script must name an exact version, tested below).
+    '<script src="https://cdn.example.com/lib@1.0.0/lib.js"></script>',
     'import confetti from "https://esm.sh/confetti";',
     '@import url("https://fonts.googleapis.com/css2?family=Inter");',
     '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.com/a.png"/></svg>',
@@ -517,6 +517,43 @@ describe("outside addresses (criterion 3; ticket 2.14: plain https:// addresses 
   });
 });
 
+describe("ticket 3.30 criterion 7: CDN libraries, fonts, tiles and pictures written plainly as https pass; keys still fail", () => {
+  const STAND_IN = ["Zq7Wm4Tx9Ln2", "Kp8Rv3Hs6Jd1", "Fb5Gc0Ye"].join("");
+  it("passes CDN script and stylesheet tags with versions and integrity, Google Fonts, OpenStreetMap tiles and Wikimedia pictures", () => {
+    const page = text(
+      "index.html",
+      [
+        "<!doctype html>",
+        '<script src="workshop-data.js"></script>',
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">',
+        '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lora:wght@400;700&display=swap">',
+        '<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>',
+        '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>',
+        '<script src="app.js" defer></script>',
+        '<iframe src="https://www.openstreetmap.org/export/embed.html?bbox=1,2,3,4" title="Map"></iframe>',
+      ].join("\n"),
+    );
+    const code = text(
+      "app.js",
+      [
+        'L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; <a href=\\"https://www.openstreetmap.org/copyright\\">OpenStreetMap</a>" }).addTo(map);',
+        'const pyrenees = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Pic_du_Midi.jpg/1600px-Pic_du_Midi.jpg";',
+      ].join("\n"),
+    );
+    const css = text("style.css", 'body { background: #223 url("https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Pic_du_Midi.jpg/1600px-Pic_du_Midi.jpg") center / cover; }');
+    expect(checkApp([page, code, css]).problems).toEqual([]);
+  });
+
+  it("still fails a tile address with a {s}. subdomain, an http: library and a key given to a CDN-loaded service", () => {
+    const result = check(
+      text("app.js", ['L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png");', 'const lib = "http://cdn.example.com/lib.js";', `const mapsApiKey = "${STAND_IN}";`].join("\n")),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.problems.map((problem) => problem.line)).toEqual([1, 2, 3]);
+    expect(result.problems[2]?.reason).toMatch(/key/i);
+  });
+});
+
 describe("API keys and tokens (ticket 2.14)", () => {
   const LONG = "a".repeat(KEY_VALUE_MIN_CHARS);
   it.each([
@@ -625,19 +662,24 @@ describe("API keys and tokens (ticket 2.14)", () => {
 describe("size (criterion 4)", () => {
   const big = (path: string, bytes: number): AppFile => ({ path, kind: "file", bytes: new Uint8Array(Math.round(bytes)) });
 
-  it("fails when the files total more than 5 MB, with the size", () => {
-    const result = check(big("a.png", 3 * 1024 * 1024), big("b.png", 2.2 * 1024 * 1024));
+  it("fails when the files total more than 20 MB (ticket 3.30, was 5 MB), with the size", () => {
+    expect(MAX_APP_BYTES).toBe(20 * 1024 * 1024);
+    const result = check(big("a.png", 18 * 1024 * 1024), big("b.png", 2.2 * 1024 * 1024));
     expect(result.ok).toBe(false);
-    expect(result.totalBytes).toBe(INDEX.bytes.length + 3 * 1024 * 1024 + Math.round(2.2 * 1024 * 1024));
-    expect(result.problems).toEqual([{ reason: "The app is 5.2 MB; the limit is 5 MB." }]);
+    expect(result.totalBytes).toBe(INDEX.bytes.length + 18 * 1024 * 1024 + Math.round(2.2 * 1024 * 1024));
+    expect(result.problems).toEqual([{ reason: "The app is 20.2 MB; the limit is 20 MB." }]);
   });
 
-  it("never shows a size over the limit as 5 MB", () => {
+  it("passes an app of 6 MB, over the old limit (ticket 3.30)", () => {
+    expect(check(big("a.png", 6 * 1024 * 1024)).ok).toBe(true);
+  });
+
+  it("never shows a size over the limit as 20 MB", () => {
     const result = check(big("a.png", MAX_APP_BYTES + 1 - INDEX.bytes.length));
-    expect(result.problems).toEqual([{ reason: "The app is 5.1 MB; the limit is 5 MB." }]);
+    expect(result.problems).toEqual([{ reason: "The app is 20.1 MB; the limit is 20 MB." }]);
   });
 
-  it("passes exactly 5 MB", () => {
+  it("passes exactly 20 MB", () => {
     expect(check(big("a.png", MAX_APP_BYTES - INDEX.bytes.length)).ok).toBe(true);
   });
 
@@ -645,15 +687,15 @@ describe("size (criterion 4)", () => {
     const result = check(text("app.js", 'fetch("http://example.com") // api_key=x'), text("run.sh", "x"), big("a.png", MAX_APP_BYTES));
     expect(result.problems).toEqual([
       { file: "run.sh", reason: expect.stringMatching(/not an allowed file type/) },
-      { reason: "The app is 5.1 MB; the limit is 5 MB." },
+      { reason: "The app is 20.1 MB; the limit is 20 MB." },
     ]);
   });
 
   it("answers quickly on an oversized app full of text", () => {
     const started = performance.now();
-    const result = check(text("app.js", '"//a" '.repeat(1_000_000)));
+    const result = check(text("app.js", '"//a" '.repeat(3_600_000)));
     expect(performance.now() - started).toBeLessThan(1000);
-    expect(result.problems).toEqual([{ reason: "The app is 5.7 MB; the limit is 5 MB." }]);
+    expect(result.problems).toEqual([{ reason: "The app is 20.6 MB; the limit is 20 MB." }]);
   });
 
 });
@@ -684,5 +726,51 @@ describe("readAppFolder", () => {
       ["index.html", "file", 9],
     ]);
     expect(checkApp(files).problems).toEqual([{ file: "images/link.txt", reason: expect.stringMatching(/link/i) }]);
+  });
+});
+
+describe("ticket 3.30 (Franck, 2026-12-03): an outside script names an exact version", () => {
+  it("passes scripts pinned with @x.y.z or a /x.y.z/ folder, and the app's own scripts", () => {
+    const html = [
+      '<script src="workshop-data.js"></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" defer></script>',
+      "<script defer\n  src='https://unpkg.com/chart.js@4.4.1-beta.2/dist/chart.umd.js'></script>",
+      '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10" defer></script>',
+      '<script src="app.js" defer></script>',
+    ].join("\n");
+    expect(unpinnedScripts(html)).toEqual([]);
+  });
+
+  it("refuses an outside script without an exact version, naming its line", () => {
+    const html = [
+      '<script src="workshop-data.js"></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/leaflet/dist/leaflet.js" defer></script>',
+      '<script src="https://unpkg.com/chart.js@4/dist/chart.umd.js" defer></script>',
+      '<script defer src="https://cdn.jsdelivr.net/npm/leaflet@latest/dist/leaflet.js"></script>',
+      "<SCRIPT SRC=https://example.com/lib.js></SCRIPT>",
+      '<script data-src="x" src="https://unpkg.com/leaflet/dist/leaflet.js"></script>',
+      '<script title="a>b" src="https://unpkg.com/a/x.js"></script>',
+      '<script src="https://unpkg.com/leaflet/dist/leaflet.js?/1.2.3"></script>',
+      '<script src="https://unpkg.com/leaflet/dist/leaflet.js#@1.2.3"></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/../leaflet/dist/leaflet.js"></script>',
+      '<script src="https://unpkg.com/leaflet/1.2.3/%2e%2e/dist/leaflet.js"></script>',
+    ].join("\n");
+    expect(unpinnedScripts(html).map((s) => s.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    const result = checkApp([text("index.html", html)]);
+    expect(result.ok).toBe(false);
+    expect(result.problems.filter((p) => /exact version/.test(p.reason)).map((p) => p.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
+
+  it("stays fast on long hostile input", () => {
+    const hostiles = [
+      "<script ".repeat(40_000) + "<script src=" + "a".repeat(200_000),
+      '<script "'.repeat(40_000) + "a".repeat(200_000),
+      "<script " + 'a="b" '.repeat(60_000),
+      '<script src="'.repeat(40_000),
+    ];
+    const started = Date.now();
+    for (const hostile of hostiles) unpinnedScripts(hostile);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });

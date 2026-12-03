@@ -25,7 +25,7 @@ import type { ConversationStore, ListedItem, MessageQueue } from "../conversatio
 import { isJsonContentType, jsonResponse, unsupportedMediaTypeResponse, type HttpRequest, type HttpResponse } from "../http.js";
 import { FAILED_MESSAGE, NICKNAME_PATTERN, notFoundResponse } from "../participant/participant.js";
 import { requireSession, type SessionReader } from "../session/session.js";
-import { BUDGET_STEP_USD, STUCK_BUILD_MS } from "../settings.js";
+import { BUDGET_STEP_USD, STUCK_BUILD_MINUTES, STUCK_BUILD_MS } from "../settings.js";
 import { errorName } from "../sign-in/code-request.js";
 import type { BuildStatus, Role } from "../types.js";
 import { budgetFor, toCents, type WorkshopSettings } from "../workshop/settings.js";
@@ -59,7 +59,7 @@ export const CONVERSATION_LOG_LIMIT = 100;
 
 export const FACILITATOR_TEXTS = {
   noBuild: "This participant has no build yet.",
-  notRetryable: "Only a failed build, or one building for over 15 minutes, can be retried.",
+  notRetryable: `Only a failed build, or one building for over ${STUCK_BUILD_MINUTES} minutes, can be retried.`,
   retryRequested: "Retry requested: the build starts again within a minute.",
   noFlag: "No message is waiting for a decision.",
   decidedMeanwhile: "This message was decided meanwhile; nothing changed.",
@@ -173,7 +173,7 @@ export interface ParticipantRow {
     status: BuildStatus;
     kind: "first" | "change";
     changeNumber?: number;
-    /** `building` for over 15 minutes. */
+    /** `building` for over STUCK_BUILD_MS (25 minutes since ticket 3.30). */
     stuck: boolean;
     minutesBuilding?: number;
     /** A Retry was pressed and the launcher has not acted on it yet. */

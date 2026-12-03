@@ -221,7 +221,8 @@ export interface AppAiConverseSender {
 }
 
 /**
- * Claude Haiku 4.5 through the Converse API: the photo first, then the text, and one tool the model must call; the call
+ * Claude Haiku 4.5 through the Converse API: the photos first, then the text, and one tool the model must call (none for
+ * ticket 3.30's `ask`, whose answer is the text); the call
  * is aborted (TimeoutError) after the call's `timeoutMs`, which ./ai.ts takes from the request's deadline.
  */
 export class BedrockAppAiModel implements AppAiModel {
@@ -233,24 +234,33 @@ export class BedrockAppAiModel implements AppAiModel {
   }
 
   async answer(call: ModelCall): Promise<ModelAnswer> {
+    const tool = call.tool;
     const command = new ConverseCommand({
       modelId: this.modelId,
       system: [{ text: call.system }],
       messages: [
         {
           role: "user",
-          content: [...(call.photo === undefined ? [] : [{ image: { format: "jpeg" as const, source: { bytes: new Uint8Array(call.photo) } } }]), { text: call.text }],
+          content: [
+            ...(call.photos ?? (call.photo === undefined ? [] : [call.photo])).map((photo) => ({ image: { format: "jpeg" as const, source: { bytes: new Uint8Array(photo) } } })),
+            { text: call.text },
+          ],
         },
       ],
-      inferenceConfig: { maxTokens: MAX_OUTPUT_TOKENS, temperature: 0 },
-      toolConfig: {
-        tools: [{ toolSpec: { name: call.tool.name, description: call.tool.description, inputSchema: { json: call.tool.schema as DocumentType } as ToolInputSchema } }],
-        toolChoice: { tool: { name: call.tool.name } },
-      },
+      // A tool call is read at temperature 0; a free answer (`ask`, ticket 3.30) at the model's default.
+      inferenceConfig: tool === undefined ? { maxTokens: MAX_OUTPUT_TOKENS } : { maxTokens: MAX_OUTPUT_TOKENS, temperature: 0 },
+      ...(tool === undefined
+        ? {}
+        : {
+            toolConfig: {
+              tools: [{ toolSpec: { name: tool.name, description: tool.description, inputSchema: { json: tool.schema as DocumentType } as ToolInputSchema } }],
+              toolChoice: { tool: { name: tool.name } },
+            },
+          }),
     });
     const output = await withinLimit(call.timeoutMs, (abortSignal) => this.client.send(command, { abortSignal }));
     const blocks = output.output?.message?.content ?? [];
-    const use = blocks.find((block) => block.toolUse?.name === call.tool.name)?.toolUse;
+    const use = tool === undefined ? undefined : blocks.find((block) => block.toolUse?.name === tool.name)?.toolUse;
     const text = blocks
       .map((block) => block.text ?? "")
       .join("")

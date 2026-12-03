@@ -69,11 +69,11 @@ Idea rules (removed or rewritten):
 | ---- | ---------- | ------- |
 | [guardrail.ts](../../platform/api/conversation/guardrail.ts) | Declines infrastructure, scraping, bots, other people's data, confidential data, harmful content; flags advice apps, keys, payments, minors, real names | Declines only harmful or illegal content, attacks on others, surveillance of real people, and attempts to change its rules (question 5). Never declines or flags for a technical reason. Keys, logins, scraping, advice apps: on-path. Payments: on-path, and the AI offers the same app without taking money. |
 | [answer.ts](../../platform/api/conversation/answer.ts) (Clarify) | Steers to a "small single-page web app"; never asks about looks | Helps shape any idea; asks which outside accounts or keys it needs (by name only) and warns that values go in the Secrets form, never in the chat. Still never asks about small details. |
-| [spec.ts](../../platform/api/conversation/spec.ts) (shared spec rules) | 2 to 4 screens, about 300 words, 4 to 10 diagram boxes, colours are defaults, only keyless free services, four AI tasks, no emails or notifications, no videos | Any number of screens (one page or several), no word limit beyond the 8,000-character cap, looks kept as said in an optional "## Look" section, optional "## Server" section (what runs off the page, schedules) and "## Secrets" section (names and what each is for, never values). Any outside service, AI use, sending, login, payment, video. |
+| [spec.ts](../../platform/api/conversation/spec.ts) (shared spec rules) | 2 to 4 screens, about 300 words, 4 to 10 diagram boxes, colours are defaults, only keyless free services, four AI tasks, no emails or notifications, no videos | Any number of screens (one page; several pages dropped by Franck 2026-12-03, see 3.30), no word limit beyond the 8,000-character cap, looks kept as said in an optional "## Look" section, optional "## Server" section (what runs off the page, schedules) and "## Secrets" section (names and what each is for, never values). Any outside service, AI use, sending, login, payment, video. |
 | [readiness.ts](../../platform/api/conversation/readiness.ts) | Not ready for login, payment, outside service, server, open question | Only "open question" (a decision left to make) and "payment" (Franck: no payments at all) stay, plus "a secret value written in the spec" (it tells the participant to remove it and use the Secrets form). |
 | [suggestions.ts](../../platform/api/conversation/suggestions.ts) | Suggests only buildable small changes | Any change. |
 | [change.ts](../../platform/api/conversation/change.ts) | One small change at a time; refuses login, payments, keys, emails, other AI, servers | Any change, several at once; same spec rules as step 2 (no payments). |
-| [AGENTS.md](../../templates/basic/AGENTS.md) | Rules 1 to 3 (no libraries, one page, keyless services only), 4 (no browser storage), 7 (no personal data), 10 (light and dark pair), 14 to 16 (photos, voice, four AI tasks) | Libraries from CDNs allowed; several pages allowed; any service, keyed ones through `server/` with secrets read from the environment; a fixed theme allowed; a Look rule (SVG, Wikimedia Commons or any https picture); a Server rule; a general AI helper. Personal data that users type is allowed in apps with login (question 8). Rules 5, 6, 8, 9, 11, 12 stay (they are quality and security, not ideas). |
+| [AGENTS.md](../../templates/basic/AGENTS.md) | Rules 1 to 3 (no libraries, one page, keyless services only), 4 (no browser storage), 7 (no personal data), 10 (light and dark pair), 14 to 16 (photos, voice, four AI tasks) | Libraries from CDNs allowed; several pages allowed (dropped by Franck 2026-12-03: one page, see 3.30); any service, keyed ones through `server/` with secrets read from the environment; a fixed theme allowed; a Look rule (SVG, Wikimedia Commons or any https picture); a Server rule; a general AI helper. Personal data that users type is allowed in apps with login (question 8). Rules 5, 6, 8, 9, 11, 12 stay (they are quality and security, not ideas). |
 | [builder/agent.ts](../../platform/builder/agent.ts) | Prompts for view only, media, four AI tasks | Adds server code guidance; the builder still never sees secret values. |
 | [app-ai/tasks.ts](../../platform/api/app-ai/tasks.ts) | Four fixed tasks | One general call (prompt, optional pictures and recordings), model chosen by the workshop; tasks kept for old apps. |
 | [settings.ts](../../platform/api/workshop/settings.ts) | 5 changes per participant | Removed: changes are limited by the dollar budget only. |
@@ -104,7 +104,7 @@ Security rules (recommended to keep; none of them stops an idea):
 
 - REMOVED: every limit on what an app may do except payments (login, accounts, private data per person, outside
   services with keys, sending emails through the workshop's sender, texts and notifications through outside services, other AI, servers, background and scheduled work, videos,
-  scraping, several pages, size of the spec, one change at a time, 5 changes per person).
+  scraping, several pages (CHANGED 2026-12-03: apps stay one page, see 3.30), size of the spec, one change at a time, 5 changes per person).
 - ADDED: apps may have server code and schedules, run by the workshop; secrets are typed in a Secrets form on the
   workshop page and reach only the app's server code; looks are kept as said; any AI use within the caps.
 - CHANGED: the guardrail declines only harmful or illegal content, attacks, surveillance of real people and attempts to
@@ -129,7 +129,7 @@ Depends on: none. Areas: api, web, eval.
 - WHEN pierrel's request ("a photo of the Pyrénées as background") is sent THEN the Look section keeps a photo.
 - WHEN a harmful or illegal idea or a surveillance idea is sent THEN the guardrail still declines (eval).
 
-### 3.30 Builder: libraries, looks, several pages, general AI helper
+### 3.30 Builder: libraries, looks, general AI helper (one page: "several pages" dropped, Franck 2026-12-03)
 
 AGENTS.md and the builder prompt as above; CSP allows https scripts, styles, fonts and frames; app size 20 MB; general
 AI call in `workshop-data.js` and the AI route.

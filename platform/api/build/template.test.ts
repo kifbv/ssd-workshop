@@ -47,7 +47,10 @@ describe("the template in a browser under the apps' sandbox (criterion 5)", () =
   let outside: Server;
   let outsideOrigin: string;
   let outsideHits: string[];
-  /** An outside HTTPS service (ticket 2.14): JSON with CORS, an image, and a script, stylesheet and font the CSP must block. */
+  /**
+   * An outside HTTPS service (ticket 2.14): JSON with CORS and an image; since ticket 3.30 also a CDN's library script (which
+   * tries the workshop's cookies and storage), a stylesheet, a font and a page to frame, which the CSP now lets load.
+   */
   let service: Server;
   let serviceOrigin: string;
   let serviceHits: string[];
@@ -82,7 +85,13 @@ describe("the template in a browser under the apps' sandbox (criterion 5)", () =
     const SERVICE_FILES: Record<string, [string, string]> = {
       "/data.json": ["application/json", JSON.stringify({ title: "Casablanca", year: 1942 })],
       "/poster.svg": ["image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"/>'],
-      "/lib.js": ["text/javascript", "window.serviceScriptRan = true;"],
+      "/lib.js": [
+        "text/javascript",
+        `window.serviceScriptRan = true;
+        const tryIt = (read) => { try { return "read: " + String(read()); } catch (error) { return "refused: " + error.name; } };
+        window.libSaw = { origin: window.origin, cookie: tryIt(() => document.cookie), storage: tryIt(() => localStorage.length), session: tryIt(() => sessionStorage.length) };`,
+      ],
+      "/frame.html": ["text/html", "<!doctype html><title>framed</title><p>A video player</p>"],
       "/style.css": ["text/css", "body { margin: 7px; }"],
       "/font.woff2": ["font/woff2", "not really a font"],
     };
@@ -272,7 +281,7 @@ describe("the template in a browser under the apps' sandbox (criterion 5)", () =
     expect(errors).toEqual([]);
   });
 
-  it("ticket 2.14: reads JSON and shows an image from an outside HTTPS service, and blocks its script, stylesheet and font, and an http: fetch", async () => {
+  it("ticket 3.30: reads JSON, shows an image, runs a CDN's library script, loads its stylesheet, font and a framed page from an outside HTTPS service; the script still cannot read the workshop's cookies or storage; an http: fetch stays blocked", async () => {
     store.set("presses", String(STORED));
     await openApp(String(STORED));
     // The CSP's refusals are console errors here, and only they are expected.
@@ -289,9 +298,11 @@ describe("the template in a browser under the apps' sandbox (criterion 5)", () =
       imageSize: string;
       script: string;
       scriptRan: boolean;
+      libSaw: unknown;
       style: string;
       margin: string;
-      font: string;
+      inlineStyle: string;
+      frame: string;
       http: string;
       violations: string[];
     }>(`(async () => {
@@ -314,7 +325,19 @@ describe("the template in a browser under the apps' sandbox (criterion 5)", () =
       link.rel = "stylesheet";
       link.href = service + "/style.css";
       const style = await loaded(link);
-      const font = await new FontFace("Outside", "url(" + service + "/font.woff2)").load().then(() => "loaded", () => "blocked");
+      // A font that is not one fails to decode, but the request is made (the CSP's font-src allows it): served hits show it.
+      await new FontFace("Outside", "url(" + service + "/font.woff2)").load().catch(() => undefined);
+      // Libraries set styles inline: a style attribute and a <style> element apply.
+      const styled = document.createElement("p");
+      styled.setAttribute("style", "letter-spacing: 3px");
+      const sheet = document.createElement("style");
+      sheet.textContent = "p.inline-test { word-spacing: 5px; }";
+      styled.className = "inline-test";
+      document.head.append(sheet);
+      document.body.append(styled);
+      const frame = document.createElement("iframe");
+      frame.src = service + "/frame.html";
+      const framed = await loaded(frame);
       const http = await fetch("${outsideOrigin}/data.json").then(() => "loaded", () => "blocked");
       await new Promise((resolve) => setTimeout(resolve, 100));
       return {
@@ -323,9 +346,11 @@ describe("the template in a browser under the apps' sandbox (criterion 5)", () =
         imageSize: img.naturalWidth + "x" + img.naturalHeight,
         script: scriptOutcome,
         scriptRan: window.serviceScriptRan === true,
+        libSaw: window.libSaw,
         style,
         margin: getComputedStyle(document.body).marginTop,
-        font,
+        inlineStyle: getComputedStyle(styled).letterSpacing + " " + getComputedStyle(styled).wordSpacing,
+        frame: framed,
         http,
         violations,
       };
@@ -334,24 +359,20 @@ describe("the template in a browser under the apps' sandbox (criterion 5)", () =
       data: { title: "Casablanca", year: 1942 },
       image: "loaded",
       imageSize: "2x3",
-      script: "blocked",
-      scriptRan: false,
-      style: "blocked",
-      margin: expect.not.stringMatching(/^7px$/),
-      font: "blocked",
+      script: "loaded",
+      scriptRan: true,
+      // Criterion 4: the library runs in the app's opaque origin, so the workshop's cookies and storage stay out of reach.
+      libSaw: { origin: "null", cookie: "refused: SecurityError", storage: "refused: SecurityError", session: "refused: SecurityError" },
+      style: "loaded",
+      margin: "7px",
+      inlineStyle: "3px 5px",
+      frame: "loaded",
       http: "blocked",
-      violations: ["script-src-elem", "style-src-elem", "font-src", "connect-src"],
+      violations: ["connect-src"],
     });
-    // Only the data and the image reached the service; nothing reached the http: server.
-    expect(serviceHits.sort()).toEqual(["/data.json", "/poster.svg"]);
+    expect(serviceHits.sort()).toEqual(["/data.json", "/font.woff2", "/frame.html", "/lib.js", "/poster.svg", "/style.css"]);
     expect(outsideHits).toEqual([]);
-    expect(refused).toEqual([
-      expect.stringContaining(`Loading the script '${serviceOrigin}/lib.js' violates`),
-      expect.stringContaining(`Loading the stylesheet '${serviceOrigin}/style.css' violates`),
-      expect.stringContaining(`Loading the font '${serviceOrigin}/font.woff2' violates`),
-      expect.stringContaining(`Connecting to '${outsideOrigin}/data.json' violates`),
-      expect.stringContaining("Refused to connect"),
-    ]);
+    expect(refused).toEqual([expect.stringContaining(`Connecting to '${outsideOrigin}/data.json' violates`), expect.stringContaining("Refused to connect")]);
     expect(errors).toEqual([]);
   });
 
@@ -872,7 +893,12 @@ describe("the template's contents", () => {
     const index = { path: "index.html", kind: "file" as const, bytes: new TextEncoder().encode("<!doctype html>") };
     const uses = { path: "app.js", kind: "file" as const, bytes: new TextEncoder().encode(addresses.map((address) => `fetch("${address}");`).join("\n")) };
     expect(checkApp([index, uses]).problems).toEqual([]);
-    expect(agents).toContain("never write a key or token in any file");
+    expect(agents).toContain("Never write a key, a token or a password in any file");
+    // Ticket 3.30: a CDN library's address as AGENTS.md writes it, the OpenStreetMap tiles and a Wikimedia picture pass the check.
+    const cdn = { path: "index.html", kind: "file" as const, bytes: new TextEncoder().encode('<!doctype html><script src="workshop-data.js"></script><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>') };
+    const tiles = { path: "app.js", kind: "file" as const, bytes: new TextEncoder().encode('L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png").addTo(map);') };
+    expect(checkApp([cdn, tiles]).problems).toEqual([]);
+    expect(agents).toContain("This part will work once the workshop can run server code.");
     expect(agents).toContain("show a friendly message in the page");
   });
 

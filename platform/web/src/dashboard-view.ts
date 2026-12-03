@@ -138,7 +138,7 @@ export function listResult(answer: ApiAnswer): ListResult {
   return { kind: "error", message: DASHBOARD_TEXTS.loadFailed };
 }
 
-/** Why a row is highlighted: a failed build, or one in Build for over 15 minutes (the API's `stuck`). */
+/** Why a row is highlighted: a failed build, or one in Build for over 25 minutes (the API's `stuck`, STUCK_BUILD_MS). */
 export function rowAlert(row: Row): "failed" | "stuck" | null {
   if (row.build?.status === "failed") return "failed";
   if (row.build?.stuck === true) return "stuck";

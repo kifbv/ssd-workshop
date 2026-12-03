@@ -19,7 +19,7 @@ import { APPS_CONTENT_SECURITY_POLICY } from "../../../infra/lib/config.js";
 import { APP_AI_PATH, handleAppAiRequest, type ModelCall } from "../app-ai/ai.js";
 import { APP_AI_DAILY_BUDGET_USD, utcDay, WRITER_AI_DAILY_BUDGET_USD, ALL_APPS_AI_DAILY_BUDGET_USD } from "../app-ai/budget.js";
 import { FakeAppAiModel, FakeAppAiStore, FakeMediaReader, FakeTranscriber } from "../app-ai/fakes.js";
-import { MAX_CATEGORIES, MAX_FIELDS, MAX_GIVEN_TAGS, MAX_NAME_CHARACTERS, MAX_TEXT_CHARACTERS } from "../app-ai/tasks.js";
+import { MAX_ASK_PHOTOS, MAX_CATEGORIES, MAX_FIELDS, MAX_GIVEN_TAGS, MAX_NAME_CHARACTERS, MAX_PROMPT_CHARACTERS, MAX_TEXT_CHARACTERS } from "../app-ai/tasks.js";
 import { jpegOfSize, webmOfSize } from "../app-media/fixtures.js";
 import { mediaKey } from "../app-media/media.js";
 import { hashAppToken } from "../app-token/token.js";
@@ -113,6 +113,8 @@ const readBody = (request: IncomingMessage): Promise<string> =>
 
 /** The model's answers, by the tool the route asked for (read-photo's fields come as f1..fn). */
 function answerFor(call: ModelCall) {
+  // Ticket 3.30: ask has no tool; its answer is text (naming how many photos it saw, so the test sees them arrive).
+  if (call.tool === undefined) return { input: undefined, text: `A sunny 42 km ride.\nPhotos seen: ${call.photos?.length ?? 0}`, inputTokens: 900, outputTokens: 20 };
   const input =
     call.tool.name === "suggest_tags"
       ? { tags: ["cat", "drawing"] }
@@ -312,7 +314,7 @@ describe("criterion 1: each AI helper sends the documented request and returns t
       expect(call).toMatchObject({ method: "POST", authorization: `Bearer ${TOKEN}`, contentType: "application/json", origin: "null", status: 200 });
     }
     // The route itself ran each task: the photo went to the model with the photo tasks, the recording to Transcribe.
-    expect(model.calls.map((call) => [call.tool.name, call.photo !== undefined])).toEqual([
+    expect(model.calls.map((call) => [call.tool?.name, call.photo !== undefined])).toEqual([
       ["suggest_tags", true],
       ["pick_tags", true],
       ["give_fields", true],
@@ -328,7 +330,7 @@ describe("criterion 1: each AI helper sends the documented request and returns t
     await openApp();
     const names = (n: number, prefix: string) => JSON.stringify(Array.from({ length: n }, (_, i) => `${prefix}${i + 1}`.padEnd(MAX_NAME_CHARACTERS, "x")));
     model.next = (call) =>
-      call.tool.name === "pick_tags" ? { input: { tags: [] }, text: "", inputTokens: 1, outputTokens: 1 } : call.tool.name === "pick_categories" ? { input: { categories: [] }, text: "", inputTokens: 1, outputTokens: 1 } : { input: { values: { f1: "x" } }, text: "", inputTokens: 1, outputTokens: 1 };
+      call.tool?.name === "pick_tags" ? { input: { tags: [] }, text: "", inputTokens: 1, outputTokens: 1 } : call.tool?.name === "pick_categories" ? { input: { categories: [] }, text: "", inputTokens: 1, outputTokens: 1 } : { input: { values: { f1: "x" } }, text: "", inputTokens: 1, outputTokens: 1 };
     expect(await outcome(`workshopData.ai.tagPhoto(${JSON.stringify(photoAddress())}, ${names(MAX_GIVEN_TAGS, "tag")})`)).toEqual({ value: [] });
     const fields = JSON.stringify(Array.from({ length: MAX_FIELDS }, (_, i) => ({ name: `field ${i + 1}`, type: "text" })));
     const read = await outcome(`workshopData.ai.readPhoto(${JSON.stringify(photoAddress())}, ${fields})`);
@@ -533,6 +535,72 @@ describe("criterion 2: a refusal carries the route's message, and the app shows 
     expect(calls).toEqual([]);
     expect(await page.evaluate<unknown>("workshopData.canSave()")).toBe(false);
     expect(await page.getByRole("button", { name: /sign in/i }).count()).toBe(0);
+    expect(errors).toEqual([]);
+  });
+});
+
+describe("ticket 3.30: workshopData.ask, the general AI helper, against the real route", () => {
+  it("WHEN the app asks with a prompt and photos of this app under the sandbox CSP, after adding a <base> elsewhere THEN the route gets the documented request with the edit link and the text comes back", async () => {
+    await openApp();
+    const elsewhere = await baseElsewhere();
+    const photo = JSON.stringify(photoAddress());
+    expect(await outcome(`workshopData.ask("Summarise today's ride: 42 km, sunny.")`)).toEqual({ value: "A sunny 42 km ride.\nPhotos seen: 0" });
+    expect(await outcome(`workshopData.ask("What is in this photo?", { photos: [${photo}] })`)).toEqual({ value: "A sunny 42 km ride.\nPhotos seen: 1" });
+    // The same function under workshopData.ai, for apps that look for every AI helper there.
+    expect(await outcome(`workshopData.ai.ask("Hello")`)).toEqual({ value: "A sunny 42 km ride.\nPhotos seen: 0" });
+    expect(calls.map((call) => call.body)).toEqual([
+      { task: "ask", prompt: "Summarise today's ride: 42 km, sunny." },
+      { task: "ask", prompt: "What is in this photo?", photos: [`/app-media/${NICKNAME}/${PHOTO_ID}`] },
+      { task: "ask", prompt: "Hello" },
+    ]);
+    for (const call of calls) expect(call).toMatchObject({ method: "POST", authorization: `Bearer ${TOKEN}`, contentType: "application/json", origin: "null", status: 200 });
+    expect(model.calls.map((call) => call.tool)).toEqual([undefined, undefined, undefined]);
+    expect(elsewhere).toEqual([]);
+    expect(await page.evaluate<string[]>("window.violations")).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it("WHEN the prompt or photos are outside the route's limits THEN ask refuses them unsent; at the limits the route accepts them", async () => {
+    await openApp();
+    const photo = JSON.stringify(photoAddress());
+    expect(await outcome(`workshopData.ask("a".repeat(${MAX_PROMPT_CHARACTERS}))`)).toEqual({ value: expect.any(String) as string });
+    expect(await outcome(`workshopData.ask("x", { photos: Array(${MAX_ASK_PHOTOS}).fill(${photo}) })`)).toEqual({ value: expect.any(String) as string });
+    const before = calls.length;
+    const prompt = "Give the AI a request of 1 to 4,000 characters.";
+    const photos = "Give the AI at most 3 photos of this app: { photos: [address, ...] }.";
+    expect(await outcome(`workshopData.ask("a".repeat(${MAX_PROMPT_CHARACTERS + 1}))`)).toEqual({ error: prompt });
+    expect(await outcome(`workshopData.ask("   ")`)).toEqual({ error: prompt });
+    expect(await outcome(`workshopData.ask(42)`)).toEqual({ error: prompt });
+    expect(await outcome(`workshopData.ask("x", { photos: Array(4).fill(${photo}) })`)).toEqual({ error: photos });
+    expect(await outcome(`workshopData.ask("x", { photos: ${photo} })`)).toEqual({ error: photos });
+    expect(await outcome(`workshopData.ask("x", "photos")`)).toEqual({ error: photos });
+    expect(await outcome(`workshopData.ask("x", { photos: ["https://example.org/cat.jpg"] })`)).toEqual({ error: "This is not the address of one of this app's photos or recordings." });
+    expect(calls.length).toBe(before);
+    expect(errors).toEqual([]);
+  });
+
+  it("WHEN the app has no edit link THEN ask fails with \"This link is view only.\" unsent; WHEN AI is off or the day's allowance is spent THEN the route's message comes back", async () => {
+    await openApp("");
+    expect(await outcome(`workshopData.ask("Hello")`)).toEqual({ error: APP_EDIT_LINK_TEXTS.viewOnly });
+    expect(calls).toEqual([]);
+    await page.goto("about:blank");
+    await openApp();
+    allowed.push(LOGGED(503), LOGGED(429));
+    store.settings = { ...store.settings, appAiEnabled: false };
+    expect(await outcome(`workshopData.ask("Hello")`)).toEqual({ error: APP_AI_TEXTS.switchedOff });
+    store.settings = { ...store.settings, appAiEnabled: true };
+    store.apps.set(NICKNAME, { day: utcDay(new Date()), usd: APP_AI_DAILY_BUDGET_USD });
+    expect(await outcome(`workshopData.ask("Hello")`)).toEqual({ error: APP_AI_TEXTS.appBudget });
+    expect(model.calls).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it("WHEN the route answers a wrong shape THEN ask refuses it with a plain message", async () => {
+    await openApp();
+    for (const body of [JSON.stringify({ text: "" }), JSON.stringify({ text: 42 }), JSON.stringify({ text: "x", extra: 1 }), JSON.stringify({ text: "y".repeat(8001) })]) {
+      answerNext = { status: 200, body };
+      expect(await outcome(`workshopData.ask("Hello")`), body.slice(0, 40)).toEqual({ error: ODD_ANSWER });
+    }
     expect(errors).toEqual([]);
   });
 });

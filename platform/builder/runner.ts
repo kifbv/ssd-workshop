@@ -6,8 +6,8 @@
  * 2. preparing: reads `main`, fails the build unless it is still the commit the launcher prepared (`baseCommit`: a
  *    holder of the build's token could otherwise slip files in between the launch and this read, ticket 2.9 try 2), and
  *    downloads the repository at that commit into a fresh workspace folder;
- * 3. writing: runs the coding agent (./agent.ts) with AGENTS.md and SPEC.md, at most BUILD_AGENT_TIMEOUT_MS (12
- *    minutes); every file it writes and every page it reads with WebFetch (the host only, ticket 2.15) goes into the
+ * 3. writing: runs the coding agent (./agent.ts) with AGENTS.md and SPEC.md, at most BUILD_AGENT_TIMEOUT_MS (20
+ *    minutes since ticket 3.30); every file it writes and every page it reads with WebFetch (the host only, ticket 2.15) goes into the
  *    feed; its tokens and their cost go to the participant's usage;
  * 4. checking: the deploy check (../api/build/check.ts) on the workspace;
  * 5. committing: the agent's work as a few commits (./repository.ts), each in the feed with its id and message;

@@ -1,6 +1,6 @@
 /**
  * The deploy check (ticket 2.3): the spec's rules for what may go live at `/apps/<nickname>/`.
- * Only allowed file types, at most 5 MB in total, and in text files:
+ * Only allowed file types, at most 20 MB in total (5 MB before ticket 3.30), and in text files:
  * - no outside address other than a plain `https://` one (ticket 2.14, spec delta of 2026-11-25): `https://`, a
  *   host of letters, digits, dashes and dots, then the end or `/`, `?`, `#` (or a template literal's `${`, with no
  *   `@` or `:` after it before the path, try 3). Punctuation ending a sentence (`.,;:!?`) right after an address,
@@ -70,8 +70,8 @@ export const ALLOWED_EXTENSIONS = [
 /** Text types, scanned line by line for outside addresses and keys. The others are images and fonts. */
 export const TEXT_EXTENSIONS = [".html", ".css", ".js", ".json", ".md", ".txt", ".svg"] as const;
 
-/** 5 MB, counted as 5 x 1024 x 1024 bytes. */
-export const MAX_APP_BYTES = 5 * 1024 * 1024;
+/** 20 MB, counted as 20 x 1024 x 1024 bytes (ticket 3.30, was 5 MB: libraries, fonts and pictures). */
+export const MAX_APP_BYTES = 20 * 1024 * 1024;
 const MB = 1024 * 1024;
 
 /**
@@ -523,6 +523,41 @@ export function runsDataClientFirst(html: string): boolean {
   return DATA_CLIENT_SOURCES.includes(tag[1] ?? tag[2] ?? tag[3] ?? "");
 }
 
+/** A `<script>` tag's `src`: the attribute run steps over whole quoted values (a `>` or `src=` inside one is not the tag's) and stops at the tag's end. */
+const SCRIPT_SRC = /<script\b(?:[^<>"']|"[^"]*"|'[^']*')*?[\s/]src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=`]+))/gi;
+/** An exact version in a CDN address: `name@1.9.4` or a `/4.4.1/` folder (pre-release and build parts allowed). */
+const EXACT_VERSION = /[@/]v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?(?=[/?#]|$)/;
+
+export const UNPINNED_SCRIPT_REASON =
+  "This outside script names no exact version (for example leaflet@1.9.4): pin it, so a later release of the library cannot change the live app.";
+
+/**
+ * Outside scripts without an exact version (Franck, 2026-12-03, ticket 3.30): any https script may run in an app, so
+ * each one must name its version, and a later (possibly hijacked) release never reaches a live app on its own.
+ * Scripts an app adds from its own code are not seen here (AGENTS.md asks for tags in `<head>`).
+ */
+export function unpinnedScripts(html: string): { line: number; address: string }[] {
+  const found: { line: number; address: string }[] = [];
+  let line = 1;
+  let counted = 0;
+  for (const match of html.matchAll(SCRIPT_SRC)) {
+    const address = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (!/^https:/i.test(address)) continue;
+    // The path as the browser will ask for it: dot segments (`/../`, `%2e%2e`) resolved, query and fragment left out.
+    let path: string | undefined;
+    try {
+      path = new URL(address).pathname;
+    } catch {
+      path = undefined;
+    }
+    if (path !== undefined && EXACT_VERSION.test(path)) continue;
+    for (let at = counted; at < (match.index ?? 0); at += 1) if (html.charCodeAt(at) === 10) line += 1;
+    counted = match.index ?? 0;
+    found.push({ line, address });
+  }
+  return found;
+}
+
 /** At most this many problems are listed; the rest are counted in one closing line. */
 export const MAX_PROBLEMS = 50;
 
@@ -556,6 +591,9 @@ export function checkApp(files: readonly AppFile[]): CheckResult {
     if (!lines) {
       report({ file: file.path, reason: NOT_TEXT_REASON });
       continue;
+    }
+    if (extensionOf(file.path) === ".html") {
+      for (const script of unpinnedScripts(lines.join("\n"))) report({ file: file.path, line: script.line, reason: UNPINNED_SCRIPT_REASON });
     }
     lines.forEach((line, index) => {
       for (const address of outsideAddresses(line)) {

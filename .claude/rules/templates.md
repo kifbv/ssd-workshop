@@ -28,11 +28,25 @@ paths:
   punctuation (`.,;:!?`) right after an address is dropped when a space, the line's end, `<`, `)` or a quote
   follows (try 4: `Data from https://open-meteo.com.` passes); trim only the end, never inside the host or port. Only the XML namespace names in `NAMESPACE_ADDRESSES` are allowed besides https.
   Comments start with `// ` (a space): `'x'//note` fails the check.
-- The apps' CSP (`default-src 'self'`, `connect-src 'self' https:`, `img-src 'self' data: https:`, ticket 2.14) still
-  lets the page load its own files and call the data API under the sandbox (`'self'` is the served address, not the
-  opaque origin; tested), lets it fetch and show images from any HTTPS address, and blocks outside scripts, styles and
-  fonts and every `http:` address. No inline `<script>`, `<style>`, `style=` or `on*=`: the CSP blocks them. An app's
-  outside service must answer with CORS (`Access-Control-Allow-Origin: *`): the page's origin is `null`.
+- The apps' CSP (ticket 3.30, policy v4; was 2.14's `'self'`-only scripts): every https address is allowed for scripts,
+  styles, fonts, images, media, frames and connections (`data:` for fonts, images, media), styles also inline
+  (`'unsafe-inline'`: Leaflet and chart libraries set `style` on their elements), and the `sandbox ...` directive is
+  unchanged, so a CDN script runs with the opaque origin and cannot read the workshop's cookies or storage (tested in
+  `template.test.ts`). Scripts get no `'unsafe-inline'`, no `'unsafe-eval'` (only `'wasm-unsafe-eval'`) and no `data:`:
+  app code has no inline `<script>` or `on*=`, and libraries that need `eval` do not work. `http:`, `blob:` and `*` stay
+  out. An app's outside service must answer with CORS (`Access-Control-Allow-Origin: *`): the page's origin is `null`.
+- AGENTS.md rule 16's first ```js block is the tagPhoto example that `template-ai.test.ts` runs (`RULE_EXAMPLE`): a new
+  example in that rule (3.30's `workshopData.ask`) goes after it, never before.
+- The build eval in a cloud session (ticket 3.30): the network refuses the CDNs (cdn.jsdelivr.net, unpkg.com,
+  cdnjs.cloudflare.com), OpenStreetMap's tiles, commons.wikimedia.org and thumb.wikimedia.org (Wikipedia's REST
+  summary now gives thumb.wikimedia.org picture addresses), and upload.wikimedia.org answers 429 or 400 (thumb sizes
+  that are not standard). `platform/src/eval/cdn.ts` answers CDN addresses from the npm package's published files
+  (registry.npmjs.org answers, through `https.Agent({ proxyEnv })`), tiles with one PNG, and `standIns` in `build.ts`
+  answers a refused outside picture with a plain one; the proxy's refusal reaches `route.fetch` as a 403 whose body
+  starts "request blocked:" (Chromium itself sees a failed tunnel). A `context.route` fulfil skips the network but not
+  the CSP, so the stand-ins keep the real addresses. Tests give the stand-in a package from memory (`rememberPackage`).
+- Reading pictures from computed styles: Chromium writes each as `url("...")` with inner quotes escaped; a regex that
+  stops at a `'` misses a `data:image/svg+xml` picture with `xmlns='...'` (3.30, `PICTURES_SCRIPT`).
 - Chromium logs every 404 (and every refused request) as a console error, and the template's test
   fails on any console error: the data API answers a missing key with `200` and `null`, never 404.
 - ESLint lints `templates/**/*.js` as browser scripts with the globals declared in `eslint.config.mjs`;

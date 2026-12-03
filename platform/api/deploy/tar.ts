@@ -11,17 +11,17 @@
  * `..`) fails the whole archive at once. No dependency: the format's parts the deployer meets are small.
  */
 import { gunzipSync } from "node:zlib";
-import type { AppFile, FileKind } from "../build/check.js";
+import { MAX_APP_BYTES, type AppFile, type FileKind } from "../build/check.js";
 
 const MB = 1024 * 1024;
 const BLOCK = 512;
 
 /**
- * At most this many bytes are unpacked: the 5 MB an app may hold, plus room for the tar headers of every
+ * At most this many bytes are unpacked: the 20 MB an app may hold (ticket 3.30), plus room for the tar headers of every
  * file and folder, pax records and padding. Unpacking stops past it, so a small download that unpacks to
  * gigabytes (a "zip bomb") never fills the function's memory.
  */
-export const MAX_UNPACKED_BYTES = 8 * MB;
+export const MAX_UNPACKED_BYTES = 30 * MB;
 
 /** A problem with the archive itself: the build fails with `reason` (plain English, no retry). */
 export class ArchiveProblem extends Error {
@@ -37,7 +37,7 @@ const LAYOUT = "The repository's download does not hold one folder at its top, a
 
 const formatMb = (bytes: number): string => (bytes % MB === 0 ? String(bytes / MB) : (bytes / MB).toFixed(3));
 const tooBigReason = (limit: number): string =>
-  `The repository is over ${formatMb(limit)} MB unpacked; an app may hold at most 5 MB, so nothing was published.`;
+  `The repository is over ${formatMb(limit)} MB unpacked; an app may hold at most ${MAX_APP_BYTES / MB} MB, so nothing was published.`;
 
 const decoder = new TextDecoder("utf-8");
 

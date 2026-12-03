@@ -142,9 +142,10 @@ export const BUILD_QUEUE_URL = `https://sqs.${REGION}.amazonaws.com/${ACCOUNT}/$
 
 /**
  * The builder (ticket 2.8): the coding agent stops after this long (from its start) and the build fails with
- * "The build took too long.".
+ * "The build took too long.". Ticket 3.30: 20 minutes (was 12) for bigger apps (libraries, pictures, several screens);
+ * still under BUILD_TASK_MAX_MS (30 minutes) with the preparing, checking and committing steps, and under STUCK_BUILD_MS.
  */
-export const BUILD_AGENT_TIMEOUT_MS = 12 * 60 * 1000;
+export const BUILD_AGENT_TIMEOUT_MS = 20 * 60 * 1000;
 
 /**
  * The build launcher (ticket 2.9): where it starts the builder's Fargate tasks. The cluster and the two public build
@@ -168,7 +169,7 @@ export const BUILD_CHECK_QUEUE_NAME = "ssd-workshop-builds-check";
  * after this long: well past the launcher's own timeout, so a launch still under way is never cut off.
  */
 export const LAUNCH_UNSTARTED_MS = 20 * 60 * 1000;
-/** A build task running longer than this is stopped by the check (the agent alone stops at 12 minutes). */
+/** A build task running longer than this is stopped by the check (the agent alone stops at 20 minutes, ticket 3.30). */
 export const BUILD_TASK_MAX_MS = 30 * 60 * 1000;
 /**
  * Ticket 3.14 try 2 (checker A): a builds-cluster task whose network interface names no subnet yet is left alone by the
@@ -202,11 +203,11 @@ export const QUEUE_SEEN_MS = 4 * 60 * 1000;
 /**
  * Ticket 3.4 try 2: a build still `queued` this long after the launcher first placed it in the waiting line (its
  * `queueKey` time) is failed by the minute check (QUEUE_TIMEOUT_REASON in ../launcher/launcher.ts). Longer than the
- * longest sensible wait (about 40 participants at a lowered cap of 3, each build up to 12 minutes plus its deploy: about
- * 3.5 hours at worst), far shorter than the 42 hours a launch message the launcher keeps failing on takes to reach the
+ * longest sensible wait (about 40 participants at a lowered cap of 3, each build up to 20 minutes since ticket 3.30 plus
+ * its deploy: about 5.5 hours at worst; 6 hours, was 4), far shorter than the 42 hours a launch message the launcher keeps failing on takes to reach the
  * dead-letter queue, and shorter than a waiting message's life (1,000 deliveries every 30 s, over 8 hours).
  */
-export const QUEUE_WAIT_MAX_MS = 4 * 60 * 60 * 1000;
+export const QUEUE_WAIT_MAX_MS = 6 * 60 * 60 * 1000;
 /**
  * Ticket 3.4 try 2: after this many consecutive minute checks whose repair of the slot counter was refused because its
  * `version` moved (a claim or release in between), the next repair writes without that condition, so a writer that
@@ -224,8 +225,14 @@ export const BY_TYPE_INDEX_NAME = "ssd-workshop-by-type";
  * totals and builds (the index is sparse; an allow-list entry, a code or a session is never in it).
  */
 export const BY_TYPE_INDEX_KEY = "listType";
-/** Ticket 3.10: a build `building` for longer than this is stuck: the dashboard marks it and Retry may restart it. */
-export const STUCK_BUILD_MS = 15 * 60 * 1000;
+/**
+ * Ticket 3.10: a build `building` for longer than this is stuck: the dashboard marks it and Retry may restart it.
+ * Ticket 3.30: 25 minutes (was 15), above the agent's 20 minutes plus preparing and committing, so Retry never stops a
+ * build that is still working within its limits.
+ */
+export const STUCK_BUILD_MS = 25 * 60 * 1000;
+/** The same in whole minutes, for the texts that name it. */
+export const STUCK_BUILD_MINUTES = STUCK_BUILD_MS / 60_000;
 /**
  * Ticket 3.10: a retry request the launcher's check could not act on yet (a build still handing over or deploying) is
  * dropped after this long, so a build that later fails is never restarted by a forgotten press.

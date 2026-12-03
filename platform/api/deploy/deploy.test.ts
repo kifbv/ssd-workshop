@@ -199,7 +199,7 @@ describe("criterion 2: a commit that fails the check uploads nothing, leaves the
   it("fails with the archive's problem when it leaves its folder, unpacks too big or is not an archive", async () => {
     const cases: [Uint8Array, RegExp][] = [
       [gzip(githubTar({ "index.html": "x" }, [{ path: `${TOP}/../../apps/bob/index.html`, data: "x" }])), /leaves its folder/],
-      [gzip(githubTar({ "index.html": "x", "big.txt": new Uint8Array(9 * 1024 * 1024) })), /over 8 MB unpacked/],
+      [gzip(githubTar({ "index.html": "x", "big.txt": new Uint8Array(31 * 1024 * 1024) })), /over 30 MB unpacked/],
       [new TextEncoder().encode("Not Found"), /not a valid tar\.gz archive/],
     ];
     for (const [archive, reason] of cases) {
@@ -216,10 +216,10 @@ describe("criterion 2: a commit that fails the check uploads nothing, leaves the
 
   it("fails when the download is over its limit, without retrying", async () => {
     const t = setup(async () => {
-      throw new DownloadProblem("The repository's download is over 10 MB, so nothing was published.", false);
+      throw new DownloadProblem("The repository's download is over 25 MB, so nothing was published.", false);
     });
     await processDeploy(job(), 1, t.deps);
-    expect(t.records.builds.get(BUILD)).toMatchObject({ status: "failed", failureReasons: ["The repository's download is over 10 MB, so nothing was published."] });
+    expect(t.records.builds.get(BUILD)).toMatchObject({ status: "failed", failureReasons: ["The repository's download is over 25 MB, so nothing was published."] });
   });
 
   it("caps each stored reason and their total length, so the build item stays far under DynamoDB's 400 KB", async () => {

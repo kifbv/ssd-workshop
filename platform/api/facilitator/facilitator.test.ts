@@ -134,7 +134,7 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
     await s.flag();
     s.table.profiles.set("p-bob", { ...must(s.table.profiles.get("p-bob")), step: "building", stepSince: "2026-11-26T09:40:00.000Z", extraBudget: 2, changeRequestsUsed: 1, paused: true });
     s.table.conversations.set("p-bob", { state: "open", buildId: "b-bob" });
-    s.table.builds.set("b-bob", { buildId: "b-bob", nickname: "bob", participantId: "p-bob", status: "building", createdAt: "x", updatedAt: "x", launchedAt: "2026-11-26T09:42:00.000Z", kind: "change", changeNumber: 1 });
+    s.table.builds.set("b-bob", { buildId: "b-bob", nickname: "bob", participantId: "p-bob", status: "building", createdAt: "x", updatedAt: "x", launchedAt: "2026-11-26T09:32:00.000Z", kind: "change", changeNumber: 1 });
     s.table.usage.set("p-bob", { inputTokens: 1, outputTokens: 1, costUsd: 1.23456 });
     const res = await s.call(list());
     expect(res.statusCode).toBe(200);
@@ -152,7 +152,7 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
       step: "building",
       stepSince: "2026-11-26T09:40:00.000Z",
       minutesInStep: 20,
-      build: { status: "building", kind: "change", changeNumber: 1, stuck: true, minutesBuilding: 18, retryRequested: false },
+      build: { status: "building", kind: "change", changeNumber: 1, stuck: true, minutesBuilding: 28, retryRequested: false },
       spentUsd: 1.23,
       budgetUsd: 12,
       extraBudgetUsd: 2,
@@ -429,14 +429,15 @@ describe("facilitator actions (ticket 3.10)", () => {
     expect(must(rows(await s.call(list()))[0])).toMatchObject({ extraBudgetUsd: 8, budgetUsd: 18 });
   });
 
-  it("criterion 4 (the route): WHEN Retry is pressed on a failed build or one building for over 15 minutes THEN a Retry request is stored for the launcher; otherwise 409 and nothing is stored", async () => {
+  it("criterion 4 (the route): WHEN Retry is pressed on a failed build or one building for over 25 minutes (STUCK_BUILD_MS since ticket 3.30) THEN a Retry request is stored for the launcher; otherwise 409 and nothing is stored", async () => {
     const s = setup();
     expect(json(await s.call(action(RETRY_ROUTE, "Ada")))).toEqual({ message: FACILITATOR_TEXTS.noBuild });
     s.table.conversations.set("p-ada", { state: "open", buildId: "b-ada" });
-    s.table.builds.set("b-ada", { buildId: "b-ada", nickname: "Ada", participantId: "p-ada", status: "building", createdAt: "x", updatedAt: "x", launchedAt: "2026-11-26T09:50:00.000Z" });
+    s.table.builds.set("b-ada", { buildId: "b-ada", nickname: "Ada", participantId: "p-ada", status: "building", createdAt: "x", updatedAt: "x", launchedAt: "2026-11-26T09:40:00.000Z" });
     const early = await s.call(action(RETRY_ROUTE, "Ada"));
     expect(early.statusCode).toBe(409);
     expect(json(early)).toEqual({ message: FACILITATOR_TEXTS.notRetryable });
+    expect(FACILITATOR_TEXTS.notRetryable).toBe("Only a failed build, or one building for over 25 minutes, can be retried.");
     expect(s.table.retryRequests.size).toBe(0);
     s.advance(6 * 60_000);
     const res = await s.call(action(RETRY_ROUTE, "Ada"));

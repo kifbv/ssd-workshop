@@ -107,11 +107,14 @@ describe("readTarGz (ticket 2.5)", () => {
   });
 
   it("stops unpacking past the limit and fails with a plain reason", () => {
-    expect(MAX_UNPACKED_BYTES).toBe(8 * 1024 * 1024);
-    // 9 MB of zeros compresses to a few KB: the limit is on what is unpacked, not what is downloaded.
-    const big = gzip(githubTar({ "index.html": "i", "big.txt": new Uint8Array(9 * 1024 * 1024) }));
+    // Ticket 3.30: 30 MB (was 8 MB), room for an app of 20 MB and its tar headers.
+    expect(MAX_UNPACKED_BYTES).toBe(30 * 1024 * 1024);
+    // 31 MB of zeros compresses to a few KB: the limit is on what is unpacked, not what is downloaded.
+    const big = gzip(githubTar({ "index.html": "i", "big.txt": new Uint8Array(31 * 1024 * 1024) }));
     expect(big.length).toBeLessThan(100_000);
-    expect(problemOf(() => readTarGz(big))).toBe("The repository is over 8 MB unpacked; an app may hold at most 5 MB, so nothing was published.");
+    expect(problemOf(() => readTarGz(big))).toBe("The repository is over 30 MB unpacked; an app may hold at most 20 MB, so nothing was published.");
+    // An app of 21 MB unpacks (the deploy check then refuses it with its size).
+    expect(readTarGz(gzip(githubTar({ "index.html": "i", "big.txt": new Uint8Array(21 * 1024 * 1024) }))).length).toBeGreaterThan(0);
     expect(problemOf(() => readTarGz(gzip(githubTar({ "index.html": "i" })), 1024))).toMatch(/^The repository is over/);
   });
 

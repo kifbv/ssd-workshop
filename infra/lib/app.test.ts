@@ -3628,24 +3628,28 @@ describe("CloudFront /apps/* behaviour (ticket 2.5)", () => {
       ReferrerPolicy: { ReferrerPolicy: "strict-origin-when-cross-origin", Override: true },
     });
     expect(APPS_CONTENT_SECURITY_POLICY).toBe(
-      "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox; default-src 'self'; connect-src 'self' https:; img-src 'self' data: https:; form-action 'self'",
+      "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox; default-src 'self' https:; script-src 'self' https: 'wasm-unsafe-eval'; style-src 'self' https: 'unsafe-inline'; font-src 'self' https: data:; img-src 'self' https: data:; media-src 'self' https: data:; frame-src 'self' https:; connect-src 'self' https:; object-src 'none'; form-action 'self'",
     );
-    // Ticket 2.14: data and images from any HTTPS address, never plain http:, and no script, style or font source beyond 'self'.
-    expect(APPS_CONTENT_SECURITY_POLICY).not.toMatch(/http:|script-src|style-src|font-src|\*/);
+    // Ticket 3.30: anything over https, never plain http: or a wildcard host; the sandbox exactly as before (ticket 3.24).
+    expect(APPS_CONTENT_SECURITY_POLICY.split("; ")[0]).toBe("sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox");
+    expect(APPS_CONTENT_SECURITY_POLICY).not.toMatch(/http:|\*|blob:/);
     expect(APPS_CONTENT_SECURITY_POLICY).not.toContain("allow-same-origin");
+    // Inline scripts and eval stay blocked: the app's code stays in its files, where the deploy check reads it.
+    const scriptSrc = APPS_CONTENT_SECURITY_POLICY.split("; ").find((d) => d.startsWith("script-src ")) ?? "";
+    expect(scriptSrc).not.toMatch(/'unsafe-inline'|'unsafe-eval'|data:/);
     expect(config.CorsConfig).toBeUndefined();
     expect(config.CustomHeadersConfig).toBeUndefined();
   });
 
-  it("names the policy ssd-workshop-apps-v3 in the edge stack (ticket 3.24's popups escaping the sandbox, kept by Franck in 3.27), retained, versioned in its logical id, and only it is on /apps/*", () => {
+  it("names the policy ssd-workshop-apps-v4 in the edge stack (ticket 3.30's https loads), retained, versioned in its logical id, and only it is on /apps/*", () => {
     const [stackName, id, resource] = policy() ?? [];
     expect(stackName).toBe(STACK_NAMES.edge);
-    expect(APPS_HEADERS_POLICY_NAME).toBe("ssd-workshop-apps-v3");
-    expect(id).toMatch(/^AppsHeadersV3[0-9A-F]{8}$/);
+    expect(APPS_HEADERS_POLICY_NAME).toBe("ssd-workshop-apps-v4");
+    expect(id).toMatch(/^AppsHeadersV4[0-9A-F]{8}$/);
     expect(behaviour()?.ResponseHeadersPolicyId).toEqual({ Ref: id });
     // The older versions are not in the template (they stay in the account, retained, for Franck to delete).
     const names = ofType("AWS::CloudFront::ResponseHeadersPolicy").map(([, , r]) => (r.Properties?.ResponseHeadersPolicyConfig as { Name?: string }).Name);
-    for (const old of ["ssd-workshop-apps-v1", "ssd-workshop-apps-v2"]) expect(names).not.toContain(old);
+    for (const old of ["ssd-workshop-apps-v1", "ssd-workshop-apps-v2", "ssd-workshop-apps-v3"]) expect(names).not.toContain(old);
     expect(resource).toMatchObject({ DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" });
   });
 

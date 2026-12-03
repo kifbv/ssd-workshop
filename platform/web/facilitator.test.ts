@@ -171,7 +171,7 @@ function fakeFacilitatorApi(rows: TestRow[] = room(), viewer = { role: "facilita
     handlers[`POST ${base}/flag/reject`] = (call) => decide(call, "Rejected: the participant got a polite decline and can write again.");
     handlers[`POST ${base}/retry`] = (call) => {
       const row = find(call);
-      if (row?.build?.status !== "failed" && row?.build?.stuck !== true) return { status: 409, body: { message: "Only a failed build, or one building for over 15 minutes, can be retried." } };
+      if (row?.build?.status !== "failed" && row?.build?.stuck !== true) return { status: 409, body: { message: "Only a failed build, or one building for over 25 minutes, can be retried." } };
       row.build = { ...row.build, retryRequested: true };
       return { status: 202, body: { message: "Retry requested: the build starts again within a minute." } };
     };
@@ -251,7 +251,7 @@ async function expectDashboard(): Promise<void> {
 }
 
 describe("facilitator dashboard (ticket 3.11)", () => {
-  it("criterion 1: WHEN the list holds a build over 15 minutes in Build or a failed build THEN its row is highlighted, with Retry on those rows only", async () => {
+  it("criterion 1: WHEN the list holds a build over 25 minutes in Build or a failed build THEN its row is highlighted, with Retry on those rows only", async () => {
     await mockApi(fakeFacilitatorApi().handlers);
     await openDashboard();
     await expectDashboard();
@@ -446,7 +446,7 @@ describe("facilitator dashboard (ticket 3.11)", () => {
   it("Retry, Pause and Resume, Add $2 and View conversation call their routes and show the answers; 409 and 404 are shown plainly", async () => {
     const api = fakeFacilitatorApi();
     // Bo's stuck build finished meanwhile: Retry is refused (409).
-    api.handlers[`POST ${LIST}/bo/retry`] = () => ({ status: 409, body: { message: "Only a failed build, or one building for over 15 minutes, can be retried." } });
+    api.handlers[`POST ${LIST}/bo/retry`] = () => ({ status: 409, body: { message: "Only a failed build, or one building for over 25 minutes, can be retried." } });
     // Cy left the workshop meanwhile (404).
     api.handlers[`POST ${LIST}/cy/pause`] = () => ({ status: 404, body: { message: "Not found." } });
     const calls = await mockApi(api.handlers);
@@ -456,7 +456,7 @@ describe("facilitator dashboard (ticket 3.11)", () => {
     await card("ada").getByRole("button", { name: "Retry" }).click();
     await expect.poll(() => card("ada").locator(".message").textContent()).toBe("Retry requested: the build starts again within a minute.");
     await card("bo").getByRole("button", { name: "Retry" }).click();
-    await expect.poll(() => card("bo").locator(".message").textContent()).toBe("Only a failed build, or one building for over 15 minutes, can be retried.");
+    await expect.poll(() => card("bo").locator(".message").textContent()).toBe("Only a failed build, or one building for over 25 minutes, can be retried.");
     expect(await card("bo").locator(".message").getAttribute("data-tone")).toBe("error");
 
     await card("dee").getByRole("button", { name: "Pause" }).click();
