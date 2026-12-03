@@ -313,7 +313,7 @@ describe("outside addresses (criterion 3; ticket 2.14: plain https:// addresses 
     'fetch("https://xn--bcher-kva.example/x")',
     'fetch("https://api.example.com/path/@user:42")',
     'fetch("https://api.example.com?q=1")',
-    // Scripts, styles and fonts from other sites pass the check, but the apps' CSP blocks them (template.test.ts).
+    // Scripts, styles and fonts from other sites pass the address rule (since 3.30 the apps' CSP allows https scripts; an outside script must name an exact version, tested below).
     '<script src="https://cdn.example.com/lib@1.0.0/lib.js"></script>',
     'import confetti from "https://esm.sh/confetti";',
     '@import url("https://fonts.googleapis.com/css2?family=Inter");',
@@ -749,17 +749,26 @@ describe("ticket 3.30 (Franck, 2026-12-03): an outside script names an exact ver
       '<script src="https://unpkg.com/chart.js@4/dist/chart.umd.js" defer></script>',
       '<script defer src="https://cdn.jsdelivr.net/npm/leaflet@latest/dist/leaflet.js"></script>',
       "<SCRIPT SRC=https://example.com/lib.js></SCRIPT>",
+      '<script data-src="x" src="https://unpkg.com/leaflet/dist/leaflet.js"></script>',
+      '<script title="a>b" src="https://unpkg.com/a/x.js"></script>',
+      '<script src="https://unpkg.com/leaflet/dist/leaflet.js?/1.2.3"></script>',
+      '<script src="https://unpkg.com/leaflet/dist/leaflet.js#@1.2.3"></script>',
     ].join("\n");
-    expect(unpinnedScripts(html).map((s) => s.line)).toEqual([2, 3, 4, 5]);
+    expect(unpinnedScripts(html).map((s) => s.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
     const result = checkApp([text("index.html", html)]);
     expect(result.ok).toBe(false);
-    expect(result.problems.filter((p) => /exact version/.test(p.reason)).map((p) => p.line)).toEqual([2, 3, 4, 5]);
+    expect(result.problems.filter((p) => /exact version/.test(p.reason)).map((p) => p.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
   it("stays fast on long hostile input", () => {
-    const hostile = "<script ".repeat(40_000) + "<script src=" + "a".repeat(200_000);
+    const hostiles = [
+      "<script ".repeat(40_000) + "<script src=" + "a".repeat(200_000),
+      '<script "'.repeat(40_000) + "a".repeat(200_000),
+      "<script " + 'a="b" '.repeat(60_000),
+      '<script src="'.repeat(40_000),
+    ];
     const started = Date.now();
-    unpinnedScripts(hostile);
+    for (const hostile of hostiles) unpinnedScripts(hostile);
     expect(Date.now() - started).toBeLessThan(1000);
   });
 });

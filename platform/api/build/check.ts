@@ -523,8 +523,8 @@ export function runsDataClientFirst(html: string): boolean {
   return DATA_CLIENT_SOURCES.includes(tag[1] ?? tag[2] ?? tag[3] ?? "");
 }
 
-/** A `<script>` tag's `src` (one tag at a time: the attribute run stops at the next `<` or `>`, so the scan is linear). */
-const SCRIPT_SRC = /<script\b[^<>]*?\bsrc\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)'|([^\s"'<>=`]+))/gi;
+/** A `<script>` tag's `src`: the attribute run steps over whole quoted values (a `>` or `src=` inside one is not the tag's) and stops at the tag's end. */
+const SCRIPT_SRC = /<script\b(?:[^<>"']|"[^"]*"|'[^']*')*?[\s/]src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=`]+))/gi;
 /** An exact version in a CDN address: `name@1.9.4` or a `/4.4.1/` folder (pre-release and build parts allowed). */
 const EXACT_VERSION = /[@/]v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?(?=[/?#]|$)/;
 
@@ -543,7 +543,7 @@ export function unpinnedScripts(html: string): { line: number; address: string }
   for (const match of html.matchAll(SCRIPT_SRC)) {
     const address = (match[1] ?? match[2] ?? match[3] ?? "").trim();
     if (!/^https:/i.test(address)) continue;
-    const path = address.replace(/^https:\/\/[^/?#]*/i, "");
+    const path = address.replace(/^https:\/\/[^/?#]*/i, "").replace(/[?#].*$/s, "");
     if (EXACT_VERSION.test(path)) continue;
     for (let at = counted; at < (match.index ?? 0); at += 1) if (html.charCodeAt(at) === 10) line += 1;
     counted = match.index ?? 0;
