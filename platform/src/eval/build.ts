@@ -464,13 +464,17 @@ async function watchConsole(context: BrowserContext, page: Page): Promise<{ erro
   devtools.on("Network.requestWillBeSent", (event) => {
     if (isOutside(event.request.url)) outsideRequests.set(event.requestId, event.request.url);
   });
-  devtools.on("Network.responseReceivedExtraInfo", (event) => {
-    const url = outsideRequests.get(event.requestId);
-    if (url !== undefined && outsideFault(event.statusCode, undefined)) {
+  // The status comes in either event, whichever arrives first: Chromium does not always send responseReceivedExtraInfo
+  // (a loaded CI runner showed a 503 with CORS headers left unexcused), and responseReceived only for answers CORS let through.
+  const answered = (requestId: string, status: number): void => {
+    const url = outsideRequests.get(requestId);
+    if (url !== undefined && outsideFault(status, undefined)) {
       excused.push(url);
-      outsideRequests.delete(event.requestId);
+      outsideRequests.delete(requestId);
     }
-  });
+  };
+  devtools.on("Network.responseReceivedExtraInfo", (event) => answered(event.requestId, event.statusCode));
+  devtools.on("Network.responseReceived", (event) => answered(event.requestId, event.response.status));
   devtools.on("Network.loadingFailed", (event) => {
     const url = outsideRequests.get(event.requestId);
     if (url !== undefined && outsideFault(undefined, event.errorText)) {
