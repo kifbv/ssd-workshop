@@ -436,7 +436,7 @@ paths:
   text in a message or edited spec is refused (422 `secret-value`) by `secretValueIn` before the text is stored or
   queued; check a new detector rule against the eval corpora (`platform/api/eval/*.json`): ordinary ideas must pass,
   and only the evals' own stand-in keys may be flagged.
-  A detector runs on the text with invisible characters removed (`\p{Cf}`, `\p{Cs}`, controls: a zero-width space or
+  A detector runs on the text with invisible characters removed (`\p{Cf}`, `\p{Default_Ignorable_Code_Point}`, `\p{Cs}`, controls; `\p{Cf}` alone misses the grapheme joiner, variation selectors and Hangul fillers: a zero-width space or
   soft hyphen inside a key hides it from every pattern) AND on the exact form that gets stored (`cleanRepositorySpec`
   for an edited spec), never only on the raw body (3.31 try 2). Every cleanup of a person's app (reset, allow-list
   removal) deletes its secrets through the one shared `deleteAppSecrets`; a path to SSM is built only through

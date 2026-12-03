@@ -73,11 +73,12 @@ function looksLikeToken(run: string): boolean {
 }
 
 /**
- * Format characters (`\p{Cf}`: zero-width space, soft hyphen, bidi controls, the BOM), lone surrogates and control
- * characters other than tab and line breaks: invisible, so a key with one inside still reads as the key (and
- * cleanRepositorySpec removes them from an edited spec). Removed before any pattern runs.
+ * Format characters (`\p{Cf}`: zero-width space, soft hyphen, bidi controls, the BOM), every other default-ignorable
+ * code point (combining grapheme joiner, variation selectors, Hangul fillers, invisible Khmer vowels), lone
+ * surrogates and control characters other than tab and line breaks: invisible, so a key with one inside still reads
+ * as the key. Removed before any pattern runs (detection only; nothing is stored after a refusal).
  */
-const INVISIBLE = /[\p{Cf}\p{Cs}]|[^\P{Cc}\t\n\r]/gu;
+const INVISIBLE = /[\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]|[^\P{Cc}\t\n\r]/gu;
 
 /**
  * Why `text` seems to hold a key, a password or a token, or undefined when it does not. The value is never returned.

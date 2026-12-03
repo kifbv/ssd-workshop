@@ -109,11 +109,20 @@ describe("a key typed in the conversation (ticket 3.31, criterion 1)", () => {
   // Invisible characters a copy can carry: a zero-width space and a soft hyphen, each inside the key.
   const ZERO_WIDTH_SPACE = String.fromCodePoint(0x200b);
   const SOFT_HYPHEN = String.fromCodePoint(0xad);
+  // Default-ignorable but not format characters (3.31 try 3): invisible too.
+  const GRAPHEME_JOINER = String.fromCodePoint(0x34f);
+  const VARIATION_SELECTOR = String.fromCodePoint(0xfe0f);
+  const HANGUL_FILLER = String.fromCodePoint(0x3164);
+  const KHMER_VOWEL = String.fromCodePoint(0x17b4);
   const hidden = (mark: string): string => KEY.slice(0, 10) + mark + KEY.slice(10);
 
   it.each([
     ["a zero-width space", ZERO_WIDTH_SPACE],
     ["a soft hyphen", SOFT_HYPHEN],
+    ["a combining grapheme joiner", GRAPHEME_JOINER],
+    ["a variation selector", VARIATION_SELECTOR],
+    ["a Hangul filler", HANGUL_FILLER],
+    ["an invisible Khmer vowel", KHMER_VOWEL],
   ])("WHEN a key holds %s inside THEN a message is still refused at steps 1 and 4", async (_mark, mark) => {
     for (const t of [CLARIFY, LIVE]) {
       const s = setup();
@@ -128,6 +137,10 @@ describe("a key typed in the conversation (ticket 3.31, criterion 1)", () => {
   it.each([
     ["a zero-width space", ZERO_WIDTH_SPACE],
     ["a soft hyphen", SOFT_HYPHEN],
+    ["a combining grapheme joiner", GRAPHEME_JOINER],
+    ["a variation selector", VARIATION_SELECTOR],
+    ["a Hangul filler", HANGUL_FILLER],
+    ["an invisible Khmer vowel", KHMER_VOWEL],
   ])("WHEN the edited spec holds a key with %s inside THEN Rebuild with my edits refuses it (the stored text would have it whole)", async (_mark, mark) => {
     const s = setup();
     const before = s.stored();
