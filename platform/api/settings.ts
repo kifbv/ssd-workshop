@@ -4,6 +4,10 @@
  * infra also knows are checked against infra/lib/config.ts by a test (platform code does not
  * import infra).
  */
+import { SECRET_NAME_PATTERN } from "./conversation/spec.js";
+
+/** 3 to 20 letters, digits or dashes (ASCII): the nickname rule (ticket 1.5; also re-exported by participant.ts). */
+export const NICKNAME_PATTERN = /^[A-Za-z0-9-]{3,20}$/;
 export const REGION = "eu-central-1";
 /** The single DynamoDB table (key scheme in types.ts). */
 export const TABLE_NAME = "ssd-workshop-data";
@@ -247,4 +251,18 @@ export const BUDGET_STEP_USD = 2;
  * server code (ticket 3.32).
  */
 export const APP_SECRETS_PATH = "/ssd-workshop/apps/";
-export const appSecretParameter = (nickname: string, name: string): string => `${APP_SECRETS_PATH}${nickname.toLowerCase()}/${name}`;
+
+/**
+ * Ticket 3.31: an app's folder of secrets, `/ssd-workshop/apps/<lower-cased nickname>`. Throws on a nickname that breaks
+ * the nickname rule, so no caller can build a path outside the app's own folder (`..`, `/`, an empty name).
+ */
+export function appSecretFolder(nickname: string): string {
+  if (!NICKNAME_PATTERN.test(nickname)) throw new Error("Not a nickname");
+  return `${APP_SECRETS_PATH}${nickname.toLowerCase()}`;
+}
+
+/** Ticket 3.31: one secret's parameter; throws on a nickname or a name that breaks its rule (SECRET_NAME_PATTERN). */
+export function appSecretParameter(nickname: string, name: string): string {
+  if (!SECRET_NAME_PATTERN.test(name)) throw new Error("Not a secret name");
+  return `${appSecretFolder(nickname)}/${name}`;
+}

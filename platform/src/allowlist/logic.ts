@@ -20,13 +20,14 @@ Commands:
   import </absolute/path/file.csv>   add or update the people in the file (header: email,group,role)
   list                               print how many people are allow-listed, per group and role
   remove <email> [--yes]             say whether this address has an entry; with --yes, remove it and delete the
-                                     edit link of the person's app
+                                     edit link and the secrets (SSM values and dates) of the person's app
                                      (the person is signed out at their next call)
 
 Give the CSV file as an absolute path, outside this repository and any other git work tree.
 The command prints counts, never addresses.
 Run it with your own AWS credentials (dynamodb:UpdateItem, dynamodb:Scan, dynamodb:GetItem and
-dynamodb:DeleteItem on ${TABLE_NAME}).`;
+dynamodb:DeleteItem on ${TABLE_NAME}; for remove also dynamodb:Query, dynamodb:BatchWriteItem,
+ssm:DescribeParameters and ssm:DeleteParameters on /ssd-workshop/apps/*).`;
 
 export type AllowlistCommand =
   | { command: "import"; file: string }
@@ -73,15 +74,24 @@ function parseRemove(rest: readonly string[]): AllowlistCommand | { error: strin
   return { command: "remove", email: normalizeEmail(email), confirmed };
 }
 
+/** Ticket 3.26 and 3.31: what went with the entry ("and deleted their app's edit link and 2 secrets"); names only, never a value. */
+function removedExtras(editLinkDeleted: boolean, secretsDeleted: number): string {
+  const parts = [
+    ...(editLinkDeleted ? ["their app's edit link"] : []),
+    ...(secretsDeleted > 0 ? [`${secretsDeleted === 1 ? "1 secret" : `${secretsDeleted} secrets`} of their app (values and dates)`] : []),
+  ];
+  return parts.length === 0 ? "" : ` and deleted ${parts.join(" and ")}`;
+}
+
 /** What `remove` prints: about "this address" only, never the address or anyone else's. */
-export function formatRemoveReport(result: "found" | "absent" | "removed", editLinkDeleted = false): string {
+export function formatRemoveReport(result: "found" | "absent" | "removed", editLinkDeleted = false, secretsDeleted = 0): string {
   switch (result) {
     case "found":
       return `This address has an allow-list entry. Nothing was changed: run again with ${CONFIRM_FLAG} to remove it.`;
     case "absent":
       return "This address has no allow-list entry. Nothing was changed.";
     case "removed":
-      return `Removed the allow-list entry for this address${editLinkDeleted ? " and deleted their app's edit link" : ""}. Their sessions end at their next call; their profile and app are kept.`;
+      return `Removed the allow-list entry for this address${removedExtras(editLinkDeleted, secretsDeleted)}. Their sessions end at their next call; their profile and app are kept.`;
   }
 }
 

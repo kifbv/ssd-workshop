@@ -224,6 +224,7 @@ flowchart LR
 | `NoVpnKeyReads` | Deny `ec2:DescribeVpnConnections` everywhere: it returns the VPN pre-shared keys. |
 | `NoAppSecretReads` | Ticket 3.31. Deny `ssm:GetParameter*` on `parameter/ssd-workshop/apps/*` (apps' secrets, SSM SecureString) to the deploy role and the Claude user, which both carry this policy: only an app's own server code (3.32) reads them. |
 | `NoParameterTreeReads` | Ticket 3.31. Deny `ssm:GetParametersByPath` on every path to the same two: a read of a parent path returns every parameter below it, whatever a deny on the child says (AWS Systems Manager documentation). Nothing in the workshop reads parameters by path. |
+| `NoAppSecretWrites` | Ticket 3.31 try 2. Deny `ssm:PutParameter`, `ssm:DeleteParameter*`, `ssm:LabelParameterVersion` and `ssm:AddTagsToResource` on `parameter/ssd-workshop/apps/*` to the same two: `-deploy`'s `ssm:*` on `parameter/ssd-workshop/*` (and the boundary's Put/Delete for the secrets function) would otherwise let the deploy role overwrite or delete an app's secret. Only the secrets function, and Franck's `participant reset` and `allowlist remove`, change them. |
 
 **`ssd-workshop-session`** (ticket 2.12, the Claude user only: reads of the workshop's own resources, Bedrock and
 test emails; no deploy rights). Every Allow is a read except Bedrock invoke, SES `SendEmail` and the log reads

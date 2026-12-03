@@ -1,4 +1,4 @@
-// Ticket 3.31 criterion 4 (closes the 3.29 gap): a key, a password or a token typed in a message (steps 1, 2 and 4) or
+// Ticket 3.31 criterion 1 (closes the 3.29 gap): a key, a password or a token typed in a message (steps 1, 2 and 4) or
 // in step 4's edited spec is refused by the route before anything is read, stored or queued for the AI worker (so no
 // model call can see it), and only the outcome is logged. Ordinary messages pass. Run on the in-memory table and queue.
 import { describe, expect, it } from "vitest";
@@ -78,7 +78,7 @@ const edit = (text: string): HttpRequest => ({
   body: JSON.stringify({ version: 1, text }),
 });
 
-describe("a key typed in the conversation (ticket 3.31, criterion 4)", () => {
+describe("a key typed in the conversation (ticket 3.31, criterion 1)", () => {
   it.each([
     ["step 1", CLARIFY, `A weather board. My OpenWeather key is ${KEY}.`],
     ["step 2", SPEC_STEP, `Here is the key: ${KEY}`],
@@ -101,6 +101,39 @@ describe("a key typed in the conversation (ticket 3.31, criterion 4)", () => {
     const before = s.stored();
     const answer = await s.call(edit(SPEC.replace("- WEATHER_KEY: the key of your OpenWeather account.", `- WEATHER_KEY: ${KEY}`)));
     expect(answer.statusCode).toBe(422);
+    expect(s.stored()).toBe(before);
+    expect(s.queue.sent).toEqual([]);
+    expect(s.logs).toEqual([{ event: "conversation", route: "change-edit", outcome: "secret-value" }]);
+  });
+
+  // Invisible characters a copy can carry: a zero-width space and a soft hyphen, each inside the key.
+  const ZERO_WIDTH_SPACE = String.fromCodePoint(0x200b);
+  const SOFT_HYPHEN = String.fromCodePoint(0xad);
+  const hidden = (mark: string): string => KEY.slice(0, 10) + mark + KEY.slice(10);
+
+  it.each([
+    ["a zero-width space", ZERO_WIDTH_SPACE],
+    ["a soft hyphen", SOFT_HYPHEN],
+  ])("WHEN a key holds %s inside THEN a message is still refused at steps 1 and 4", async (_mark, mark) => {
+    for (const t of [CLARIFY, LIVE]) {
+      const s = setup();
+      const before = s.stored();
+      const answer = await s.call(message(t, `My key is ${hidden(mark)} thanks`));
+      expect(answer.statusCode).toBe(422);
+      expect(s.stored()).toBe(before);
+      expect(s.queue.sent).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["a zero-width space", ZERO_WIDTH_SPACE],
+    ["a soft hyphen", SOFT_HYPHEN],
+  ])("WHEN the edited spec holds a key with %s inside THEN Rebuild with my edits refuses it (the stored text would have it whole)", async (_mark, mark) => {
+    const s = setup();
+    const before = s.stored();
+    const answer = await s.call(edit(SPEC.replace("- WEATHER_KEY: the key of your OpenWeather account.", `- WEATHER_KEY: ${hidden(mark)}`)));
+    expect(answer.statusCode).toBe(422);
+    expect(JSON.parse(answer.body ?? "{}")).toEqual({ message: SECRET_TEXTS.refusedInChat, reason: "secret-value" });
     expect(s.stored()).toBe(before);
     expect(s.queue.sent).toEqual([]);
     expect(s.logs).toEqual([{ event: "conversation", route: "change-edit", outcome: "secret-value" }]);

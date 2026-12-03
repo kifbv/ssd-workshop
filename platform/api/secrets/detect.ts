@@ -72,8 +72,19 @@ function looksLikeToken(run: string): boolean {
   });
 }
 
-/** Why `text` seems to hold a key, a password or a token, or undefined when it does not. The value is never returned. */
-export function secretValueIn(text: string): SecretKind | undefined {
+/**
+ * Format characters (`\p{Cf}`: zero-width space, soft hyphen, bidi controls, the BOM), lone surrogates and control
+ * characters other than tab and line breaks: invisible, so a key with one inside still reads as the key (and
+ * cleanRepositorySpec removes them from an edited spec). Removed before any pattern runs.
+ */
+const INVISIBLE = /[\p{Cf}\p{Cs}]|[^\P{Cc}\t\n\r]/gu;
+
+/**
+ * Why `text` seems to hold a key, a password or a token, or undefined when it does not. The value is never returned.
+ * Invisible characters are removed first, so a zero-width space or a soft hyphen inside a key does not hide it.
+ */
+export function secretValueIn(raw: string): SecretKind | undefined {
+  const text = raw.replace(INVISIBLE, "");
   if (PRIVATE_KEY.test(text)) return "private-key";
   if (URL_CREDENTIALS.test(text)) return "url-credentials";
   for (const line of text.split(/\r\n|\r|\n/)) {

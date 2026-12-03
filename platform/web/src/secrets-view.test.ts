@@ -77,7 +77,7 @@ describe("the Secrets card (ticket 3.31)", () => {
   });
 });
 
-describe("a key typed in a message or the editor (ticket 3.31, criterion 4)", () => {
+describe("a key typed in a message or the editor (ticket 3.31, criterion 1)", () => {
   const refusal = { status: 422, body: { message: SECRET_TEXTS.refusedInChat, reason: "secret-value" } };
 
   it("says why a message was refused", () => {

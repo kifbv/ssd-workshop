@@ -865,6 +865,12 @@ Resources:
             Effect: Deny
             Action: ssm:GetParametersByPath
             Resource: "*"
+          # Ticket 3.31: and neither may write, label, tag or delete one (-deploy's ssm:* on parameter/ssd-workshop/*
+          # covers apps/*): only the secrets function and Franck's reset and allow-list removal change them.
+          - Sid: NoAppSecretWrites
+            Effect: Deny
+            Action: [ssm:PutParameter, ssm:DeleteParameter*, ssm:LabelParameterVersion, ssm:AddTagsToResource]
+            Resource: !Sub arn:aws:ssm:*:${AWS::AccountId}:parameter/ssd-workshop/apps/*
 
   # Claude's cloud sessions (ticket 2.12, Franck's choice 2026-11-24): reads of the workshop's own
   # resources, Bedrock and test emails, and no deploy rights, so only deploys from main change

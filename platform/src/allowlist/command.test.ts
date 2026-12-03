@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeAppTokenStore } from "../../api/app-token/fakes.js";
 import { hashAppToken } from "../../api/app-token/token.js";
+import { appSecretsPk } from "../../api/keys.js";
+import { appSecretFolder, appSecretParameter } from "../../api/settings.js";
+import { deleteAppSecrets, type AppSecretDates, type AppSecretValues } from "../participant/app-secrets.js";
 import { findRepoRoot, runAllowlist, type CommandDeps } from "./command.js";
 import type { GroupRole } from "./logic.js";
 import type { AllowListInput, AllowListStore, RemoveResult } from "./store.js";
@@ -37,11 +40,34 @@ class FakeStore implements AllowListStore {
   readonly tokens = new FakeAppTokenStore();
   readonly nicknames = new Map<string, string>();
 
+  /**
+   * Ticket 3.31: the apps' secrets, values by parameter path (SSM) and dates by `pk` then `sk` (table); removal runs the
+   * real deleteAppSecrets on them, as DynamoAllowListStore does through main.ts.
+   */
+  readonly parameters = new Map<string, string>();
+  readonly secretDates = new Map<string, Set<string>>();
+  readonly secretValues: AppSecretValues = {
+    list: async (nickname) => {
+      const folder = `${appSecretFolder(nickname)}/`;
+      return [...this.parameters.keys()].filter((name) => name.startsWith(folder)).map((name) => name.slice(folder.length));
+    },
+    remove: async (nickname, names) => {
+      for (const name of names) this.parameters.delete(appSecretParameter(nickname, name));
+    },
+  };
+  readonly secretDateStore: AppSecretDates = {
+    listAppSecrets: async (nickname) => [...(this.secretDates.get(appSecretsPk(nickname)) ?? [])],
+    deleteAppSecrets: async (nickname, sortKeys) => {
+      for (const sk of sortKeys) this.secretDates.get(appSecretsPk(nickname))?.delete(sk);
+    },
+  };
+
   async remove(email: string): Promise<RemoveResult> {
     const participantId = this.items.get(email)?.participantId;
     const nickname = participantId === undefined ? undefined : this.nicknames.get(participantId);
     const editLinkDeleted = nickname === undefined ? false : await this.tokens.deleteEditLink(nickname);
-    return { removed: this.items.delete(email), editLinkDeleted };
+    const secretsDeleted = nickname === undefined ? 0 : (await deleteAppSecrets(nickname, this.secretValues, this.secretDateStore)).size;
+    return { removed: this.items.delete(email), editLinkDeleted, secretsDeleted };
   }
 }
 
@@ -186,7 +212,7 @@ describe("allowlist import", () => {
       },
       listAll: async () => [],
       exists: async () => false,
-      remove: async () => ({ removed: false, editLinkDeleted: false }),
+      remove: async () => ({ removed: false, editLinkDeleted: false, secretsDeleted: 0 }),
     };
     expect(await runAllowlist(["import", join(dir, "people.csv")], deps({ createStore: () => failing }))).toBe(1);
     expect(stdout.join("\n")).toBe("Added: 1\nUpdated: 0\nRejected: 0");
@@ -365,6 +391,37 @@ describe("allowlist remove (ticket 3.1)", () => {
     expect(await store.tokens.getAppToken(hashAppToken(secrets.bob))).toMatchObject({ nickname: "Bob-2" });
     const text = output();
     for (const secret of ["@", "p-jane-1", "p-bob-2", secrets.jane, hashAppToken(secrets.jane)]) expect(text, secret).not.toContain(secret);
+  });
+
+  it("ticket 3.31: WHEN Ada is removed with --yes THEN her app's secrets (values and dates) are deleted, Bob's stay, and no value is printed", async () => {
+    const ADA = "ada@example.com";
+    store.items.set(ADA, { email: ADA, group: "alpha", role: "participant", createdAt: "t", participantId: "p-ada-1" });
+    store.items.set(BOB, { email: BOB, group: "alpha", role: "participant", createdAt: "t", participantId: "p-bob-2" });
+    store.nicknames.set("p-ada-1", "Ada");
+    store.nicknames.set("p-bob-2", "Bob");
+    // Values built at run time (no key-like literal in the repository).
+    const valueOf = (who: string): string => [who, "Zq7W", "m4Tx", "9Ln2", "Kp8R"].join("");
+    for (const [nickname, names] of [
+      ["Ada", ["WEATHER_KEY", "MAP_TOKEN"]],
+      ["Bob", ["WEATHER_KEY"]],
+    ] as const) {
+      for (const name of names) store.parameters.set(appSecretParameter(nickname, name), valueOf(`${nickname}${name}`));
+      store.secretDates.set(appSecretsPk(nickname), new Set(names.map((name) => `SECRET#${name}`)));
+    }
+    // A date whose value is already gone still goes.
+    store.secretDates.get(appSecretsPk("Ada"))?.add("SECRET#OLD_KEY");
+    // Without --yes nothing is deleted.
+    expect(await runAllowlist(["remove", ADA], deps())).toBe(0);
+    expect(store.parameters.size).toBe(3);
+    expect(await runAllowlist(["remove", ADA, "--yes"], deps())).toBe(0);
+    expect(stdout[1]).toBe(
+      "Removed the allow-list entry for this address and deleted 3 secrets of their app (values and dates). Their sessions end at their next call; their profile and app are kept.",
+    );
+    expect([...store.parameters.keys()]).toEqual([appSecretParameter("Bob", "WEATHER_KEY")]);
+    expect(store.secretDates.get(appSecretsPk("Ada"))?.size).toBe(0);
+    expect([...(store.secretDates.get(appSecretsPk("Bob")) ?? [])]).toEqual(["SECRET#WEATHER_KEY"]);
+    const text = output();
+    for (const secret of ["@", "p-ada-1", valueOf("AdaWEATHER_KEY"), valueOf("AdaMAP_TOKEN"), valueOf("BobWEATHER_KEY")]) expect(text, secret).not.toContain(secret);
   });
 
   it("refuses a missing, invalid or extra argument before any AWS call, without repeating what was typed", async () => {

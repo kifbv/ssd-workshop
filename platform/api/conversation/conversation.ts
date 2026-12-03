@@ -770,12 +770,13 @@ async function editSpec(request: HttpRequest, participant: ParticipantRecord, de
   }
   // Before anything is read or stored, and before any AI call.
   if (Array.from(text).length > MAX_SPEC_CHARS) return refused("too-long", 400);
-  if (secretValueIn(text) !== undefined) return secretRefusal();
+  // Both the text as sent and as it would be stored (cleanRepositorySpec also replaces email-shaped text).
+  const editedSpec = cleanRepositorySpec(text);
+  if (secretValueIn(text) !== undefined || secretValueIn(editedSpec) !== undefined) return secretRefusal();
   const notFound: Result = { outcome: "not-found", response: jsonResponse(404, { message: NOT_FOUND_MESSAGE }) };
   if (participant.step !== "building" || participant.nickname === undefined) return notFound;
   const conversation = await deps.store.getConversation(participant.id);
   if (conversation?.approvedSpecVersion !== version) return notFound;
-  const editedSpec = cleanRepositorySpec(text);
   if (editedSpec.trim() === "") return refused("edit-empty", 400);
   const gate = await changeGate(participant.id, conversation, deps);
   if ("refusal" in gate) return gate.refusal;

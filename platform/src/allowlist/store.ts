@@ -46,8 +46,8 @@ export interface AllowListStore {
   exists(email: string): Promise<boolean>;
   /**
    * Deletes this address's entry (`removed` false when there was none). A linked profile gets the role REMOVED_ROLE
-   * (ticket 3.10), and the edit link of the linked participant's app is deleted (ticket 3.26: `editLinkDeleted`);
-   * nothing else is touched.
+   * (ticket 3.10), the edit link of the linked participant's app is deleted (ticket 3.26: `editLinkDeleted`), and so
+   * are the app's secrets, values and dates (ticket 3.31: `secretsDeleted`); nothing else is touched.
    */
   remove(email: string): Promise<RemoveResult>;
 }
@@ -56,7 +56,17 @@ export interface RemoveResult {
   removed: boolean;
   /** Ticket 3.26: whether the linked participant's app had an edit link, now deleted (false without a link). */
   editLinkDeleted: boolean;
+  /** Ticket 3.31: how many of the linked participant's app's secrets were deleted (values in SSM and their dates). */
+  secretsDeleted: number;
 }
+
+/**
+ * Ticket 3.31: deletes every secret of an app (values in SSM, then their dates) and answers how many there were; the
+ * real one is `deleteAppSecrets` (../participant/app-secrets.ts), the code `participant reset` runs.
+ */
+export type AppSecretCleanup = (nickname: string) => Promise<number>;
+
+const NO_SECRET_CLEANUP: AppSecretCleanup = () => Promise.reject(new Error("No app secret cleanup was given"));
 
 /** The one method of DynamoDBClient this store uses, so tests can stub it. */
 export interface DynamoSender {
@@ -74,11 +84,16 @@ const isConditionFailed = (error: unknown): boolean =>
 export class DynamoAllowListStore implements AllowListStore {
   private readonly tokens: Pick<EditLinkStore, "deleteEditLink">;
 
+  /**
+   * `appSecrets` (ticket 3.31) is needed by `remove` for a linked participant with a nickname; without one that removal
+   * fails before the entry goes (so a rerun finishes it), never silently leaving the app's secrets behind.
+   */
   constructor(
     private readonly client: DynamoSender,
     private readonly tableName: string,
     private readonly now: () => Date = () => new Date(),
     tokens?: Pick<EditLinkStore, "deleteEditLink">,
+    private readonly appSecrets: AppSecretCleanup = NO_SECRET_CLEANUP,
   ) {
     this.tokens = tokens ?? new DynamoAppTokenStore(client, tableName);
   }
@@ -211,12 +226,19 @@ export class DynamoAllowListStore implements AllowListStore {
     // finishes; the other order would leave a person off the list but still on the dashboard, or with a working edit
     // link, with nothing left to rerun.
     let editLinkDeleted = false;
+    let secretsDeleted = 0;
     if (participantId !== undefined) {
       await this.updateProfile(participantId, { role: REMOVED_ROLE });
       // Ticket 3.26: their app's edit link stops at once. The profile is marked first, and making or renewing a link
       // checks that mark in its own transaction, so none can be made after this delete.
       const nickname = await this.profileNickname(participantId);
-      if (nickname !== undefined) editLinkDeleted = await this.tokens.deleteEditLink(nickname);
+      if (nickname !== undefined) {
+        editLinkDeleted = await this.tokens.deleteEditLink(nickname);
+        // Ticket 3.31: the app's secrets go too, as `participant reset` deletes them, before the entry: a failure leaves
+        // the entry, so running remove again finishes the job. A save already under way when the entry goes may still
+        // land (its session check passed before); `participant reset <nick>` deletes that one.
+        secretsDeleted = await this.appSecrets(nickname);
+      }
     }
     try {
       // The condition tells "removed" from "there was none" without returning the old item.
@@ -228,9 +250,9 @@ export class DynamoAllowListStore implements AllowListStore {
         }),
       );
     } catch (error) {
-      if (isConditionFailed(error)) return { removed: false, editLinkDeleted };
+      if (isConditionFailed(error)) return { removed: false, editLinkDeleted, secretsDeleted };
       throw error;
     }
-    return { removed: true, editLinkDeleted };
+    return { removed: true, editLinkDeleted, secretsDeleted };
   }
 }

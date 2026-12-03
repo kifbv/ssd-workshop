@@ -102,7 +102,7 @@ describe("DynamoAllowListStore.exists and remove (ticket 3.1)", () => {
   it("criterion 1: deletes only the EMAIL#/ALLOW item, conditional on it existing, and returns no old values", async () => {
     const { client, sent } = stubClient([meta, meta]);
     const store = new DynamoAllowListStore(client, "ssd-workshop-data");
-    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: true, editLinkDeleted: false });
+    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: true, editLinkDeleted: false, secretsDeleted: 0 });
     expect(sent).toHaveLength(2);
     expect((sent[1] as DeleteItemCommand).input).toEqual({
       TableName: "ssd-workshop-data",
@@ -115,7 +115,7 @@ describe("DynamoAllowListStore.exists and remove (ticket 3.1)", () => {
     const missing = new ConditionalCheckFailedException({ message: "The conditional request failed", $metadata: {} });
     const { client } = stubClient([meta, missing, meta, Object.assign(new Error("denied"), { name: "AccessDeniedException" })]);
     const store = new DynamoAllowListStore(client, "ssd-workshop-data");
-    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: false, editLinkDeleted: false });
+    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: false, editLinkDeleted: false, secretsDeleted: 0 });
     await expect(store.remove("jane@example.com")).rejects.toThrow("denied");
   });
 });
@@ -165,7 +165,7 @@ describe("the linked profile follows the allow-list (ticket 3.10)", () => {
     // The profile has no nickname yet: no app, no edit link.
     const { client, sent } = stubClient([linked, meta, meta, meta]);
     const store = new DynamoAllowListStore(client, "ssd-workshop-data");
-    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: true, editLinkDeleted: false });
+    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: true, editLinkDeleted: false, secretsDeleted: 0 });
     expect((sent[1] as UpdateItemCommand).input).toMatchObject({
       Key: PROFILE,
       UpdateExpression: "SET #role = :role",
@@ -186,8 +186,8 @@ describe("the linked profile follows the allow-list (ticket 3.10)", () => {
     const named = { ...meta, Item: { nickname: { S: "Jane-1" } } };
     const link = { ...meta, Item: { secret: { S: "s" }, secretHash: { S: hash }, nickname: { S: "Jane-1" } } };
     const { client, sent } = stubClient([linked, meta, named, link, meta as never, meta]);
-    const store = new DynamoAllowListStore(client, "ssd-workshop-data");
-    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: true, editLinkDeleted: true });
+    const store = new DynamoAllowListStore(client, "ssd-workshop-data", undefined, undefined, async () => 0);
+    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: true, editLinkDeleted: true, secretsDeleted: 0 });
     const keys = sent.map((c) => `${c.constructor.name} ${(c.input as { Key?: { pk?: { S?: string } } }).Key?.pk?.S ?? ""}`);
     expect(keys).toEqual([
       "GetItemCommand EMAIL#jane@example.com",
@@ -209,6 +209,35 @@ describe("the linked profile follows the allow-list (ticket 3.10)", () => {
     expect(sent.map((command) => command.constructor.name)).not.toContain("DeleteItemCommand");
   });
 
+  it("ticket 3.31: WHEN a linked entry is removed THEN the app's secrets are deleted after the edit link and before the entry goes", async () => {
+    const named = { ...meta, Item: { nickname: { S: "Jane-1" } } };
+    const { client, sent } = stubClient([linked, meta, named, meta, meta]);
+    const cleaned: string[] = [];
+    const store = new DynamoAllowListStore(client, "ssd-workshop-data", undefined, undefined, async (nickname) => {
+      cleaned.push(`${nickname} after ${sent.length} calls`);
+      return 2;
+    });
+    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: true, editLinkDeleted: false, secretsDeleted: 2 });
+    // Entry read, profile marked, nickname read, edit link read; then the secrets; then the entry's delete.
+    expect(cleaned).toEqual(["Jane-1 after 4 calls"]);
+    expect(sent.map((command) => command.constructor.name).at(-1)).toBe("DeleteItemCommand");
+  });
+
+  it("ticket 3.31: WHEN deleting the app's secrets fails, or no cleanup was given, THEN the entry stays, so running remove again finishes the job", async () => {
+    const named = { ...meta, Item: { nickname: { S: "Jane-1" } } };
+    for (const cleanup of [
+      async () => {
+        throw Object.assign(new Error("throttled"), { name: "ThrottlingException" });
+      },
+      undefined,
+    ]) {
+      const { client, sent } = stubClient([linked, meta, named, meta]);
+      const store = new DynamoAllowListStore(client, "ssd-workshop-data", undefined, undefined, cleanup);
+      await expect(store.remove("jane@example.com")).rejects.toThrow();
+      expect(sent.map((command) => command.constructor.name)).not.toContain("DeleteItemCommand");
+    }
+  });
+
   it("WHEN the profile update fails THEN the entry stays, so running remove again finishes the job", async () => {
     const { client, sent } = stubClient([linked, Object.assign(new Error("throttled"), { name: "ThrottlingException" })]);
     const store = new DynamoAllowListStore(client, "ssd-workshop-data");
@@ -221,7 +250,7 @@ describe("the linked profile follows the allow-list (ticket 3.10)", () => {
     const missing = new ConditionalCheckFailedException({ message: "The conditional request failed", $metadata: {} });
     const { client, sent } = stubClient([meta, missing]);
     const store = new DynamoAllowListStore(client, "ssd-workshop-data");
-    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: false, editLinkDeleted: false });
+    await expect(store.remove("jane@example.com")).resolves.toEqual({ removed: false, editLinkDeleted: false, secretsDeleted: 0 });
     expect(sent).toHaveLength(2);
   });
 });

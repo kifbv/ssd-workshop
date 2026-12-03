@@ -308,7 +308,7 @@ function expectAdaReset(s: Setup, kept: { allow: string; nicknames: string; sess
   // Ticket 3.26 criterion 5: Ada's app's edit link and its lookup item are gone.
   expect(s.store.tokens.links.has("ada")).toBe(false);
   expect([...s.store.tokens.tokens.values()].filter((t) => t.app === "ada")).toEqual([]);
-  // Ticket 3.31 criterion 6: Ada's secrets are gone from SSM, and their dates from the table.
+  // Ticket 3.31 (reset, docs/decisions.md): Ada's secrets are gone from SSM, and their dates from the table.
   expect([...s.parameters.parameters.keys()].filter((k) => k.startsWith("/ssd-workshop/apps/ada/"))).toEqual([]);
   expect(s.secretDates.items.get(appSecretsPk("Ada"))?.size ?? 0).toBe(0);
   expect(JSON.stringify([...s.table.allow])).toBe(kept.allow);
@@ -608,7 +608,7 @@ describe("ticket 3.18 criterion 8: reset and the app's photos and recordings", (
   });
 });
 
-describe("ticket 3.31 criterion 6: reset and the app's secrets", () => {
+describe("ticket 3.31 (reset, docs/decisions.md): reset and the app's secrets", () => {
   it("WHEN reset runs without --yes THEN it counts the app's secrets and deletes none", async () => {
     const s = setup();
     const before = snapshot(s);

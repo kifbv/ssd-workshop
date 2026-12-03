@@ -154,7 +154,8 @@ Depends on: 3.29. Areas: api, web, infra (access stack change for Franck).
 ### 3.32 Server code per app
 
 The builder may write `server/` (one handler, Node or Python) and schedules; the deployer creates or updates the app's
-function, role and schedules; the page calls it under `/api/apps/<nick>/server/`.
+function, role and schedules; the page calls it under `/api/apps/<nick>/server/`. It also adds the deploy check's
+second guard from "Secrets": a build whose files hold a stored value (by hash) is refused (deferred from 3.31).
 
 Depends on: 3.30, 3.31. Areas: infra (access stack), api, builder, eval.
 
@@ -162,6 +163,9 @@ Depends on: 3.30, 3.31. Areas: infra (access stack), api, builder, eval.
 - WHEN the build eval builds an app with a keyed weather service and a stand-in key THEN the page shows the weather and
   the key never appears in the page, the repository or a log.
 - WHEN a schedule is in the spec THEN it runs at most as often as the cap allows (minimum interval, question 4).
+- WHEN a build's files contain one of the app's stored secret values (compared by hash, as the approved design says)
+  THEN the deploy check refuses the build and names the secret, never the value (deferred from 3.31, the first ticket
+  to read values; test on the deploy check with a stand-in value).
 
 ### 3.33 Per-app cost meter and cap
 

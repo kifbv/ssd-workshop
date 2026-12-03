@@ -2396,7 +2396,7 @@ describe("ticket 3.21: Amazon Transcribe for the AI tasks", () => {
   });
 });
 
-describe("ticket 3.31: apps' secrets in SSM (criterion 5)", () => {
+describe("ticket 3.31: apps' secrets in SSM (criterion 1: no role but the secrets function writes, none reads)", () => {
   const deploy = deployStatements(template);
   const boundary = boundaryStatements(template);
   const claude = [...statements(template, "DeployPolicyRead"), ...statements(template, "SessionPolicy")];
@@ -2458,8 +2458,22 @@ describe("ticket 3.31: apps' secrets in SSM (criterion 5)", () => {
     for (const resource of PARENTS) expect(deniedBy(deploy, "ssm:GetParametersByPath", resource), resource).toBe(true);
     // {{resolve:ssm:/ssd-workshop/alert-email:1}} (ticket 3.13) is read with GetParameters.
     expect(allowedBy(deploy, "ssm:GetParameters", parameter("/ssd-workshop/alert-email"))).toBe(true);
-    // Its deploy rights still create, update and delete the workshop's own parameters (none under apps/ today).
+    // Its deploy rights still create, update and delete the workshop's own parameters outside apps/.
     expect(allowedBy(deploy, "ssm:PutParameter", parameter("/ssd-workshop/alert-email"))).toBe(true);
+  });
+
+  it("WHEN the deploy role writes, deletes, labels or tags an app's secret THEN it is denied, whatever -deploy's ssm:* allows", () => {
+    const WRITES = ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:AddTagsToResource"];
+    for (const action of WRITES) {
+      for (const resource of [SECRET, parameter("/ssd-workshop/apps/bob/MAP_TOKEN"), `arn:aws:ssm:us-east-1:${ACCOUNT}:parameter/ssd-workshop/apps/ada/K`]) {
+        expect(allowedBy(deploy, action, resource), `${action} ${resource}`).toBe(false);
+        expect(deniedBy(deploy, action, resource), `${action} ${resource}`).toBe(true);
+      }
+      // The Claude user carries the same deny (and had no such Allow to begin with).
+      expect(deniedBy(claude, action, SECRET, CLAUDE), action).toBe(true);
+    }
+    // Only apps/ is fenced off: the workshop's other parameters stay the deploy role's to manage.
+    for (const action of WRITES) expect(allowedBy(deploy, action, parameter("/ssd-workshop/alert-email")), action).toBe(true);
   });
 
   it("WHEN the Claude user reads an app's secret, a parameter tree or any parameter THEN it is denied, twice over", () => {
@@ -2473,7 +2487,7 @@ describe("ticket 3.31: apps' secrets in SSM (criterion 5)", () => {
     for (const action of ["ssm:PutParameter", "ssm:DeleteParameter", "kms:Decrypt"]) expect(allowedBy(claude, action, SECRET, CLAUDE), action).toBe(false);
   });
 
-  it("keeps the two denies in -deploy-read, which both the deploy role and the Claude user carry", () => {
+  it("keeps the three denies in -deploy-read, which both the deploy role and the Claude user carry", () => {
     const read = statements(template, "DeployPolicyRead");
     expect(read.find((st) => st.Sid === "NoAppSecretReads")).toEqual({
       Sid: "NoAppSecretReads",
@@ -2482,5 +2496,11 @@ describe("ticket 3.31: apps' secrets in SSM (criterion 5)", () => {
       Resource: { "Fn::Sub": "arn:aws:ssm:*:${AWS::AccountId}:parameter/ssd-workshop/apps/*" },
     });
     expect(read.find((st) => st.Sid === "NoParameterTreeReads")).toEqual({ Sid: "NoParameterTreeReads", Effect: "Deny", Action: "ssm:GetParametersByPath", Resource: "*" });
+    expect(read.find((st) => st.Sid === "NoAppSecretWrites")).toEqual({
+      Sid: "NoAppSecretWrites",
+      Effect: "Deny",
+      Action: ["ssm:PutParameter", "ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:AddTagsToResource"],
+      Resource: { "Fn::Sub": "arn:aws:ssm:*:${AWS::AccountId}:parameter/ssd-workshop/apps/*" },
+    });
   });
 });

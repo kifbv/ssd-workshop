@@ -1663,7 +1663,7 @@ describe("api stack: secrets function (ticket 3.31)", () => {
     expect([...reachers]).toEqual([`${STACK_NAMES.api} ${JSON.stringify([{ Ref: f.roleEntry()?.[0] }])}`]);
   });
 
-  it("criterion 5 (CDK output): no role may read an app's secret, and only this one may write or delete one", () => {
+  it("ticket 3.31 criterion 1 (CDK output): no role may read an app's secret, and only this one may write or delete one", () => {
     const readers: string[] = [];
     const writers: string[] = [];
     for (const [st, id, policy] of [...ofType("AWS::IAM::Policy"), ...ofType("AWS::IAM::ManagedPolicy")]) {

@@ -2774,7 +2774,7 @@ async function expectValueGone(): Promise<void> {
 const secretsCalls = (calls: Call[]) => calls.filter((c) => c.path.startsWith("/api/secrets"));
 
 describe("the Secrets form (ticket 3.31)", () => {
-  it("criterion 3: WHEN step 2 shows a spec with ## Secrets THEN the form shows each name and purpose; after Save it says Set on 3 Dec and holds no value", async () => {
+  it("ticket 3.31 criterion 1: WHEN step 2 shows a spec with ## Secrets THEN the form shows each name and purpose; after Save it says Set on 3 Dec and holds no value", async () => {
     const dialogs: string[] = [];
     page.on("dialog", (dialog) => {
       dialogs.push(dialog.message());
@@ -2821,7 +2821,7 @@ describe("the Secrets form (ticket 3.31)", () => {
     expect(secretsCalls(calls)).toEqual([]);
   });
 
-  it("criterion 3: WHEN step 4 shows THEN the form lists the live spec's secrets; Replace, then Remove with an in-page confirmation; a name the spec dropped can only be removed", async () => {
+  it("ticket 3.31 criterion 1: WHEN step 4 shows THEN the form lists the live spec's secrets; Replace, then Remove with an in-page confirmation; a name the spec dropped can only be removed", async () => {
     const dialogs: string[] = [];
     page.on("dialog", (dialog) => {
       dialogs.push(dialog.message());
@@ -2874,7 +2874,7 @@ describe("the Secrets form (ticket 3.31)", () => {
     expect(dialogs).toEqual([]);
   });
 
-  it("criterion 4: WHEN a key typed in step 4's box is refused (422) THEN the box is emptied, the reason shows and no bubble is added", async () => {
+  it("ticket 3.31 criterion 1: WHEN a key typed in step 4's box is refused (422) THEN the box is emptied, the reason shows and no bubble is added", async () => {
     const four = fakeStepFour();
     const calls = await mockApi({
       ...four.handlers,

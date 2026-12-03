@@ -61,6 +61,10 @@ describe("formatRemoveReport (ticket 3.1)", () => {
     }
     expect(formatRemoveReport("removed", true)).toContain("and deleted their app's edit link.");
     expect(formatRemoveReport("removed")).not.toContain("edit link");
+    // Ticket 3.31: a count of the app's secrets, never a name or a value.
+    expect(formatRemoveReport("removed", true, 1)).toContain("and deleted their app's edit link and 1 secret of their app (values and dates).");
+    expect(formatRemoveReport("removed", false, 2)).toContain("and deleted 2 secrets of their app (values and dates).");
+    expect(formatRemoveReport("removed", false, 0)).not.toContain("secret");
   });
 });
 

@@ -22,6 +22,7 @@ import {
   type ResetCommand,
 } from "../conversation/command.js";
 import type { ParticipantResetStore } from "./store.js";
+import { deleteAppSecrets, type AppSecretValues } from "./app-secrets.js";
 
 export const USAGE = `Usage: npm run participant -- reset <nickname> [--yes]
 
@@ -47,13 +48,8 @@ export interface AppMediaFiles {
   forget(nickname: string): Promise<void>;
 }
 
-/** Ticket 3.31: the app's secrets in SSM (`/ssd-workshop/apps/<lower-cased nickname>/<NAME>`, SecureString). */
-export interface AppSecretValues {
-  /** The names of the app's parameters, from their metadata only (never a value). */
-  list(nickname: string): Promise<string[]>;
-  /** Deletes these parameters of the app (one already gone is fine). */
-  remove(nickname: string, names: readonly string[]): Promise<void>;
-}
+/** Ticket 3.31: the app's secrets in SSM (./app-secrets.ts, shared with the allow-list's `remove`). */
+export type { AppSecretValues };
 
 export interface ParticipantDeps {
   /** Called only once the arguments are accepted, so a usage error makes no AWS call. */
@@ -200,11 +196,7 @@ async function reset(command: ResetCommand, deps: ParticipantDeps, store: Partic
   await mediaPass();
   // Ticket 3.31: the app's secrets, values (SSM) then dates (table), after the waits above, so a save that was under way
   // when the reset began has landed and goes too (after the restart no spec names a secret, so no new save is accepted).
-  const parameters = await secrets.list(nickname);
-  await secrets.remove(nickname, parameters);
-  const dates = await store.listAppSecrets(nickname);
-  await store.deleteAppSecrets(nickname, dates);
-  const secretsDeleted = new Set([...secretNames, ...parameters, ...dates.map((sk) => sk.replace(/^SECRET#/, ""))]).size;
+  const secretsDeleted = new Set([...secretNames, ...(await deleteAppSecrets(nickname, secrets, store))]).size;
   deps.out(`Deleted ${describeSecrets(secretsDeleted)} (values in SSM and their dates).`);
   const lateEditLink = await store.deleteEditLink(nickname);
   deps.out(editLinkDeleted || lateEditLink ? "Deleted the app's edit link: saving through it answers \"This link is view only.\"." : "The app had no edit link.");

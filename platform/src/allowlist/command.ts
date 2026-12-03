@@ -78,10 +78,11 @@ export async function runAllowlist(args: readonly string[], deps: CommandDeps): 
     if (parsed.command === "remove") {
       const store = deps.createStore();
       // Without --yes the command only looks; with it, the delete itself says whether there was an entry.
-      // With --yes the person's app's edit link is deleted too (ticket 3.26); only whether there was one is printed.
+      // With --yes the person's app's edit link (ticket 3.26) and secrets (ticket 3.31) are deleted too; only whether
+      // there was a link and how many secrets are printed.
       if (parsed.confirmed) {
-        const { removed, editLinkDeleted } = await store.remove(parsed.email);
-        deps.out(formatRemoveReport(removed ? "removed" : "absent", editLinkDeleted));
+        const { removed, editLinkDeleted, secretsDeleted } = await store.remove(parsed.email);
+        deps.out(formatRemoveReport(removed ? "removed" : "absent", editLinkDeleted, secretsDeleted));
       } else {
         deps.out(formatRemoveReport((await store.exists(parsed.email)) ? "found" : "absent"));
       }
