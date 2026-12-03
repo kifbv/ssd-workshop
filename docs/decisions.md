@@ -12,9 +12,9 @@ Choices made while building that the specification left open. Newest phase first
 - **Spec deltas:** a change to signed-off behaviour is recorded here as ADDED, CHANGED or REMOVED,
   with the date and the pull request.
 
-## Phase 3d: freer specs
+## Phase 3d: any idea, limited only by cost
 
-- **Direction (Franck, 2026-12-03, project thread):** "we need to relax the spec rules a lot", after tester `pierrel`'s background image became a dark colour (the change AI rewrote it; nothing in the spec rules or AGENTS.md carries a picture or a theme). Brief and questions: `docs/phases/phase-3d.md`; the spec delta waits for Franck's yes there.
+- **Direction (Franck, 2026-12-03, project thread):** first "we need to relax the spec rules a lot" (after tester `pierrel`'s background image became a dark colour), then: no blocking of any idea; the only limit is that apps cost no more than X; anything secret or personal an app needs is stored and deployed outside the AI. Brief and questions: `docs/phases/phase-3d.md`; the spec delta waits for Franck's yes there.
 
 ## Phase 3c: one edit link per app
 
