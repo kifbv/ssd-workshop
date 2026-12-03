@@ -543,8 +543,14 @@ export function unpinnedScripts(html: string): { line: number; address: string }
   for (const match of html.matchAll(SCRIPT_SRC)) {
     const address = (match[1] ?? match[2] ?? match[3] ?? "").trim();
     if (!/^https:/i.test(address)) continue;
-    const path = address.replace(/^https:\/\/[^/?#]*/i, "").replace(/[?#].*$/s, "");
-    if (EXACT_VERSION.test(path)) continue;
+    // The path as the browser will ask for it: dot segments (`/../`, `%2e%2e`) resolved, query and fragment left out.
+    let path: string | undefined;
+    try {
+      path = new URL(address).pathname;
+    } catch {
+      path = undefined;
+    }
+    if (path !== undefined && EXACT_VERSION.test(path)) continue;
     for (let at = counted; at < (match.index ?? 0); at += 1) if (html.charCodeAt(at) === 10) line += 1;
     counted = match.index ?? 0;
     found.push({ line, address });

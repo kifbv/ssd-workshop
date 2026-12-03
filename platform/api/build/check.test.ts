@@ -753,11 +753,13 @@ describe("ticket 3.30 (Franck, 2026-12-03): an outside script names an exact ver
       '<script title="a>b" src="https://unpkg.com/a/x.js"></script>',
       '<script src="https://unpkg.com/leaflet/dist/leaflet.js?/1.2.3"></script>',
       '<script src="https://unpkg.com/leaflet/dist/leaflet.js#@1.2.3"></script>',
+      '<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/../leaflet/dist/leaflet.js"></script>',
+      '<script src="https://unpkg.com/leaflet/1.2.3/%2e%2e/dist/leaflet.js"></script>',
     ].join("\n");
-    expect(unpinnedScripts(html).map((s) => s.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(unpinnedScripts(html).map((s) => s.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     const result = checkApp([text("index.html", html)]);
     expect(result.ok).toBe(false);
-    expect(result.problems.filter((p) => /exact version/.test(p.reason)).map((p) => p.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(result.problems.filter((p) => /exact version/.test(p.reason)).map((p) => p.line)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 
   it("stays fast on long hostile input", () => {
