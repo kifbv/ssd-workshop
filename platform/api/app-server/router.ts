@@ -54,11 +54,11 @@ export const CORS_HEADERS = { "access-control-allow-origin": "*" } as const;
 /** Ticket 3.32 try 2: on every answer of the router, so no answer can run as a page or a script on the workshop's origin. */
 export const SERVER_SECURITY_HEADERS = { "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'" } as const;
 /**
- * Ticket 3.32 try 2 (decision "(3.32) Answer types"): the only content types an app's server may answer with; the text
- * ones are sent with `charset=utf-8`. Any other type (HTML, XML, XSL, SVG, scripts, styles, multipart, a malformed
+ * Ticket 3.32 try 2 (decision "(3.32) Answer types"): the only content types an app's server may answer with, all text
+ * (the answer's body is always text; images go through workshop.media), sent with `charset=utf-8`. Any other type (HTML, XML, XSL, SVG, scripts, styles, multipart, a malformed
  * one) is sent as FALLBACK_ANSWER_TYPE.
  */
-export const ANSWER_TYPES = ["application/json", "text/plain", "text/csv", "image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export const ANSWER_TYPES = ["application/json", "text/plain", "text/csv"] as const;
 export const FALLBACK_ANSWER_TYPE = "application/octet-stream";
 export const PREFLIGHT_HEADERS = {
   ...CORS_HEADERS,

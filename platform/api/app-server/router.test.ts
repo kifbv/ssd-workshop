@@ -106,7 +106,7 @@ describe("the app server router (ticket 3.32): /api/apps/<nick>/server/", () => 
     const ACTIVE = [
       "text/html", "application/xhtml+xml", "text/xsl", "application/xslt+xml", "multipart/x-mixed-replace; boundary=x", "text/ecmascript",
       "application/ecmascript", "text/jscript", "text/css", "application/javascript", "image/svg+xml", "text/vtt", "application/pdf",
-      "bad type", "text/plain\r\nset-cookie: x=1", "text/plainx", "", "TEXT/HTML; charset=utf-8",
+      "bad type", "text/plain\r\nset-cookie: x=1", "text/plainx", "", "TEXT/HTML; charset=utf-8", "image/png", "image/jpeg", "image/gif", "image/webp",
     ];
     for (const type of ACTIVE) {
       const { send } = setup({ kind: "ok", payload: JSON.stringify({ status: 200, type, body: "<script>x</script>" }) });
@@ -115,16 +115,12 @@ describe("the app server router (ticket 3.32): /api/apps/<nick>/server/", () => 
       expect(answer.headers?.["x-content-type-options"], type).toBe("nosniff");
       expect(answer.headers?.["content-security-policy"], type).toBe("sandbox; default-src 'none'");
     }
-    expect([...ANSWER_TYPES]).toEqual(["application/json", "text/plain", "text/csv", "image/png", "image/jpeg", "image/gif", "image/webp"]);
+    expect([...ANSWER_TYPES]).toEqual(["application/json", "text/plain", "text/csv"]);
     const ALLOWED: [string, string][] = [
       ["application/json", "application/json; charset=utf-8"],
       ["Application/JSON; charset=latin1", "application/json; charset=utf-8"],
       ["text/plain", "text/plain; charset=utf-8"],
       ["text/csv; header=present", "text/csv; charset=utf-8"],
-      ["image/png", "image/png"],
-      ["image/jpeg", "image/jpeg"],
-      ["image/gif", "image/gif"],
-      ["image/webp", "image/webp"],
     ];
     for (const [given, sent] of ALLOWED) {
       const { send } = setup({ kind: "ok", payload: JSON.stringify({ status: 200, type: given, body: "x" }) });

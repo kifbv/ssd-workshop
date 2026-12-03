@@ -207,8 +207,8 @@ paths:
   version stays retained for Franck to delete.
 - The site stack builds the pages (`buildWeb`, esbuild) at synth time into `cdk.out/ssd-workshop-web` and uploads that
   folder, not `platform/web`: a new static file must be added to `STATIC_FILES` in `platform/web/build.ts`.
-- A Lambda function cannot invoke another (the boundary has no `lambda:InvokeFunction`, and invoke permissions
-  are only for API Gateway, EventBridge, SNS and S3): hand work off through an `ssd-workshop-*` SQS queue and an
+- A Lambda function cannot invoke another, except the app-server router and tick invoking `ssd-workshop-app-server-*`
+  (3.32: the boundary allows `lambda:InvokeFunction` only on those; invoke permissions are only for API Gateway, EventBridge, SNS and S3): hand work off through an `ssd-workshop-*` SQS queue and an
   event source mapping (ticket 1.7), with identity-based rights only (no queue policy: `sqs:AddPermission` is denied).
 - An SQS-fed Lambda (batch size 1) gets a visibility timeout just above its timeout, and the last redelivery
   (`(maxReceiveCount - 1) x visibility + timeout`) must end before any "stale" cutoff the code uses, or retries find

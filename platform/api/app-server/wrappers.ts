@@ -66,8 +66,13 @@ function hide(text) {
 
 for (const stream of [process.stdout, process.stderr]) {
   const write = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => write(typeof chunk === "string" ? hide(chunk) : Buffer.isBuffer(chunk) ? hide(chunk.toString("utf8")) : chunk, ...rest);
+  stream.write = (chunk, ...rest) =>
+    write(typeof chunk === "string" ? hide(chunk) : ArrayBuffer.isView(chunk) ? hide(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("utf8")) : chunk, ...rest);
 }
+// Errors thrown outside handle (a timer, a promise nobody awaits): only the error's name, never its message or stack.
+const nameOf = (error) => (error && typeof error.name === "string" ? error.name : "Error");
+process.on("uncaughtException", (error) => console.error("The app's server code failed later: " + nameOf(error)));
+process.on("unhandledRejection", (error) => console.error("The app's server code failed later: " + nameOf(error)));
 // Every argument is formatted first (objects, errors and their stacks), then masked as one text.
 for (const level of ["log", "info", "warn", "error", "debug", "trace"]) {
   const original = console[level].bind(console);

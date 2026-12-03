@@ -133,6 +133,14 @@ const NODE_LOGS = `export async function handle(request, workshop) {
   console.info("visitor said", { said: "hello " + key });
   return { body: { ok: true } };
 }`;
+const NODE_LATE = `export async function handle() {
+  const key = process.env.WEATHER_KEY;
+  process.stdout.write(new TextEncoder().encode("bytes " + key + "\\n"));
+  setTimeout(() => { throw new Error("late " + key); }, 0);
+  Promise.reject(new Error("not awaited " + key));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { body: { ok: true } };
+}`;
 const NODE_THROWS = `export async function handle() {
   throw new TypeError("failed with " + process.env.WEATHER_KEY);
 }`;
@@ -159,6 +167,15 @@ describe("the Node.js entry (ticket 3.32 try 2)", () => {
     expect(result.log).toContain("could not call with [secret WEATHER_KEY]");
     expect(result.answer.status).toBe(200);
   }, 30_000);
+
+  it("WHEN the code writes bytes, throws from a timer or leaves a promise rejected THEN the log holds no value, only the error's name (try 3)", async () => {
+    const k = keys();
+    const result = await run("node", NODE_LATE, k);
+    expect(result.log).not.toContain(k.standIn);
+    expect(result.log).toContain("bytes [secret WEATHER_KEY]");
+    expect(result.log).toContain("The app's server code failed later: Error");
+    expect(result.answer.status).toBe(200);
+  });
 
   it("WHEN the app's handle throws THEN the page gets a plain 500 and the log only the error's name", async () => {
     const k = keys();
