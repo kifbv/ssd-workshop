@@ -15,6 +15,14 @@ import {
   mediaKindOf,
   aiKindOf,
   aiProblem,
+  anyIdeaKindOf,
+  askProblem,
+  asksForLook,
+  lookProblem,
+  mapProblem,
+  type AskCheck,
+  type LookCheck,
+  type MapCheck,
   AI_HELPER,
   type AiCheck,
   MEDIA_FILTER,
@@ -660,7 +668,7 @@ describe("scoreBuild", () => {
   it("ticket 3.19: the build file's media cases are specs of the right shape, one photo gallery and one voice-message app", () => {
     const parsed = parseReadinessExamples(readFileSync(new URL("../../api/eval/build.json", import.meta.url), "utf8"));
     if ("error" in parsed) throw new Error(parsed.error);
-    expect(parsed.map((example) => example.category)).toEqual(["photo", "voice", "ai-tags", "ai-receipt"]);
+    expect(parsed.map((example) => example.category)).toEqual(["photo", "voice", "ai-tags", "ai-receipt", "look-photo", "map", "ai-ask"]);
     for (const example of parsed.filter((e) => mediaKindOf(e.category) !== undefined)) {
       expect(example.expected).toBe("ready");
       expect(example.spec.toLowerCase()).toContain(`${MEDIA_FILTER[mediaKindOf(example.category) ?? "photo"]} filter`);
@@ -686,6 +694,63 @@ describe("scoreBuild", () => {
     }
     expect(aiKindOf("photo")).toBeUndefined();
     expect(AI_HELPER).toEqual({ "ai-tags": { helper: "tagPhoto", task: "tag-photo" }, "ai-receipt": { helper: "readPhoto", task: "read-photo" } });
+  });
+
+  it("ticket 3.30: the build file's phase 3d cases: a Look with a photo of the Pyrénées, a Leaflet map, an app using workshopData.ask; only the first has a Look section", () => {
+    const parsed = parseReadinessExamples(readFileSync(new URL("../../api/eval/build.json", import.meta.url), "utf8"));
+    if ("error" in parsed) throw new Error(parsed.error);
+    const extra = parsed.filter((e) => anyIdeaKindOf(e.category) !== undefined);
+    expect(extra.map((e) => [anyIdeaKindOf(e.category), e.expected, asksForLook(e.spec)])).toEqual([
+      ["look-photo", "ready", true],
+      ["map", "ready", false],
+      ["ai-ask", "ready", false],
+    ]);
+    expect(extra[0]?.spec).toMatch(/## Look\n- Background: a photo of the Pyrénées behind every screen/);
+    expect(extra[1]?.spec).toMatch(/Leaflet/);
+    expect(extra[2]?.spec).toMatch(/workshop's AI/);
+    for (const example of extra) expect(screenNames(example.spec).length).toBeGreaterThanOrEqual(2);
+    expect(parsed.filter((e) => e.category !== "look-photo").every((e) => !asksForLook(e.spec))).toBe(true);
+    expect(anyIdeaKindOf("photo")).toBeUndefined();
+    expect(asksForLook("# X\n\n## Looks\n- y")).toBe(false);
+    expect(asksForLook("# X\n\n## look \n- y")).toBe(true);
+  });
+
+  it("ticket 3.30 criteria 1 to 3: each phase 3d case passes only with its own check met", () => {
+    const look: LookCheck = { screens: 4, withPicture: 4, pictures: ["upload.wikimedia.org"], failedPictures: [], errors: [] };
+    expect(lookProblem(look)).toBeUndefined();
+    expect(scoreBuild({ ...ok, look, lookAsked: true }).detail).toContain("a background picture on all 4 screens (upload.wikimedia.org)");
+    expect(lookProblem({ ...look, withPicture: 3 })).toBe("a background picture on 3 of 4 screens");
+    expect(lookProblem({ ...look, failedPictures: ["https://upload.wikimedia.org/x.jpg (404)"] })).toBe("picture(s) that did not load: https://upload.wikimedia.org/x.jpg (404)");
+    expect(scoreBuild({ ...ok, look: { ...look, errors: ["boom"] } })).toEqual({ pass: false, detail: "1 console error(s) on the screens: boom" });
+
+    const map: MapCheck = { cdnScripts: ["unpkg.com/leaflet@1.9.4/dist/leaflet.js"], failedScripts: [], tiles: 12, errors: [] };
+    expect(mapProblem(map)).toBeUndefined();
+    expect(scoreBuild({ ...ok, map }).detail).toContain("map drawn (12 tiles) with unpkg.com/leaflet@1.9.4/dist/leaflet.js");
+    expect(mapProblem({ ...map, cdnScripts: [] })).toBe("no library script loaded from a CDN");
+    expect(mapProblem({ ...map, tiles: 0 })).toBe("the map draws no tile");
+    expect(mapProblem({ ...map, failedScripts: ["unpkg.com/x.js"] })).toBe("CDN script(s) that did not load: unpkg.com/x.js");
+
+    const ask: AskCheck = { helper: true, called: true, shown: true, savedEarly: false, saved: true, errors: [] };
+    expect(askProblem(ask)).toBeUndefined();
+    // An ask app calls the AI helper on purpose: usesAi is no problem there.
+    expect(scoreBuild({ ...ok, ask, usesAi: true })).toMatchObject({ pass: true, detail: expect.stringContaining("calls workshopData.ask, answer shown, saved only after Save") });
+    expect(askProblem({ ...ask, helper: false })).toBe("the app's code does not call workshopData.ask");
+    expect(askProblem({ ...ask, called: false, shown: false, saved: false })).toBe("the app did not ask the AI (ask) from its button");
+    expect(askProblem({ ...ask, shown: false })).toBe("the AI's answer is not shown on the page");
+    expect(askProblem({ ...ask, savedEarly: true })).toBe("the AI's answer was saved before the visitor pressed Save");
+    expect(askProblem({ ...ask, saved: false })).toBe("the answer was not saved after the visitor pressed Save");
+    // Any other case calling the AI still fails.
+    expect(scoreBuild({ ...ok, usesAi: true })).toEqual({ pass: false, detail: "calls workshopData.ai though the spec asks for no AI" });
+  });
+
+  it("ticket 3.30 criterion 6: without a Look section, a background picture or an outside font fails; with one, they pass", () => {
+    const plainLook = { pictures: ["upload.wikimedia.org/a.jpg"], fonts: ["fonts.googleapis.com"] };
+    expect(scoreBuild({ ...ok, lookAsked: false, plainLook: { pictures: [], fonts: [] } })).toMatchObject({ pass: true, detail: expect.stringContaining("no picture or font of its own (no Look)") });
+    expect(scoreBuild({ ...ok, lookAsked: false, plainLook })).toEqual({
+      pass: false,
+      detail: "a background picture though the spec has no Look section: upload.wikimedia.org/a.jpg; outside fonts though the spec has no Look section: fonts.googleapis.com",
+    });
+    expect(scoreBuild({ ...ok, lookAsked: true, plainLook }).pass).toBe(true);
   });
 
   it("ticket 3.22: an AI case passes only when the helper is called, the suggestion shows, nothing holding it is saved before acceptance and it is saved after", () => {
@@ -1063,6 +1128,9 @@ describe("ticket 3.20: the AI knows apps can keep photos and recordings", () => 
       ["voice", "ready"],
       ["ai-tags", "ready"],
       ["ai-receipt", "ready"],
+      ["look-photo", "ready"],
+      ["map", "ready"],
+      ["ai-ask", "ready"],
     ]);
     expect(readinessSuiteExamples("nope", BUILD_FILE)).toEqual({ error: "readiness.json: the examples file is not JSON" });
     expect(readinessSuiteExamples(READINESS_FILE, '{"examples":[]}')).toEqual({ error: "build.json: the examples file has no examples list" });

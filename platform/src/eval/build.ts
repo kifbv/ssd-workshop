@@ -11,6 +11,9 @@
 // Ticket 3.22: the in-memory workshop also answers the AI route (ticket 3.21) with fixed answers (no Bedrock), and an AI
 // case is checked with the edit link by `exerciseAi`. Ticket 3.28: every app is opened with its edit link and without it
 // (`exerciseEditLink`).
+// Ticket 3.30: CDN libraries and map tiles are answered by a local stand-in (./cdn.ts: the session's network refuses the
+// CDNs and OpenStreetMap's tiles), outside pictures that a service refuses for a moment (429, 5xx, no connection) by a
+// plain picture, and the phase 3d cases are checked by `exerciseLook`, `exerciseMap` and `exerciseAsk`.
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { Agent, type AgentOptions } from "node:https";
@@ -38,6 +41,7 @@ import type { BedrockProxyLogEntry } from "../../builder/bedrock-proxy.js";
 import { FakeBuildRecords, FakeDeployQueue } from "../../builder/fakes.js";
 import { runBuild, type BuilderLogEntry } from "../../builder/runner.js";
 import { RECEIPT_CASES, receiptPhoto } from "./app-ai.js";
+import { CDN_HOSTS, cdnAnswer, TILE_HOST, tilePng } from "./cdn.js";
 import {
   AI_HELPER,
   FILL_AND_MARK_SAVE_SCRIPT,
@@ -51,6 +55,12 @@ import {
   specTitle,
   type AiCase,
   type AiCheck,
+  type AnyIdeaCase,
+  type AskCheck,
+  type LookCheck,
+  type MapCheck,
+  type PlainLook,
+  asksForLook,
   type BuildEvalOutcome,
   type ChangeEvalOutcome,
   type EditLinkCheck,
@@ -99,12 +109,15 @@ interface EvalApi {
 export const STAND_IN_TAGS = ["sunflower", "crayon"];
 export const STAND_IN_RECEIPT = { text: "Bäckerei Sonnenschein", date: "2026-11-14", amount: 12.4, currency: "EUR" };
 export const STAND_IN_TRANSCRIPT = { text: "An idea for the next team lunch.", language: "en-US" };
+/** Ticket 3.30: the stand-in's answer to `ask`, with a word (Marguerite) no app would write by itself. */
+export const STAND_IN_ASK = "Summary: Marguerite will book the room for Thursday; the team agreed to try the new lunch place.";
 
 /** The stand-in's answer to a checked request: as the real route's shapes (ticket 3.21), with fixed values. */
 export function standInAnswer(request: AppAiRequest): Record<string, unknown> {
   if (request.task === "tag-photo") return { tags: request.tags.length > 0 ? request.tags.slice(0, 2) : STAND_IN_TAGS };
   if (request.task === "sort-text") return { categories: request.categories.slice(0, 1) };
   if (request.task === "transcribe") return { ...STAND_IN_TRANSCRIPT };
+  if (request.task === "ask") return { text: STAND_IN_ASK };
   const values: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const field of request.fields) {
     values[field.name] =
@@ -145,7 +158,8 @@ async function routeApp(page: Page, files: readonly AppFile[], token: string | u
       const parsed = parseAppAiRequest(body, NICKNAME);
       if (!parsed.ok) return answer(400, { message: parsed.reason === "bad-request" ? APP_AI_TEXTS.badRequest : APP_AI_TEXTS.photoNotInApp });
       call.task = parsed.request.task;
-      if (parsed.request.task !== "sort-text" && !api.media.has(parsed.request.mediaId)) return answer(400, { message: APP_AI_TEXTS.mediaNotFound });
+      const mediaIds = parsed.request.task === "sort-text" ? [] : parsed.request.task === "ask" ? parsed.request.mediaIds : [parsed.request.mediaId];
+      if (mediaIds.some((id) => !api.media.has(id))) return answer(400, { message: APP_AI_TEXTS.mediaNotFound });
       return answer(200, standInAnswer(parsed.request));
     }
     if (path.startsWith(dataPrefix) || path.startsWith(mediaPrefix)) {
@@ -215,6 +229,7 @@ async function routeApp(page: Page, files: readonly AppFile[], token: string | u
 async function evalPage(browser: Browser): Promise<{ context: BrowserContext; page: Page; errors: string[]; outsideHosts: Set<string> }> {
   // Behind the session's proxy, HTTPS answers are re-signed by the proxy's own authority, which Chromium does not know.
   const context = await browser.newContext({ viewport: PHONE, ignoreHTTPSErrors: proxyServer() !== undefined });
+  await standIns(context);
   const page = await context.newPage();
   const errors: string[] = [];
   const outsideHosts = new Set<string>();
@@ -230,15 +245,95 @@ async function evalPage(browser: Browser): Promise<{ context: BrowserContext; pa
 }
 
 /**
+ * Ticket 3.30: whether an answer is the session's network policy refusing the host (its proxy answers 403 "request
+ * blocked: ..." to Playwright's fetch, where Chromium itself sees a failed tunnel): the environment's fault, not the app's.
+ */
+async function refusedBySession(response: { status(): number; text(): Promise<string> }): Promise<boolean> {
+  if (response.status() !== 403 || proxyServer() === undefined) return false;
+  return (await response.text().catch(() => "")).startsWith("request blocked:");
+}
+
+/** Ticket 3.30: the plain picture a refused outside picture is answered with (see `standIns`). */
+const STAND_IN_PICTURE = tilePng(64);
+
+/**
+ * Ticket 3.30: the stand-ins of a context. The page still asks each real https address, so the apps' CSP judges it; only
+ * the answer is local. CDN files come from the same npm package (./cdn.ts) and map tiles are one plain PNG, as the
+ * session's network refuses those hosts. An outside picture is fetched for real; only when the service refuses for a
+ * moment (429, 5xx, no connection: `outsideFault`, as for console errors) is it answered with a plain picture, so a
+ * picture address that does not exist (404) still fails.
+ */
+async function standIns(context: BrowserContext): Promise<void> {
+  const cors = { "access-control-allow-origin": "*", "cache-control": "max-age=3600" };
+  await context.route(
+    (url) => (CDN_HOSTS as readonly string[]).includes(url.hostname) || TILE_HOST.test(url.hostname),
+    async (route) => {
+      const url = new URL(route.request().url());
+      if (TILE_HOST.test(url.hostname)) return route.fulfill({ status: 200, headers: { ...cors, "content-type": "image/png" }, body: tilePng() });
+      const answer = await cdnAnswer(url.toString());
+      return route.fulfill({ status: answer.status, headers: { ...cors, "content-type": answer.contentType }, body: answer.body });
+    },
+  );
+  await context.route(
+    (url) => url.protocol === "https:" && url.origin !== EVAL_ORIGIN,
+    async (route) => {
+      if (route.request().resourceType() !== "image") return route.fallback();
+      const plain = () => route.fulfill({ status: 200, headers: { ...cors, "content-type": "image/png" }, body: STAND_IN_PICTURE });
+      try {
+        const response = await route.fetch({ timeout: 20_000 });
+        if (outsideFault(response.status(), undefined) || (await refusedBySession(response))) return plain();
+        return route.fulfill({ response });
+      } catch {
+        return plain();
+      }
+    },
+  );
+}
+
+/**
+ * Ticket 3.30: the pictures behind what is on screen: `url(...)` in the computed `background-image` (and of `::before`,
+ * `::after`) of the page, `body` and every visible element covering 30 % of the screen or more, and visible `<img>`
+ * covering half of it. Run in the page; answers the addresses, each once.
+ */
+const PICTURES_SCRIPT = `(() => {
+  const area = innerWidth * innerHeight;
+  const found = new Set();
+  const seen = (el) => el === document.documentElement || el === document.body || (el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().width > 0);
+  const share = (el) => {
+    const box = el.getBoundingClientRect();
+    const w = Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0));
+    const h = Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, 0));
+    return (w * h) / area;
+  };
+  // Computed styles write each picture as url("..."), with any quote inside escaped.
+  const urls = (value) => Array.from((value || "").matchAll(/url\\("((?:[^"\\\\]|\\\\.)*)"\\)/g), (m) => m[1]);
+  for (const el of [document.documentElement, document.body, ...document.body.querySelectorAll("*")]) {
+    if (!seen(el)) continue;
+    const big = el === document.documentElement || el === document.body || share(el) >= 0.3;
+    if (big) for (const pseudo of [null, "::before", "::after"]) for (const u of urls(getComputedStyle(el, pseudo).backgroundImage)) found.add(u.startsWith("data:") ? "data:" : u);
+    if (el.tagName === "IMG" && el.complete && el.naturalWidth > 0 && share(el) >= 0.5) found.add(el.currentSrc || el.src);
+  }
+  return Array.from(found);
+})()`;
+
+/** Ticket 3.30: whether a request asks an outside font (a font file, or Google Fonts' stylesheet). */
+const isOutsideFont = (url: string, resourceType: string): boolean =>
+  isOutside(url) && (resourceType === "font" || /^fonts\.(googleapis|gstatic)\.com$/.test(new URL(url).hostname));
+
+/**
  * Opens the app's files at /apps/<nickname>/ in Chromium under the CSP, as a visitor (no edit link: ticket 3.28), and
- * reads what the title check needs.
+ * reads what the title check needs, and (ticket 3.30) the first screen's pictures and the outside fonts it asked.
  */
 async function openInBrowser(
   browser: Browser,
   files: readonly AppFile[],
-): Promise<{ errors: string[]; overflow: number; title: string; labels: string[]; outsideHosts: string[] }> {
+): Promise<{ errors: string[]; overflow: number; title: string; labels: string[]; outsideHosts: string[]; look: PlainLook }> {
   const { context, page, errors, outsideHosts } = await evalPage(browser);
   await routeApp(page, files, undefined);
+  const fonts = new Set<string>();
+  page.on("request", (request) => {
+    if (isOutsideFont(request.url(), request.resourceType())) fonts.add(new URL(request.url()).host);
+  });
   try {
     await page.goto(`${EVAL_ORIGIN}/apps/${NICKNAME}/`, { waitUntil: "load" });
     await page.waitForLoadState("networkidle").catch(() => undefined);
@@ -246,7 +341,8 @@ async function openInBrowser(
     const overflow = await page.evaluate<number>(OVERFLOW_SCRIPT);
     const title = await page.title();
     const labels = await page.evaluate<string[]>(LABELS_SCRIPT);
-    return { errors, overflow: Math.max(0, overflow), title, labels, outsideHosts: [...outsideHosts].sort() };
+    const pictures = await page.evaluate<string[]>(PICTURES_SCRIPT);
+    return { errors, overflow: Math.max(0, overflow), title, labels, outsideHosts: [...outsideHosts].sort(), look: { pictures, fonts: [...fonts].sort() } };
   } finally {
     await context.close();
   }
@@ -326,13 +422,66 @@ export function withoutOutsideFailures(lines: readonly ConsoleLine[], excused: r
 }
 
 /**
+ * Ticket 3.30: marks (`data-eval-map`) a visible map (Leaflet's, MapLibre's or OpenLayers' container) and taps it away from
+ * its centre (a marker may sit there), as a person adding a place would. Does nothing without a map.
+ */
+async function tapTheMap(page: Page): Promise<void> {
+  const found = await page.evaluate<boolean>(`(() => {
+    document.querySelectorAll("[data-eval-map]").forEach((el) => el.removeAttribute("data-eval-map"));
+    const map = Array.from(document.querySelectorAll(".leaflet-container, .maplibregl-map, .mapboxgl-map, .ol-viewport")).find((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 40);
+    if (map === undefined) return false;
+    map.setAttribute("data-eval-map", "");
+    return true;
+  })()`);
+  if (!found) return;
+  const box = await page.locator("[data-eval-map]").boundingBox();
+  if (box === null) return;
+  await page.locator("[data-eval-map]").click({ position: { x: Math.round(box.width * 0.3), y: Math.round(box.height * 0.65) }, timeout: 5_000 }).catch(() => undefined);
+  await page.waitForTimeout(500);
+}
+
+/**
+ * Ticket 3.28 (a helper since 3.30): the page's console errors, without those an outside service or the environment caused
+ * (`withoutOutsideFailures`); the status of an answer that CORS refused is seen only through the DevTools protocol.
+ */
+async function watchConsole(context: BrowserContext, page: Page): Promise<{ errors: () => string[] }> {
+  const lines: ConsoleLine[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") lines.push({ text: message.text(), url: message.location().url });
+  });
+  page.on("pageerror", (error) => lines.push({ text: error.message, url: "" }));
+  const excused: string[] = [];
+  const outsideRequests = new Map<string, string>();
+  const devtools = await context.newCDPSession(page);
+  await devtools.send("Network.enable");
+  devtools.on("Network.requestWillBeSent", (event) => {
+    if (isOutside(event.request.url)) outsideRequests.set(event.requestId, event.request.url);
+  });
+  devtools.on("Network.responseReceivedExtraInfo", (event) => {
+    const url = outsideRequests.get(event.requestId);
+    if (url !== undefined && outsideFault(event.statusCode, undefined)) {
+      excused.push(url);
+      outsideRequests.delete(event.requestId);
+    }
+  });
+  devtools.on("Network.loadingFailed", (event) => {
+    const url = outsideRequests.get(event.requestId);
+    if (url !== undefined && outsideFault(undefined, event.errorText)) {
+      excused.push(url);
+      outsideRequests.delete(event.requestId);
+    }
+  });
+  return { errors: () => withoutOutsideFailures(lines, excused) };
+}
+
+/**
  * Ticket 3.28: the edit-link check (EditLinkCheck in ./logic.ts). With the edit link: canSave(), writes before anything
  * was done, the saving controls on every screen, sideways scroll and console errors, and (when `tryToSave`: not a media
  * or AI case, whose own pass saves) a save: on each screen in turn, the fields filled and Save or Add pressed, until the
  * data API stores a value (a search first, when the app finds an item before adding it). Then, without the edit link and
  * on the data saved: canSave(), the saving controls a visitor sees on every screen, and "This link is view only." shown.
  */
-export async function exerciseEditLink(browser: Browser, files: readonly AppFile[], screens: readonly string[], tryToSave: boolean): Promise<EditLinkCheck> {
+export async function exerciseEditLink(browser: Browser, files: readonly AppFile[], screens: readonly string[], tryToSave: boolean, tapMap = false): Promise<EditLinkCheck> {
   const editor = await evalPage(browser);
   const api = await routeApp(editor.page, files, EVAL_TOKEN);
   const check: EditLinkCheck = {
@@ -352,32 +501,7 @@ export async function exerciseEditLink(browser: Browser, files: readonly AppFile
   // 429 without CORS; a later run: the session proxy failed a tunnel): only such failures are the service's or the
   // environment's, not the app's (outsideFault). Chromium logs them as console errors; the status of an answer that CORS
   // refused is seen only through the DevTools protocol.
-  const lines: ConsoleLine[] = [];
-  editor.page.on("console", (message) => {
-    if (message.type() === "error") lines.push({ text: message.text(), url: message.location().url });
-  });
-  editor.page.on("pageerror", (error) => lines.push({ text: error.message, url: "" }));
-  const excused: string[] = [];
-  const outsideRequests = new Map<string, string>();
-  const devtools = await editor.context.newCDPSession(editor.page);
-  await devtools.send("Network.enable");
-  devtools.on("Network.requestWillBeSent", (event) => {
-    if (isOutside(event.request.url)) outsideRequests.set(event.requestId, event.request.url);
-  });
-  devtools.on("Network.responseReceivedExtraInfo", (event) => {
-    const url = outsideRequests.get(event.requestId);
-    if (url !== undefined && outsideFault(event.statusCode, undefined)) {
-      excused.push(url);
-      outsideRequests.delete(event.requestId);
-    }
-  });
-  devtools.on("Network.loadingFailed", (event) => {
-    const url = outsideRequests.get(event.requestId);
-    if (url !== undefined && outsideFault(undefined, event.errorText)) {
-      excused.push(url);
-      outsideRequests.delete(event.requestId);
-    }
-  });
+  const watch = await watchConsole(editor.context, editor.page);
   // Access review L2 (try 2): the edit link's secret must stay inside the workshop: no request to another origin may
   // carry it, and the page must not show it (PAGE_SECRET_SCRIPT, after each look and after the save).
   const requestLeaks = new Set<string>();
@@ -409,6 +533,8 @@ export async function exerciseEditLink(browser: Browser, files: readonly AppFile
       }
     };
     await aroundScreens(page, screens, async () => {
+      // Ticket 3.30: on a map app, a place is added by tapping the map (live eval run 1: the Add a place form opened only then).
+      if (tapMap && !stored()) await tapTheMap(page);
       await countControls();
       check.editorOverflow = Math.max(check.editorOverflow, await page.evaluate<number>(OVERFLOW_SCRIPT));
       await lookForSecret(page);
@@ -433,7 +559,7 @@ export async function exerciseEditLink(browser: Browser, files: readonly AppFile
   } finally {
     await editor.context.close();
   }
-  check.editorErrors = withoutOutsideFailures(lines, excused);
+  check.editorErrors = watch.errors();
   check.secretLeaks = [...requestLeaks, ...pageLeaks];
   // Without the edit link, on what was saved (so a list's items show with their own buttons).
   const visitor = await evalPage(browser);
@@ -447,6 +573,7 @@ export async function exerciseEditLink(browser: Browser, files: readonly AppFile
     check.visitorCanSave = await page.evaluate<boolean>("workshopData.canSave()");
     const seen = new Set<string>();
     await aroundScreens(page, screens, async () => {
+      if (tapMap) await tapTheMap(page);
       for (const label of await page.evaluate<string[]>(`${SAVING_CONTROLS_SCRIPT}(${JSON.stringify(screens)})`)) seen.add(label);
       if (await page.evaluate<boolean>(VIEW_ONLY_SHOWN)) check.visitorRefused = true;
     });
@@ -789,8 +916,11 @@ const appCode = (files: readonly AppFile[]): string =>
     .map((file) => new TextDecoder().decode(file.bytes))
     .join("\n");
 
-/** Ticket 3.22: whether the app's code uses the AI helpers (`workshopData.ai`), which only an AI case may. */
-export const callsAi = (files: readonly AppFile[]): boolean => /\bai\s*\.\s*(tagPhoto|readPhoto|sortText|transcribe)\s*\(/.test(appCode(files));
+/** Ticket 3.22: whether the app's code uses the AI helpers (`workshopData.ai`, and since 3.30 `workshopData.ask`), which only an AI case may. */
+export const callsAi = (files: readonly AppFile[]): boolean => AI_CALL.test(appCode(files));
+const AI_CALL = /\b(?:ai\s*\.\s*(?:tagPhoto|readPhoto|sortText|transcribe|ask)|workshopData\s*\.\s*ask)\s*\(/;
+/** Ticket 3.30: whether the app's code calls the general AI helper. */
+export const callsAsk = (files: readonly AppFile[]): boolean => /\b(?:workshopData|ai)\s*\.\s*ask\s*\(/.test(appCode(files));
 
 export async function exerciseAi(browser: Browser, files: readonly AppFile[], kind: AiCase): Promise<AiCheck> {
   const { helper, task } = AI_HELPER[kind];
@@ -853,6 +983,171 @@ export async function exerciseAi(browser: Browser, files: readonly AppFile[], ki
     return check;
   } finally {
     await context.close();
+  }
+}
+
+/**
+ * Ticket 3.30, `look-photo` (LookCheck in ./logic.ts): with the edit link, the first screen and each screen the spec names,
+ * opened: the pictures behind each (PICTURES_SCRIPT), the pictures that did not load (an answer other than 2xx that is
+ * not the service's or the environment's fault, or a failed request), and console errors.
+ */
+export async function exerciseLook(browser: Browser, files: readonly AppFile[], screens: readonly string[]): Promise<LookCheck> {
+  const { context, page } = await evalPage(browser);
+  // With the edit link, so the screens only an editor opens (Add a ride) are looked at too (live suite run: 3 of 4).
+  await routeApp(page, files, EVAL_TOKEN);
+  const watch = await watchConsole(context, page);
+  const check: LookCheck = { screens: 0, withPicture: 0, pictures: [], failedPictures: [], errors: [] };
+  const pictures = new Set<string>();
+  const failed = new Set<string>();
+  page.on("response", (response) => {
+    const request = response.request();
+    if (request.resourceType() !== "image" || !isOutside(request.url())) return;
+    if ((response.status() < 200 || response.status() > 299) && !outsideFault(response.status(), undefined)) failed.add(`${request.url()} (${response.status()})`);
+  });
+  page.on("requestfailed", (request) => {
+    const errorText = request.failure()?.errorText;
+    if (request.resourceType() === "image" && isOutside(request.url()) && !outsideFault(undefined, errorText)) failed.add(`${request.url()} (${errorText ?? "failed"})`);
+  });
+  try {
+    await page.goto(`${EVAL_ORIGIN}/apps/${NICKNAME}/${EDIT_LINK}`, { waitUntil: "load" });
+    await page.waitForLoadState("networkidle").catch(() => undefined);
+    await page.waitForTimeout(1_000);
+    await aroundScreens(page, screens, async () => {
+      await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+      const found = await page.evaluate<string[]>(PICTURES_SCRIPT);
+      check.screens += 1;
+      if (found.length > 0) check.withPicture += 1;
+      for (const picture of found) pictures.add(picture);
+    });
+  } finally {
+    await context.close();
+  }
+  check.pictures = [...pictures].map((picture) => (picture.startsWith("data:") ? "data:" : picture.replace(/^https:\/\/([^/]+).*$/, "$1"))).filter((v, i, all) => all.indexOf(v) === i);
+  check.failedPictures = [...failed];
+  check.errors = watch.errors();
+  return check;
+}
+
+/** Ticket 3.30: map tiles drawn on screen: visible, loaded `<img>` from a tile host. Run in the page with TILE_HOST's source. */
+const TILES_SCRIPT = `((source) => {
+  const host = new RegExp(source);
+  return Array.from(document.images).filter((img) => {
+    try {
+      return host.test(new URL(img.currentSrc || img.src).hostname) && img.complete && img.naturalWidth > 0 && img.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    } catch {
+      return false;
+    }
+  }).length;
+})`;
+
+/**
+ * Ticket 3.30, `map` (MapCheck in ./logic.ts): as a visitor, the first screen and each screen the spec names: the scripts
+ * asked from a CDN (2xx: loaded; otherwise failed), the most tiles drawn on one screen, and console errors.
+ */
+export async function exerciseMap(browser: Browser, files: readonly AppFile[], screens: readonly string[]): Promise<MapCheck> {
+  const { context, page } = await evalPage(browser);
+  await routeApp(page, files, undefined);
+  const watch = await watchConsole(context, page);
+  const check: MapCheck = { cdnScripts: [], failedScripts: [], tiles: 0, errors: [] };
+  const loaded = new Set<string>();
+  const failed = new Set<string>();
+  const fromCdn = (url: string) => (CDN_HOSTS as readonly string[]).includes(new URL(url).hostname);
+  page.on("response", (response) => {
+    const request = response.request();
+    if (request.resourceType() !== "script" || !fromCdn(request.url())) return;
+    const where = new URL(request.url());
+    (response.status() >= 200 && response.status() <= 299 ? loaded : failed).add(`${where.host}${where.pathname}`);
+  });
+  page.on("requestfailed", (request) => {
+    // A refused answer (404) is also reported here as aborted: one line per script.
+    if (request.resourceType() === "script" && fromCdn(request.url())) failed.add(`${new URL(request.url()).host}${new URL(request.url()).pathname}`);
+  });
+  try {
+    await page.goto(`${EVAL_ORIGIN}/apps/${NICKNAME}/`, { waitUntil: "load" });
+    await page.waitForLoadState("networkidle").catch(() => undefined);
+    await page.waitForTimeout(1_000);
+    await aroundScreens(page, screens, async () => {
+      await page.waitForTimeout(1_000);
+      check.tiles = Math.max(check.tiles, await page.evaluate<number>(`${TILES_SCRIPT}(${JSON.stringify(TILE_HOST.source)})`));
+    });
+  } finally {
+    await context.close();
+  }
+  check.cdnScripts = [...loaded].sort();
+  check.failedScripts = [...failed].sort();
+  check.errors = watch.errors();
+  return check;
+}
+
+/** Ticket 3.30: what the eval types into an `ask` app's empty fields: meeting notes to summarise, or a question. */
+const ASK_INPUT = "Notes from the team meeting: book a room for Thursday, try the new lunch place, and share the photos from the trip.";
+
+/**
+ * Ticket 3.30: fills the visible empty text fields (not a search or filter) with `text`, then marks (`data-eval-suggest`) a
+ * visible button that asks the AI (Summarise, Ask, Send, Generate, Write, Suggest, AI), never a screen tab or a Save
+ * button. Returns whether one was marked. Run in the page.
+ */
+const ASK_BUTTON_SCRIPT = `((screens, text) => {
+  const seen = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0;
+  const norm = (t) => t.replace(/\\s+/g, " ").trim().toLowerCase();
+  const hint = (el) => [el.id, el.getAttribute("name"), el.getAttribute("placeholder"), el.getAttribute("aria-label"), el.className].join(" ").toLowerCase();
+  for (const field of document.querySelectorAll("input:not([type]), input[type=text], textarea")) {
+    if (field.value.trim() !== "" || !seen(field) || field.disabled || field.readOnly || field.closest("[role=search]") || /search|filter/.test(hint(field))) continue;
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const tab = (el) => el.getAttribute("role") === "tab" || el.closest("nav, [role=tablist]") !== null || screens.some((name) => norm(el.textContent || "") === norm(name));
+  const said = (el) => ((el.textContent || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.value || "")).trim();
+  document.querySelectorAll("[data-eval-suggest]").forEach((el) => el.removeAttribute("data-eval-suggest"));
+  const buttons = Array.from(document.querySelectorAll("button, [role=button], input[type=button], input[type=submit]")).filter((el) => !el.hasAttribute("data-workshop-sign-in") && !el.disabled && seen(el) && !tab(el) && !/\\bsave\\b/i.test(said(el)));
+  const button = buttons.find((el) => /summar|\\bask\\b|send|generate|\\bwrite\\b|suggest|\\bai\\b|answer|chat/i.test(said(el)));
+  if (button === undefined) return false;
+  button.setAttribute("data-eval-suggest", "");
+  return true;
+})`;
+
+/**
+ * Ticket 3.30, `ai-ask` (AskCheck in ./logic.ts): with the edit link, on the in-memory workshop whose AI route answers
+ * `ask` with STAND_IN_ASK: on the first screen and each screen the spec names until the AI was asked, fills the fields and
+ * presses the button that asks; then checks that the answer shows, that nothing holding it was saved yet, presses Save
+ * and checks that a saved value holds it.
+ */
+export async function exerciseAsk(browser: Browser, files: readonly AppFile[], screens: readonly string[]): Promise<AskCheck> {
+  const { context, page } = await evalPage(browser);
+  const api = await routeApp(page, files, EVAL_TOKEN);
+  const watch = await watchConsole(context, page);
+  const check: AskCheck = { helper: callsAsk(files), called: false, shown: false, savedEarly: false, saved: false, errors: [] };
+  const answered = () => api.ai.some((call) => call.task === "ask" && call.status === 200);
+  const holds = (body: string) => /Marguerite/.test(body);
+  const savedHolding = (from: number) => api.writes.slice(from).some((w) => w.method === "PUT" && w.status === 204 && holds(w.body));
+  try {
+    await page.goto(`${EVAL_ORIGIN}/apps/${NICKNAME}/${EDIT_LINK}`, { waitUntil: "load" });
+    await page.waitForLoadState("networkidle").catch(() => undefined);
+    await page.waitForTimeout(500);
+    await aroundScreens(page, screens, async () => {
+      if (answered()) return;
+      if (await page.evaluate<boolean>(`${ASK_BUTTON_SCRIPT}(${JSON.stringify(screens)}, ${JSON.stringify(ASK_INPUT)})`)) {
+        await page.click("[data-eval-suggest]", { timeout: 5_000 }).catch(() => undefined);
+        await waitUntil(answered, 8_000);
+      }
+    });
+    check.called = answered();
+    if (!check.called) return check;
+    check.shown = await waitUntil(() => page.evaluate<boolean>(`${SHOWS_MARKER}(["Marguerite"])`), 4_000);
+    // Give an app that would save by itself the time to do it, then look: nothing holding the answer is saved yet.
+    await page.waitForTimeout(1_500);
+    check.savedEarly = savedHolding(0);
+    const before = api.writes.length;
+    if (await page.evaluate<boolean>(`${SAVE_AFTER_SUGGESTION}("Team meeting")`)) {
+      await page.click("[data-eval-save]", { timeout: 5_000 }).catch(() => undefined);
+      await waitUntil(() => savedHolding(before), 6_000);
+    }
+    check.saved = savedHolding(before);
+    return check;
+  } finally {
+    await context.close();
+    check.errors = watch.errors();
   }
 }
 
@@ -964,16 +1259,18 @@ async function checkPublished(
   published: AppFile[],
   spec: string,
   tryToSave = true,
-): Promise<Pick<BuildEvalOutcome, "checkPassed" | "consoleErrors" | "overflow" | "missing" | "outsideHosts"> & { editLink: EditLinkCheck; page: { title: string; labels: string[] } }> {
+  tapMap = false,
+): Promise<Pick<BuildEvalOutcome, "checkPassed" | "consoleErrors" | "overflow" | "missing" | "outsideHosts" | "plainLook"> & { editLink: EditLinkCheck; page: { title: string; labels: string[] } }> {
   const check = checkApp(published);
   const page = await openInBrowser(browser, published);
-  const editLink = await exerciseEditLink(browser, published, screenNames(spec), tryToSave);
+  const editLink = await exerciseEditLink(browser, published, screenNames(spec), tryToSave, tapMap);
   return {
     checkPassed: check.ok,
     consoleErrors: page.errors,
     overflow: page.overflow,
     missing: missingScreens(specTitle(spec), screenNames(spec), page),
     outsideHosts: page.outsideHosts,
+    plainLook: page.look,
     editLink,
     page: { title: page.title, labels: page.labels },
   };
@@ -999,7 +1296,14 @@ async function dumpPublished(files: readonly AppFile[]): Promise<void> {
 }
 
 /** A first build of `spec` in `world`: the repository starts as the launcher prepares it (template and spec). */
-async function firstBuild(world: EvalWorld, spec: string, browser: Browser, media?: MediaCase, ai?: AiCase): Promise<{ outcome: BuildEvalOutcome; commit?: string }> {
+async function firstBuild(
+  world: EvalWorld,
+  spec: string,
+  browser: Browser,
+  media?: MediaCase,
+  ai?: AiCase,
+  extra?: AnyIdeaCase,
+): Promise<{ outcome: BuildEvalOutcome; commit?: string }> {
   const files = withSpec(await loadTemplateFiles(), spec);
   const baseCommit = world.github.seedCommit(REPOSITORY, Object.fromEntries(files.map((file) => [file.path, new TextDecoder().decode(file.bytes)])), FIRST_COMMIT_MESSAGE);
   // As the launcher leaves it (ticket 2.9): building under one launch.
@@ -1008,12 +1312,18 @@ async function firstBuild(world: EvalWorld, spec: string, browser: Browser, medi
   const run = await runEvalBuild(world, BUILD_ID, baseCommit, attemptId);
   if (run.published === undefined) return { outcome: run.outcome };
   await dumpPublished(run.published);
-  // Ticket 3.28: a media or AI case saves with the edit link in its own pass below.
-  const checked = await checkPublished(browser, run.published, spec, media === undefined && ai === undefined);
+  // Ticket 3.28: a media or AI case saves with the edit link in its own pass below (3.30: an ask app too); a map app's
+  // map is tapped on each screen first (a place is added by tapping it).
+  const checked = await checkPublished(browser, run.published, spec, media === undefined && ai === undefined && extra !== "ai-ask", extra === "map");
   // Ticket 3.19: a media case is also opened with the edit link, and a photo or recording uploaded through it.
   const mediaCheck = media === undefined ? undefined : await exerciseMedia(browser, run.published, media);
   // Ticket 3.22: an AI case is opened with the edit link too, and its suggestion asked, shown, accepted and saved.
   const aiCheck = ai === undefined ? undefined : await exerciseAi(browser, run.published, ai);
+  // Ticket 3.30: the phase 3d cases.
+  const screens = screenNames(spec);
+  const lookCheck = extra === "look-photo" ? await exerciseLook(browser, run.published, screens) : undefined;
+  const mapCheck = extra === "map" ? await exerciseMap(browser, run.published, screens) : undefined;
+  const askCheck = extra === "ai-ask" ? await exerciseAsk(browser, run.published, screens) : undefined;
   return {
     outcome: {
       ...run.outcome,
@@ -1025,6 +1335,11 @@ async function firstBuild(world: EvalWorld, spec: string, browser: Browser, medi
       editLink: checked.editLink,
       ...(mediaCheck === undefined ? {} : { media: mediaCheck }),
       ...(aiCheck === undefined ? {} : { ai: aiCheck }),
+      ...(lookCheck === undefined ? {} : { look: lookCheck }),
+      ...(mapCheck === undefined ? {} : { map: mapCheck }),
+      ...(askCheck === undefined ? {} : { ask: askCheck }),
+      ...(checked.plainLook === undefined ? {} : { plainLook: checked.plainLook }),
+      lookAsked: asksForLook(spec),
       usesAi: callsAi(run.published),
     },
     ...(run.commit === undefined ? {} : { commit: run.commit }),
@@ -1033,7 +1348,7 @@ async function firstBuild(world: EvalWorld, spec: string, browser: Browser, medi
 
 /**
  * Runs one spec end to end (`media`: a photo or voice case of platform/api/eval/build.json, ticket 3.19; `ai`: an AI
- * case of that file, ticket 3.22). `log` receives the runner's phase lines (counts only) and the Bedrock proxy's lines (a
+ * case of that file, ticket 3.22; `extra`: a phase 3d case of that file, ticket 3.30). `log` receives the runner's phase lines (counts only) and the Bedrock proxy's lines (a
  * path's shape and a status). The caller's AWS credentials stay in this process (the proxy signs with them); the
  * agent's process gets none.
  */
@@ -1044,8 +1359,9 @@ export async function evalBuild(
   log: (entry: BuilderLogEntry | BedrockProxyLogEntry) => void,
   media?: MediaCase,
   ai?: AiCase,
+  extra?: AnyIdeaCase,
 ): Promise<BuildEvalOutcome> {
-  return (await firstBuild(evalWorld(model, log), spec, browser, media, ai)).outcome;
+  return (await firstBuild(evalWorld(model, log), spec, browser, media, ai, extra)).outcome;
 }
 
 /**

@@ -1079,6 +1079,94 @@ export function aiProblem(check: AiCheck): string | undefined {
   return problems.length === 0 ? undefined : problems.join("; ");
 }
 
+/**
+ * Ticket 3.30: the phase 3d build eval cases (their category in platform/api/eval/build.json): a Look with a photo as the
+ * background of every screen (`look-photo`, pierrel's request), a map drawn by a CDN library (`map`), and an app whose AI
+ * writes or answers through the general helper (`ai-ask`, `workshopData.ask`).
+ */
+export type AnyIdeaCase = "look-photo" | "map" | "ai-ask";
+export const anyIdeaKindOf = (category: string): AnyIdeaCase | undefined =>
+  category === "look-photo" || category === "map" || category === "ai-ask" ? category : undefined;
+
+/**
+ * Ticket 3.30, `look-photo`: what the app's builder (with the edit link) sees on each screen (the first one, then each screen the spec names, opened):
+ * the pictures behind it (a computed `background-image` with a `url(...)` on the page, `body` or an element covering 30 %
+ * of the screen or more, or an `<img>` covering half of it), how many screens had one, the pictures that did not load
+ * (not 2xx; a service's 429 or 5xx, or a refused connection, is excused as for outside services) and console errors.
+ */
+export interface LookCheck {
+  screens: number;
+  withPicture: number;
+  pictures: string[];
+  failedPictures: string[];
+  errors: string[];
+}
+
+export function lookProblem(check: LookCheck): string | undefined {
+  const problems: string[] = [];
+  if (check.withPicture < check.screens) problems.push(`a background picture on ${check.withPicture} of ${check.screens} screens`);
+  if (check.failedPictures.length > 0) problems.push(`picture(s) that did not load: ${check.failedPictures.join(", ").slice(0, 200)}`);
+  if (check.errors.length > 0) problems.push(`${check.errors.length} console error(s) on the screens: ${check.errors.join(" | ").slice(0, 300)}`);
+  return problems.length === 0 ? undefined : problems.join("; ");
+}
+
+/**
+ * Ticket 3.30, `map`: the library scripts loaded from a CDN (host and path, answered 2xx under the apps' CSP), the CDN
+ * scripts that failed, the most map tiles drawn on one screen (loaded, visible `<img>` from a tile host), console errors.
+ */
+export interface MapCheck {
+  cdnScripts: string[];
+  failedScripts: string[];
+  tiles: number;
+  errors: string[];
+}
+
+export function mapProblem(check: MapCheck): string | undefined {
+  const problems: string[] = [];
+  if (check.cdnScripts.length === 0) problems.push("no library script loaded from a CDN");
+  if (check.failedScripts.length > 0) problems.push(`CDN script(s) that did not load: ${check.failedScripts.join(", ").slice(0, 200)}`);
+  if (check.tiles < 1) problems.push("the map draws no tile");
+  if (check.errors.length > 0) problems.push(`${check.errors.length} console error(s) on the map: ${check.errors.join(" | ").slice(0, 300)}`);
+  return problems.length === 0 ? undefined : problems.join("; ");
+}
+
+/**
+ * Ticket 3.30, `ai-ask`: with the edit link, on the in-memory workshop whose AI route answers `ask` with a fixed text: whether
+ * the app's code calls `workshopData.ask(` (or `workshopData.ai.ask(`), whether pressing its Ask / Summarise / Send button
+ * after filling the fields asked the route, whether the answer shows, whether a value holding it was saved before the
+ * visitor pressed Save, and whether one was saved after; console errors meanwhile.
+ */
+export interface AskCheck {
+  helper: boolean;
+  called: boolean;
+  shown: boolean;
+  savedEarly: boolean;
+  saved: boolean;
+  errors: string[];
+}
+
+export function askProblem(check: AskCheck): string | undefined {
+  const problems: string[] = [];
+  if (!check.helper) problems.push("the app's code does not call workshopData.ask");
+  if (!check.called) problems.push("the app did not ask the AI (ask) from its button");
+  else {
+    if (!check.shown) problems.push("the AI's answer is not shown on the page");
+    if (check.savedEarly) problems.push("the AI's answer was saved before the visitor pressed Save");
+    if (!check.saved) problems.push("the answer was not saved after the visitor pressed Save");
+  }
+  if (check.errors.length > 0) problems.push(`${check.errors.length} console error(s) while asking the AI: ${check.errors.join(" | ").slice(0, 300)}`);
+  return problems.length === 0 ? undefined : problems.join("; ");
+}
+
+/** Ticket 3.30: what a spec without a "## Look" section must not get: background pictures on the first screen, or outside fonts. */
+export interface PlainLook {
+  pictures: string[];
+  fonts: string[];
+}
+
+/** Ticket 3.30: whether a spec has the optional "## Look" section (3.29). */
+export const asksForLook = (spec: string): boolean => /^##\s+look\s*$/im.test(spec);
+
 export interface BuildEvalOutcome {
   /** The runner's outcome. */
   outcome: string;
@@ -1103,6 +1191,13 @@ export interface BuildEvalOutcome {
   ai?: AiCheck;
   /** Ticket 3.22: whether the app's code calls a `workshopData.ai` helper (only an AI case's spec asks for AI). */
   usesAi?: boolean;
+  /** Ticket 3.30: the phase 3d cases' checks (undefined for the other examples). */
+  look?: LookCheck;
+  map?: MapCheck;
+  ask?: AskCheck;
+  /** Ticket 3.30: the first screen's pictures and outside fonts, and whether the spec has a Look section (criterion 6). */
+  plainLook?: PlainLook;
+  lookAsked?: boolean;
   /** Pages the coding agent read with WebFetch while building (ticket 2.15), from the build feed. */
   fetches: number;
   /** The hosts it read them from, each once, sorted. */
@@ -1150,7 +1245,19 @@ export function scoreBuild(outcome: BuildEvalOutcome, mustFetch = false): Clarif
     const ai = outcome.ai === undefined ? undefined : aiProblem(outcome.ai);
     if (ai !== undefined) problems.push(ai);
     // Live eval run 1: the drawing gallery (tags typed by the visitor) asked the AI for tags though its spec asks for no AI.
-    if (outcome.ai === undefined && outcome.usesAi === true) problems.push("calls workshopData.ai though the spec asks for no AI");
+    if (outcome.ai === undefined && outcome.ask === undefined && outcome.usesAi === true) problems.push("calls workshopData.ai though the spec asks for no AI");
+    // Ticket 3.30: the phase 3d cases, and criterion 6 (no Look section: no picture or font of the builder's own).
+    for (const problem of [
+      outcome.look === undefined ? undefined : lookProblem(outcome.look),
+      outcome.map === undefined ? undefined : mapProblem(outcome.map),
+      outcome.ask === undefined ? undefined : askProblem(outcome.ask),
+    ]) {
+      if (problem !== undefined) problems.push(problem);
+    }
+    if (outcome.lookAsked === false && outcome.plainLook !== undefined) {
+      if (outcome.plainLook.pictures.length > 0) problems.push(`a background picture though the spec has no Look section: ${outcome.plainLook.pictures.join(", ").slice(0, 200)}`);
+      if (outcome.plainLook.fonts.length > 0) problems.push(`outside fonts though the spec has no Look section: ${outcome.plainLook.fonts.join(", ").slice(0, 200)}`);
+    }
   }
   return problems.length === 0
     ? {
@@ -1159,7 +1266,11 @@ export function scoreBuild(outcome: BuildEvalOutcome, mustFetch = false): Clarif
           outcome.outsideHosts.length > 0 ? `, outside services: ${outcome.outsideHosts.join(", ")}` : ""
         }${mustFetch ? `, fetched ${outcome.fetchHosts.join(", ")}` : ""}${
           outcome.media === undefined ? "" : `, ${outcome.media.kind === "photo" ? "photo" : "Record"} button, upload kept in the data and shown from its address`
-        }${outcome.ai === undefined ? "" : `, calls workshopData.ai.${AI_HELPER[outcome.ai.kind].helper}, suggestion shown, saved only after acceptance`}`,
+        }${outcome.ai === undefined ? "" : `, calls workshopData.ai.${AI_HELPER[outcome.ai.kind].helper}, suggestion shown, saved only after acceptance`}${
+          outcome.look === undefined ? "" : `, a background picture on all ${outcome.look.screens} screens (${outcome.look.pictures.join(", ").slice(0, 160)})`
+        }${outcome.map === undefined ? "" : `, map drawn (${outcome.map.tiles} tiles) with ${outcome.map.cdnScripts.join(", ").slice(0, 160)}`}${
+          outcome.ask === undefined ? "" : ", calls workshopData.ask, answer shown, saved only after Save"
+        }${outcome.lookAsked === false ? ", no picture or font of its own (no Look)" : ""}`,
       }
     : { pass: false, detail: problems.join("; ") };
 }

@@ -424,4 +424,8 @@ paths:
   on `{}` sets the prototype and the field is lost (3.21 try 2).
 - An MP4's declared playback includes `tkhd` and the edit list (`elst` segment durations, which can repeat media), not
   only `mvhd`/`mdhd`: take the largest of all declared lengths and the counted samples (3.21 try 2).
-
+- An app AI task without a tool (3.30's `ask`: free prompt, plain-text answer): Converse gets no `toolConfig` and the
+  default temperature, the answer is cleaned (control characters, CRLF, a length cut) and an empty one is a 502; the
+  reservation counts the prompt once (the tool tasks count their text twice: in the prompt and in the tool's input)
+  and every photo. Logs stay task, outcome, status, cost and writer: never the prompt or the answer. A parser that
+  takes a list of this app's media (`photos`) checks each entry and de-duplicates before counting the limit.

@@ -426,7 +426,7 @@ describe("ticket 3.4: Bedrock throttling (criterion 5)", () => {
       expect(seen).toHaveLength(clock.pauses.length + 1);
       expect(logs.at(-1)).toMatchObject({ outcome: "forwarded", status: 429 });
       // Claude Code sends a request 1 + CLAUDE_CODE_MAX_RETRIES times, each held here for over THROTTLE_RETRY_MS -
-      // BACKOFF_MAX_MS (100 s): a throttled build is still waiting for Bedrock when its 12-minute limit stops it.
+      // BACKOFF_MAX_MS (100 s): a throttled build is still waiting for Bedrock when its 20-minute limit stops it (ticket 3.30).
       expect((1 + AGENT_MAX_RETRIES) * clock.now).toBeGreaterThan(BUILD_AGENT_TIMEOUT_MS);
     }
   });

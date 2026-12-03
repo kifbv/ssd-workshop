@@ -1,6 +1,7 @@
 // The AI tasks for apps (ticket 3.21): `POST /api/apps/{nickname}/ai` (and its `OPTIONS` preflight). An app asks for
-// one of four fixed tasks (./tasks.ts), never a free prompt; the photo tasks and `sort-text` run on Claude Haiku 4.5
-// (EU profile), `transcribe` on Amazon Transcribe (question 8). Order of the checks, so that nothing paid happens
+// one of four fixed tasks (./tasks.ts) or, since ticket 3.30, `ask`: a free prompt with up to 3 photos of this app,
+// answered as plain text; the photo tasks, `sort-text` and `ask` run on Claude Haiku 4.5 (EU profile), `transcribe` on
+// Amazon Transcribe (question 8). Order of the checks, so that nothing paid happens
 // before every refusal that can come first:
 //
 // 1. the app is live (404) and the caller holds an app write token for it (401, ticket 3.24: AI tasks need the workshop's
@@ -9,12 +10,13 @@
 // 3. the request is one of the tasks with only its fields, within the limits, and a photo or recording address is under
 //    `/app-media/<this nickname>/` (400);
 // 4. neither the app's $1, nor the writer's $1 across all apps (try 2), nor all apps' $10 for the UTC day is spent (429),
-//    the file exists and is a photo (at most 3.75 MB, Bedrock's limit) or a recording of at most 5 minutes counted from
-//    its packets (400);
+//    the file exists and is a photo (at most 3.75 MB, Bedrock's limit; each of an `ask`'s photos, read in parallel) or a
+//    recording of at most 5 minutes counted from its packets (400);
 // 5. the most the call can cost is reserved against the three budgets in one transaction (./budget.ts, ./store.ts), then
 //    the call runs and the counters are corrected to what it cost (tokens x Haiku 4.5's price; Transcribe: the
 //    recording's bound, which is at least what Transcribe bills);
-// 6. the model's answer is checked against the request (./tasks.ts): unusable is 502 "The AI could not read this".
+// 6. the model's answer is checked against the request (./tasks.ts): unusable is 502 "The AI could not read this"; an
+//    `ask` answer is the model's text (an empty one is unusable).
 //
 // `transcribe` is a batch job that can outlast API Gateway's 30 s: the request that starts it (job
 // `ssd-workshop-app-ai-<nickname>-<id>`, results under the media bucket's `transcripts/` prefix) polls it while the
@@ -30,7 +32,7 @@
 // Transcribe job starts only with its start call, one status call and a refund left; no wait between polls begins after
 // TRANSCRIBE_LAST_POLL_MS (10 s), so the last status call starts by 12 s and ends by 15 s, leaving the reading and
 // clean-up (4 s + 3 s + 4 s). The free steps before them (about seven table
-// calls, an S3 read, up to RESERVE_ATTEMPTS reservations) are not cut short: only if every one of them took its full
+// calls, an S3 read (an `ask`'s up to 3 in parallel), up to RESERVE_ATTEMPTS reservations) are not cut short: only if every one of them took its full
 // limit could the function's timeout come first, and then nothing was billed and at most a reservation stays counted
 // (never less than the cost).
 import { checkAppWrite, type AppTokenReader } from "../app-token/token.js";
@@ -43,7 +45,20 @@ import { errorName } from "../sign-in/code-request.js";
 import type { WorkshopSettings } from "../workshop/settings.js";
 import { APP_AI_TEXTS, APP_EDIT_LINK_TEXTS } from "../workshop/texts.js";
 import { BEDROCK_MAX_IMAGE_BYTES, MAX_TRANSCRIBE_SECONDS, modelCost, modelReservation, spentBudget, transcribeCost, utcDay, type AiSpend, type SpentBudget } from "./budget.js";
-import { checkAnswer, jsonFromText, MAX_REQUEST_BYTES, MAX_TEXT_CHARACTERS, modelTask, oneLine, parseAppAiRequest, type AnswerTool, type AppAiRequest, type AppAiTask } from "./tasks.js";
+import {
+  askAnswer,
+  askTask,
+  checkAnswer,
+  jsonFromText,
+  MAX_REQUEST_BYTES,
+  MAX_TEXT_CHARACTERS,
+  modelTask,
+  oneLine,
+  parseAppAiRequest,
+  type AnswerTool,
+  type AppAiTask,
+  type ModelRequest,
+} from "./tasks.js";
 
 export const APP_AI_PATH = "/api/apps/{nickname}/ai";
 export const APP_AI_METHODS = ["POST", "OPTIONS"] as const;
@@ -131,7 +146,10 @@ export interface ModelCall {
   text: string;
   /** A JPEG to look at, before the text. */
   photo?: Buffer;
-  tool: AnswerTool;
+  /** Ticket 3.30 (`ask`): up to 3 JPEGs to look at, before the text (instead of `photo`). */
+  photos?: Buffer[];
+  /** The tool the model must call; without one (`ask`, ticket 3.30) the answer is the model's text. */
+  tool?: AnswerTool;
   /** The call is cut off (TimeoutError) after this long. */
   timeoutMs: number;
 }
@@ -306,28 +324,38 @@ async function giveBack(deps: AppAiDeps, caller: Caller, today: string, cost: nu
   return outOfTime();
 }
 
-async function runModelTask(request: Exclude<AppAiRequest, { task: "transcribe" }>, caller: Caller, deps: AppAiDeps, seen: Seen): Promise<Answer> {
+/** A stored photo of this app, ready for the model, or the refusal (missing, not a photo, too big for Bedrock). */
+async function readPhoto(deps: AppAiDeps, caller: Caller, mediaId: string): Promise<Buffer | Answer> {
+  const bytes = await deps.media.read(mediaKey(caller.nickname, mediaId));
+  if (bytes === undefined) return refuse(400, "media-not-found", APP_AI_TEXTS.mediaNotFound);
+  const found = inspectMedia(bytes);
+  if (found?.kind !== "jpeg") return refuse(400, "wrong-media", APP_AI_TEXTS.notAPhoto);
+  if (found.photo.length > BEDROCK_MAX_IMAGE_BYTES) return refuse(400, "photo-too-big", APP_AI_TEXTS.photoTooBig);
+  return found.photo;
+}
+
+async function runModelTask(request: ModelRequest, caller: Caller, deps: AppAiDeps, seen: Seen): Promise<Answer> {
   const spent = await budgetSpent(deps, caller);
   if (spent !== undefined) return spent;
-  let photo: Buffer | undefined;
-  if (request.task !== "sort-text") {
-    const bytes = await deps.media.read(mediaKey(caller.nickname, request.mediaId));
-    if (bytes === undefined) return refuse(400, "media-not-found", APP_AI_TEXTS.mediaNotFound);
-    const found = inspectMedia(bytes);
-    if (found?.kind !== "jpeg") return refuse(400, "wrong-media", APP_AI_TEXTS.notAPhoto);
-    if (found.photo.length > BEDROCK_MAX_IMAGE_BYTES) return refuse(400, "photo-too-big", APP_AI_TEXTS.photoTooBig);
-    photo = found.photo;
-  }
+  // The photos the model looks at: none for sort-text, one for the photo tasks, 0 to 3 for ask (read in parallel).
+  const mediaIds = request.task === "sort-text" ? [] : request.task === "ask" ? request.mediaIds : [request.mediaId];
+  const read = await Promise.all(mediaIds.map((mediaId) => readPhoto(deps, caller, mediaId)));
+  const refused = read.find((item): item is Answer => !Buffer.isBuffer(item));
+  if (refused !== undefined) return refused;
+  const photos = read.filter((item): item is Buffer => Buffer.isBuffer(item));
   const reservation = modelReservation(request);
   const reserved = await reserve(deps, caller, reservation, seen);
   if ("answer" in reserved) return reserved.answer;
   // The call ends one settlement before the deadline, so the correction after it still fits.
   const timeoutMs = Math.min(MODEL_CALL_LIMIT_MS, timeLeft(deps, caller) - TABLE_CALL_LIMIT_MS);
   if (timeoutMs < MIN_MODEL_CALL_MS) return giveBack(deps, caller, reserved.today, reservation, seen);
-  const task = modelTask(request);
+  const call: ModelCall =
+    request.task === "ask"
+      ? { ...askTask(request), timeoutMs, ...(photos.length === 0 ? {} : { photos }) }
+      : { ...modelTask(request), timeoutMs, ...(photos[0] === undefined ? {} : { photo: photos[0] }) };
   let reply: ModelAnswer;
   try {
-    reply = await deps.model.answer({ system: task.system, text: task.text, tool: task.tool, timeoutMs, ...(photo === undefined ? {} : { photo }) });
+    reply = await deps.model.answer(call);
   } catch (error) {
     // Refused before it ran (nothing billed): the reservation goes back. Cut off or failed later: it stays counted.
     if (UNBILLED_MODEL_ERRORS.includes(errorName(error))) await settleQuietly(deps, caller, reserved.today, -reservation, seen);
@@ -335,6 +363,12 @@ async function runModelTask(request: Exclude<AppAiRequest, { task: "transcribe" 
   }
   // Corrected to what it cost; a cost above the reservation (it cannot be, by the bounds) is added all the same.
   await settleQuietly(deps, caller, reserved.today, modelCost(reply.inputTokens, reply.outputTokens) - reservation, seen);
+  if (request.task === "ask") {
+    // Ticket 3.30: the text as the model wrote it (never logged), or 502 when it wrote nothing.
+    const asked = askAnswer(reply.text);
+    if (asked === undefined) return refuse(502, "unreadable", APP_AI_TEXTS.unreadable);
+    return { outcome: "answered", response: json(200, asked) };
+  }
   const answer = checkAnswer(request, reply.input ?? jsonFromText(reply.text));
   if (answer === undefined) return refuse(502, "unreadable", APP_AI_TEXTS.unreadable);
   return { outcome: "answered", response: json(200, answer) };

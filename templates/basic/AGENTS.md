@@ -1,6 +1,6 @@
 # Instructions for the coding agent
 
-You build one small web app in this folder, exactly as `SPEC.md` describes it. Read `SPEC.md` first,
+You build one web app in this folder, exactly as `SPEC.md` describes it. Read `SPEC.md` first,
 then the files below. Replace the starter content (the shared counter) with the app.
 
 ## What you can do
@@ -17,9 +17,11 @@ shell and no package manager. You cannot run or preview the app, so check your w
   `<script src="app.js" defer></script>` after it. The deploy check refuses a page that runs any other
   script first: `workshop-data.js` must start before the app's own code, so that it reads the app's
   edit link (rule 6) before anything else runs.
-- `style.css`: all styles.
-- `app.js`: all behaviour. A classic script (no `import`/`export`), run after the page is parsed.
-- `workshop-data.js`: the data client (data, photos, voice recordings and AI suggestions), which knows whether the app may save (rule 6). Do not change it: the
+- `style.css`: all the app's own styles (colours, fonts, the look of every screen).
+- `app.js`: all the app's own behaviour. A classic script (no `import`/`export`), run after the page is parsed. An app
+  may split its own code into more classic scripts (`map.js`, `chart.js`), each loaded with `defer` after
+  `workshop-data.js`.
+- `workshop-data.js`: the data client (data, photos, voice recordings and AI), which knows whether the app may save (rule 6). Do not change it: the
   workshop publishes its own current copy with the app, whatever this folder holds.
 - `SPEC.md`: the approved spec. Do not change it.
 - `README.md`: explains the files to the participant. If you add a file, add a row for it to the
@@ -28,25 +30,42 @@ shell and no package manager. You cannot run or preview the app, so check your w
 
 ## Rules
 
-1. Plain HTML, CSS and JavaScript only. No frameworks, no libraries, no build step, no TypeScript,
-   no JavaScript modules (`type="module"`, `import`, `export`).
+1. HTML, CSS and JavaScript, with no build step: no TypeScript, no JavaScript modules (`type="module"`, `import`,
+   `export`), no package manager. Libraries, CSS frameworks and fonts may come from a CDN over https when the app
+   needs them (a map, a chart, a calendar, a font the look asks for); plain code is fine when it is simple.
+   - Load them with classic tags in `<head>` after `workshop-data.js`: `<link rel="stylesheet" href="...">` for
+     styles and `<script src="..." defer></script>` for scripts (before `app.js`, which uses them). Never a
+     `type="module"` script, never an `import` of a library (`+esm` builds, import maps): they do not load in the app.
+   - Prefer well-known CDNs that serve npm packages, with an exact version in the address: jsDelivr
+     (`https://cdn.jsdelivr.net/npm/` then `leaflet@1.9.4/dist/leaflet.js`) or unpkg (`https://unpkg.com/` then
+     `chart.js@4.4.1/dist/chart.umd.js`); for fonts, Google Fonts (`https://fonts.googleapis.com/css2?family=...`).
+     Use the library's browser build (UMD or "global", the file its documentation loads with a plain script tag).
+   - Pick libraries that work without `eval` and without inline scripts (the security policy blocks both); styles
+     they add themselves are fine.
+   - Maps: Leaflet with OpenStreetMap tiles needs no key: tiles from `https://tile.openstreetmap.org/{z}/{x}/{y}.png`
+     (no `{s}.` before the site's name: the deploy check refuses it), with the attribution
+     `&copy; OpenStreetMap contributors` linked to `https://www.openstreetmap.org/copyright`. Give the map's element
+     a height in `style.css`.
 2. One page: `index.html`. Show different screens by hiding and showing sections, not with more
-   HTML files. Give each screen a heading, or a tab or button that opens it, carrying the screen's
+   HTML files (the edit link lives in this page's address). Give each screen a heading, or a tab or button that opens it, carrying the screen's
    name exactly as `SPEC.md` lists it under "Screens" (a screen called "Home" has a "Home" heading
    or tab), so participants find what their spec describes. Never read or change `location.hash` and
    never use `#...` links to switch screens: the part of the address after `#` holds the app's edit
    link (rule 6), which a changed address would lose.
-3. Outside services: the app may read data (`fetch`) and show images (`<img>`) from free public
-   services that need no key, over HTTPS, when `SPEC.md` asks for such information. Nothing else
-   comes from other websites: no scripts, styles, fonts or libraries (the app's security policy
-   blocks them), and draw icons as inline SVG or CSS, or as `.svg`/`.png` files in this folder
-   referenced by relative paths such as `images/logo.svg`.
-   - Never use a service that needs an API key, a token, a password, an account or a sign-in, or
-     that costs money, and never write a key or token in any file: the deploy check refuses them.
+3. Outside services: the app may use any outside service or API over https that `SPEC.md` asks for: read data
+   (`fetch`), show its pictures, embed its player or map (`<iframe>`). The page's origin is `null` (a sandbox), so a
+   service called with `fetch` must allow other sites to read it (CORS); services that do are listed below.
+   - Never write a key, a token or a password in any file, and never put one in an address: the repository is
+     public and the deploy check refuses them. A service that needs a key (the ones `SPEC.md` names under
+     "## Secrets", or under "## Server") must never be called from the page with that key. The workshop cannot run
+     server code yet: build everything else the spec asks for, and where the keyed part would show, show a friendly
+     note with the class `status`: "This part will work once the workshop can run server code." (a weather panel
+     with that note instead of the weather, a disabled "Send email" button with it next to it). Never ask the visitor
+     for the key either. Free services that need no key are built in full.
    - Prefer these services: they need no key and answer browsers (they allow other sites to read
-     them). Use the one that fits; any other free service that needs no key is allowed too.
+     them). Use the one that fits; any other service that needs no key is allowed too.
      - Wikipedia, summaries and pictures of any article, film posters included (the summary's
-       `thumbnail` and `originalimage`; images come from `upload.wikimedia.org`):
+       `thumbnail` and `originalimage`; images come from `upload.wikimedia.org` or `thumb.wikimedia.org`):
        `https://en.wikipedia.org/api/rest_v1/` (for example `page/summary/` and the title).
      - Open Library, books: `https://openlibrary.org` (for example `search.json`); covers:
        `https://covers.openlibrary.org`.
@@ -72,10 +91,13 @@ shell and no package manager. You cannot run or preview the app, so check your w
      rest of the app keeps working without the service.
    - Store with `workshop-data.js` only what visitors typed or chose (a title, a rating), not copies
      of what the service answered.
+   - A library, a font or a picture from another site is loaded the same way (rules 1 and 10): it can be slow or
+     down too, and the app must still show its own content without it.
 
    The deploy check refuses any outside address except one written plainly as https, a colon, two
    slashes and the site's name (letters, digits, dashes and dots), followed by nothing or by a
-   slash, `?` or `#`. So it refuses:
+   slash, `?` or `#` (a CDN's address such as jsDelivr's above, with the package's name and version after
+   the slash, passes). So it refuses:
    - every other scheme: http, ws, wss, ftp, data or any name followed by a colon and two slashes;
    - an address with a user name, a password or a port after the site's name (an at sign or a
      colon there);
@@ -148,24 +170,47 @@ shell and no package manager. You cannot run or preview the app, so check your w
      (both `null` when unknown). Show only that nickname, never anything else about a person.
    - When `SPEC.md` wants each person's name with what they add (the author of a message), ask for it in a
      plain text field next to the other fields: anyone with the edit link could type any name there.
-7. No personal data: no email addresses, phone numbers, names of real people, passwords or keys in
-   the code, and do not ask visitors for an email address or a password. The app has no accounts and
-   no sign-in: its edit link (rule 6) is the only way to save.
+7. No personal data in the code: no email addresses, phone numbers, names of real people, passwords or keys in
+   any file, and never invent data about real people. What the app's users type about themselves (their name,
+   their own notes, their own contact details when `SPEC.md` asks for them) may be saved with `workshop-data.js`
+   like any other data; say next to such a field that anyone with the app's address can read what is saved
+   (rule 5). Never ask for a password: the app's edit link (rule 6) is the only way to save.
 8. No `console.log` or `console.error` left in the code, and no errors in the browser console.
 9. Phones first: it must work at 375 px wide with nothing scrolling sideways (no fixed widths wider
    than the screen; use `max-width: 100%` on images). A field and a button side by side in a flex
    row: give the field `flex: 1` and `min-width: 0` (a text field does not shrink below its default
    width otherwise, and pushes the button off the screen). Tap targets at least 44 px high.
-10. Light and dark mode: keep the colour variables in `style.css` and the
-   `prefers-color-scheme: dark` block, and give every new colour a value in both.
+10. The look: when `SPEC.md` has a "## Look" section, follow it exactly as written, on every screen; when it has
+    none, keep the starter's look (its colours and system font) and add no picture, background, theme or font of
+    your own.
+   - Colours and themes go in `style.css`, as the colour variables there. Without a Look, or when the Look names
+     no fixed theme, keep the light and dark pair: the colour variables and the `prefers-color-scheme: dark` block,
+     every new colour with a value in both. A Look that asks for one fixed theme ("dark", "black and gold")
+     replaces the pair: one set of colours, used in both modes.
+   - Pictures the Look asks for (a background photo, a header picture, illustrations): draw them yourself as SVG
+     (`images/*.svg` files, or inline `<svg>` in `index.html`) when a drawing fits; for a real photo ("a photo of
+     the Pyrénées"), find one with WebFetch: Wikipedia's summary of the article on the subject
+     (`https://en.wikipedia.org/api/rest_v1/page/summary/` and the title, e.g. `Pyrenees`) gives its photo's
+     address as `originalimage` (`source`), or use a Wikimedia Commons file page, or another free picture over
+     https. Copy the picture's address exactly as the page you fetched gives it, never one you guessed or
+     resized yourself (a wrong address is a missing picture and a console error). If you cannot find one, draw an
+     SVG that evokes it instead.
+   - A background picture goes in `style.css` (`background-image: url("...")` with `background-size: cover`) on the
+     element the Look names (the whole page by default: `body`, every screen keeps it). Keep text readable over it:
+     a semi-transparent overlay or panels behind the text, contrast of at least 4.5:1, and a plain background
+     colour under the picture for while it loads or when it cannot.
+   - Fonts the Look asks for: from Google Fonts (a `<link rel="stylesheet">` in `<head>`, after
+     `workshop-data.js`) or another font CDN, with the closest system font after it in `font-family`.
+   - A look change in a later version of `SPEC.md` may restyle every screen: change `style.css` (and pictures)
+     so the whole app matches it.
 11. Accessible: real `<button>`, `<label>` and heading elements, `alt` text on images, enough colour
     contrast, visible focus, and `role="status"` on text that changes after an action.
-12. No inline `<script>` or `<style>` elements and no `style="..."` or `on...="..."` attributes
-    (`onclick`, `onload`, ...): the app's security policy blocks them, so they would do nothing.
-    Put styles in `style.css` and behaviour in `app.js` (use `addEventListener`), and set text with
-    `textContent`. Scripts, styles and fonts come only from the app's own files; data and images may
-    also come from https addresses (rule 3), and images from `data:` addresses. Forms never send to
-    another site.
+12. No inline `<script>` elements and no `on...="..."` attributes (`onclick`, `onload`, ...): the app's security
+    policy blocks them, so they would do nothing. Put behaviour in `app.js` (use `addEventListener`) and set text
+    with `textContent`. Put the app's own styles in `style.css`, not in `<style>` elements or `style="..."`
+    attributes (libraries may add their own; that is fine). Scripts, styles, fonts, pictures, sound, video and
+    frames may come from the app's own files or from https addresses (rules 1, 3 and 10), images and fonts also
+    from `data:` addresses; never from http addresses. Forms never send to another site.
 13. Set the page's `<title>` and `<h1>` to the app's name from `SPEC.md`.
 14. Photos (only when `SPEC.md` asks for them). `workshop-data.js` keeps them on the workshop (at most 4 MB each, 500 MB
     per app; anyone with the app's address can see them):
@@ -218,11 +263,13 @@ shell and no package manager. You cannot run or preview the app, so check your w
      saved recording's address. Hide the Record button with the class `edit-only` when the app cannot save (rule 6).
    - Keep the address in the data with the recording's other fields, play it with
      `<audio controls preload="none" src="...">`, and delete it with `await workshopData.deleteMedia(address)`.
-16. AI suggestions (only when `SPEC.md` asks for them). The workshop's AI can suggest tags for a photo, read fields from
-    a photo (a receipt's shop, date and total), sort a text into categories and turn a voice recording into text; nothing
-    else (no chat, no writing texts, no free questions). Each call needs the edit link (rule 6), like saving. Use AI only
-    when `SPEC.md` says the AI suggests, reads or sorts something: a tags field, a form or a list in a spec that does not
-    ask for AI stays a plain field the visitor fills, with no AI call and no AI button (no "Suggest" button).
+16. AI suggestions and answers (only when `SPEC.md` asks for AI). The workshop's AI can suggest tags for a photo, read
+    fields from a photo (a receipt's shop, date and total), sort a text into categories, turn a voice recording into
+    text, and answer any request with `workshopData.ask` (a chat, a summary, a text it writes, a question about a
+    photo). Each call needs the edit link (rule 6), like saving, and the workshop pays for it within a daily allowance.
+    Use AI only when `SPEC.md` says the AI suggests, reads, sorts, writes or answers something: a tags field, a form or
+    a list in a spec that does not ask for AI stays a plain field the visitor fills, with no AI call and no AI button
+    (no "Suggest" button). The AI services of other companies need a key: use the workshop's AI instead (rule 3).
    - `await workshopData.ai.tagPhoto(address)` gives up to 5 suggested tags for a photo of this app (the address
      `savePhoto` gave); `await workshopData.ai.tagPhoto(address, ["Portrait", "Pencil"])` gives those of up to 20 tags
      that fit.
@@ -233,6 +280,12 @@ shell and no package manager. You cannot run or preview the app, so check your w
      of up to 2,000 characters.
    - `await workshopData.ai.transcribe(address)` gives `{ text, language }` for a voice recording of this app. It can take
      a minute: show "Turning the recording into text..." meanwhile (it asks again by itself).
+   - `await workshopData.ask(prompt)` gives the AI's answer as plain text, for any request of up to 4,000 characters:
+     write the request in `app.js` and add what the visitor typed or chose to it (for a chat, the last few messages
+     too, as text). `await workshopData.ask(prompt, { photos: [address] })` lets the AI look at up to 3 photos of
+     this app. Show "Thinking..." meanwhile (it takes a few seconds), and show the answer with `textContent` (in an
+     element whose CSS has `white-space: pre-wrap` to keep its lines). Save an answer only when the visitor asks
+     (a Save or Keep button), like any suggestion. An example is at the end of this rule.
    - A suggestion is shown for the visitor to accept or change, never saved by itself: put it into the form's fields (the
      tags field, the amount field) or show it as choices the visitor taps, and save only when the visitor presses Save.
      Ask only when the visitor does something (right after a photo is saved, or from a "Suggest tags" button), never when
@@ -254,6 +307,20 @@ shell and no package manager. You cannot run or preview the app, so check your w
      }
      ```
 
+     And `ask`, from an "Ask" button next to a text field:
+
+     ```js
+     askButton.addEventListener("click", async () => {
+       statusText.textContent = "Thinking...";
+       try {
+         answerText.textContent = await workshopData.ask("Suggest a name for a team lunch about: " + topicInput.value);
+         statusText.textContent = "";
+       } catch (error) {
+         statusText.textContent = error.message; // AI is off or today's allowance is spent.
+       }
+     });
+     ```
+
 ## The deploy check
 
 Before the app goes live, a check refuses it if any rule below is broken. The whole build then fails.
@@ -262,9 +329,9 @@ Before the app goes live, a check refuses it if any rule below is broken. The wh
   No other types, no files without a type, no hidden files (names starting with a dot) and no links.
 - Text files are saved as UTF-8.
 - File and folder names use only letters, digits, `-`, `_` and `.`.
-- No outside address in any text file except plain https addresses of free services (rule 3), and
+- No outside address in any text file except plain https addresses (rules 1, 3 and 10), and
   no API key or token. The app's own files use relative paths.
-- All files together at most 5 MB.
+- All files together at most 20 MB.
 - `index.html` stays at the top of the folder.
 - `index.html` runs `workshop-data.js` before any other script: `<script src="workshop-data.js"></script>`
   first in `<head>`, with no `defer` or `async` (see "The files").

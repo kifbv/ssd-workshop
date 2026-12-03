@@ -80,15 +80,15 @@ describe("downloadArchive (ticket 2.5)", () => {
   });
 
   it("stops reading past the size limit, and fails the build at once (not a passing problem)", async () => {
-    expect(MAX_DOWNLOAD_BYTES).toBe(10 * 1024 * 1024);
+    expect(MAX_DOWNLOAD_BYTES).toBe(25 * 1024 * 1024);
     let pulls = 0;
     const chunk = new Uint8Array(1024 * 1024);
     const problem = await problemOf(
       downloadArchive(URL_, { fetch: async () => new Response(streamOf(Array.from({ length: 50 }, () => chunk), () => (pulls += 1)), { status: 200 }) }),
     );
     expect(problem.passing).toBe(false);
-    expect(problem.reason).toBe("The repository's download is over 10 MB, so nothing was published.");
-    expect(pulls).toBeLessThan(15);
+    expect(problem.reason).toBe("The repository's download is over 25 MB, so nothing was published.");
+    expect(pulls).toBeLessThan(30);
   });
 
   it("refuses at once an answer whose announced length is over the limit", async () => {
@@ -96,11 +96,11 @@ describe("downloadArchive (ticket 2.5)", () => {
     const problem = await problemOf(
       downloadArchive(URL_, {
         fetch: async () =>
-          new Response(streamOf([new Uint8Array(1)]), { status: 200, headers: { "content-length": String(11 * 1024 * 1024) } }),
+          new Response(streamOf([new Uint8Array(1)]), { status: 200, headers: { "content-length": String(26 * 1024 * 1024) } }),
       }),
     );
     expect(problem.passing).toBe(false);
-    expect(problem.reason).toMatch(/over 10 MB/);
+    expect(problem.reason).toMatch(/over 25 MB/);
   });
 
   it("gives up after the time limit", async () => {
@@ -137,7 +137,7 @@ describe("the deployer's download of the app's main (ticket 2.8, try 3)", () => 
     expect(calls[0]?.init?.redirect).toBe("error");
     expect(calls[0]?.init?.headers).toBeUndefined();
     const big = await problemOf(
-      downloadForDeployer(URL_, { fetch: async () => new Response(streamOf([new Uint8Array(1)]), { status: 200, headers: { "content-length": String(11 * 1024 * 1024) } }) }),
+      downloadForDeployer(URL_, { fetch: async () => new Response(streamOf([new Uint8Array(1)]), { status: 200, headers: { "content-length": String(26 * 1024 * 1024) } }) }),
     );
     expect(big.passing).toBe(false);
   });

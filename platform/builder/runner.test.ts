@@ -434,14 +434,14 @@ describe("the task's exit (finding 8): the process ends as soon as the outcome i
   });
 });
 
-describe("criterion 4: at 12 minutes the agent is stopped and the build fails with \"The build took too long.\"", () => {
+describe("criterion 4: at 20 minutes (ticket 3.30, was 12) the agent is stopped and the build fails with \"The build took too long.\"", () => {
   it("aborts the agent's signal at the limit, not before, and records the failure, the tokens spent and no commit", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const t = await setup([{ write: "index.html", content: PAGE }, { tokens: TOKENS }, { hang: true }]);
     let outcome: string | undefined;
     void runBuild(jobFor(t), t.deps).then((value) => (outcome = value));
     await settle(() => t.agent.runs.length === 1 && filesOf(t.records.builds.get(BUILD)?.feed).length === 1);
-    expect(BUILD_AGENT_TIMEOUT_MS).toBe(12 * 60 * 1000);
+    expect(BUILD_AGENT_TIMEOUT_MS).toBe(20 * 60 * 1000);
     await vi.advanceTimersByTimeAsync(BUILD_AGENT_TIMEOUT_MS - 1);
     expect(t.agent.runs[0]?.signal.aborted).toBe(false);
     expect(outcome).toBeUndefined();

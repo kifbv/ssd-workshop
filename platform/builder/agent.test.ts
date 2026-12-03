@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, describe, expect, it } from "vitest";
-import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
+import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
 import type { WebFetchMiss } from "./agent.js";
 
 const ws = mkdtempSync(join(tmpdir(), "ssd-agent-test-"));
@@ -43,6 +43,8 @@ describe("the agent's settings (criterion 2)", () => {
     expect(options.plugins).toEqual([]);
     expect(options.agents).toEqual({});
     expect(options.thinking).toEqual({ type: "disabled" });
+    // Ticket 3.30: 200 turns (was 120) for bigger apps; still bounded by the time limit and the dollar budget.
+    expect(options.maxTurns).toBe(200);
     expect(options.persistSession).toBe(false);
     expect(options.cwd).toBe(ws);
     expect(options.model).toBe(MODEL);
@@ -147,7 +149,7 @@ describe("the agent's settings (criterion 2)", () => {
   });
 
   it(`refuses WebFetch once ${MAX_WEB_FETCHES} calls were allowed in the same run; refused calls do not use the budget, and each run has its own (ticket 2.15 try 2)`, async () => {
-    expect(MAX_WEB_FETCHES).toBe(20);
+    expect(MAX_WEB_FETCHES).toBe(40);
     const signal = new AbortController().signal;
     const fresh = agentOptions(run, new AbortController(), { PATH: "/bin" });
     const hook = fresh.hooks?.PreToolUse?.[0]?.hooks[0];
@@ -161,7 +163,7 @@ describe("the agent's settings (criterion 2)", () => {
     for (let i = 0; i < MAX_WEB_FETCHES; i += 1) expect(await pre("WebFetch", good), `call ${i + 1}`).toEqual({});
     const refused = await pre("WebFetch", good);
     expect(refused).toEqual({
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "This build has used its 20 web reads; carry on with what you know." },
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "This build has used its 40 web reads; carry on with what you know." },
     });
     expect(await pre("WebFetch", good)).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     // 30 refused addresses and 2 calls over the budget are reported as refused; allowed calls and Reads are not.
@@ -273,14 +275,16 @@ describe("the agent's settings (criterion 2)", () => {
   });
 
   it("ticket 3.22: both prompts and AGENTS.md tell the agent how apps use AI suggestions (the four helpers, accept before saving, textContent, error.message without AI)", () => {
-    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ").replace(/`/g, "");
     const client = readFileSync(new URL("../../templates/basic/workshop-data.js", import.meta.url), "utf8");
-    for (const name of ["workshopData.ai.tagPhoto(address)", "workshopData.ai.readPhoto(address, [", "workshopData.ai.sortText(text, ", "workshopData.ai.transcribe(address)", "never saved by itself", "textContent", "innerHTML", "error.message", "works without AI", "no chat"]) {
+    for (const name of ["workshopData.ai.tagPhoto(address)", "workshopData.ai.readPhoto(address, [", "workshopData.ai.sortText(text, ", "workshopData.ai.transcribe(address)", "never saved by itself", "textContent", "innerHTML", "error.message", "works without AI", "workshopData.ask(prompt)", "{ photos: [address] }", "only when SPEC.md asks for AI"]) {
       expect(agents, name).toContain(name);
       expect(AI_GUIDANCE, name).toContain(name);
     }
     for (const name of ["tagPhoto", "readPhoto", "sortText", "transcribe"]) expect(client).toContain(`${name}: ${name},`);
-    expect(AI_GUIDANCE).toMatch(/only when SPEC\.md asks for them/);
+    expect(client).toContain("ask: ask,");
+    // Ticket 3.30: other companies' AI needs a key; the workshop's AI does any AI work the spec asks for.
+    for (const text of [agents, AI_GUIDANCE]) expect(text).toMatch(/AI services of other companies need a key/);
     expect(AI_GUIDANCE).toMatch(/presses Save/);
     // Live eval run 1: the drawing gallery (tags typed by the visitor) asked the AI unasked.
     for (const text of [agents, AI_GUIDANCE]) expect(text).toMatch(/a tags field.*stays a plain field the visitor fills/);
@@ -296,6 +300,24 @@ describe("the agent's settings (criterion 2)", () => {
     expect(changePrompt(ws, { number: 1, whatChanges: ["Suggest tags"] })).toContain(AI_GUIDANCE);
     // Last, after the media guidance (new prompt lines go after the WebFetch lines, 3.25).
     expect(buildPrompt(ws).indexOf(AI_GUIDANCE)).toBeGreaterThan(buildPrompt(ws).indexOf(MEDIA_GUIDANCE));
+  });
+
+  it("ticket 3.30: both prompts and AGENTS.md carry the Look rule (exactly as written, pictures found or drawn, readable text, nothing without a Look), CDN libraries and the note for keyed parts", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    for (const text of [agents, LOOK_GUIDANCE]) {
+      for (const phrase of ["## Look", "exactly as written", "page/summary/", "originalimage", "4.5:1", "Google Fonts", 'type="module"', "This part will work once the workshop can run server code."]) {
+        expect(text.replace(/`/g, ""), phrase).toContain(phrase.replace(/`/g, ""));
+      }
+      expect(text).toMatch(/restyle every screen/);
+      expect(text).toMatch(/no picture, background, theme or font of your own/);
+      expect(text).toMatch(/tile\.openstreetmap\.org\/\{z\}\/\{x\}\/\{y\}\.png/);
+    }
+    expect(changePrompt(ws, { number: 1, whatChanges: ["A photo of the Pyrénées as the background"] })).toMatch(/Look section may restyle every screen/);
+    for (const prompt of [buildPrompt(ws), changePrompt(ws, { number: 1, whatChanges: ["x"] })]) {
+      expect(prompt).toContain(LOOK_GUIDANCE);
+      // Last, after the AI guidance (new prompt lines go after the WebFetch lines, 3.25).
+      expect(prompt.indexOf(LOOK_GUIDANCE)).toBeGreaterThan(prompt.indexOf(AI_GUIDANCE));
+    }
   });
 
   it("ticket 3.25 try 2: both AGENTS.md and the guidance say workshop-data.js is index.html's first script, as the template has it and the deploy check requires", () => {
@@ -368,7 +390,7 @@ describe("the agent's environment", () => {
       DISABLE_AUTOUPDATER: "1",
       DISABLE_TELEMETRY: "1",
       DISABLE_ERROR_REPORTING: "1",
-      CLAUDE_CODE_MAX_RETRIES: "10",
+      CLAUDE_CODE_MAX_RETRIES: "12",
     });
     expect(JSON.stringify(env)).not.toContain("ghs_");
   });

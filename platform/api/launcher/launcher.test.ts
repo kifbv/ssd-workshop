@@ -4,7 +4,7 @@ import { parseGitHubSecret, type GitHubDeps, type GitHubLogEntry } from "../gith
 import { FakeGitHub, TEST_PRIVATE_KEY_PEM, TEST_SECRET_TEXT } from "../github/fakes.js";
 import { SPEC_FILE } from "../github/repository.js";
 import { loadTemplateFiles } from "../github/template.js";
-import { BUILD_TASK_MAX_MS, BUILDS_SUBNET_IDS, CLUSTER_LIST_MAX_PAGES, HANDED_OVER_GRACE_MS, LAUNCH_UNSTARTED_MS, OUTSIDE_NO_SUBNET_GRACE_MS, QUEUE_SEEN_MS, QUEUE_WAIT_MAX_MS, SLOT_REPAIR_FORCE_AFTER } from "../settings.js";
+import { BUILD_TASK_MAX_MS, BUILDS_SUBNET_IDS, CLUSTER_LIST_MAX_PAGES, HANDED_OVER_GRACE_MS, LAUNCH_UNSTARTED_MS, OUTSIDE_NO_SUBNET_GRACE_MS, QUEUE_SEEN_MS, QUEUE_WAIT_MAX_MS, SLOT_REPAIR_FORCE_AFTER, STUCK_BUILD_MS } from "../settings.js";
 import { runBuilds } from "../../src/builds/command.js";
 import { FakeBuildsStore, FakeLaunchQueue, FakeTaskWatch } from "../../src/builds/fakes.js";
 import { FakeBuildTable, FakeDeadLetters, FakeTasks, type FakeBuild } from "./fakes.js";
@@ -1400,9 +1400,9 @@ describe("global Stop (ticket 3.5)", () => {
 });
 
 describe("facilitator Retry and Pause (ticket 3.10)", () => {
-  const STUCK = 15 * 60 * 1000;
+  const STUCK = STUCK_BUILD_MS;
 
-  it("criterion 4: WHEN Retry is pressed on a build that is building for over 15 minutes THEN the check stops its task and queues a new build on the same repository", async () => {
+  it("criterion 4: WHEN Retry is pressed on a build that is building for over STUCK_BUILD_MS (25 minutes) THEN the check stops its task and queues a new build on the same repository", async () => {
     const s = setup();
     expect(await processLaunch(message(), s.deps)).toBe("started");
     const first = must(s.tasks.started[0]);
@@ -1464,7 +1464,7 @@ describe("facilitator Retry and Pause (ticket 3.10)", () => {
     expect(s.table.retryRequests.size).toBe(0);
   });
 
-  it("WHEN Retry is pressed on a failed build THEN the check queues it again and launches it; a build running under 15 minutes is left alone", async () => {
+  it("WHEN Retry is pressed on a failed build THEN the check queues it again and launches it; a build running under STUCK_BUILD_MS is left alone", async () => {
     const s = setup();
     expect(await processLaunch(message(), s.deps)).toBe("started");
     const first = must(s.tasks.started[0]);

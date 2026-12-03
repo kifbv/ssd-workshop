@@ -29,6 +29,10 @@
 //                                                                           // text of up to 2,000 characters
 //   const said = await workshopData.ai.transcribe(voice); // { text, language } of a recording of this app (it asks
 //                                                         // again by itself while the workshop is still working on it)
+// The general AI helper (ticket 3.30; needs the edit link too, and can be refused the same ways):
+//   const text = await workshopData.ask("Write a two-line summary of: " + notes); // any request of up to 4,000
+//                                                         // characters; answers the AI's plain text
+//   const seen = await workshopData.ask("What is in these photos?", { photos: [address] }); // up to 3 photos of this app
 // Keys use letters, digits, dashes and underscores. Every visitor of the app shares the same data.
 // Anyone with the app's address can read. Saving, uploading, deleting and AI need the app's edit link: the address its
 // builder gets on the workshop page (link or QR code), which ends with #edit= and a secret. This file keeps that part
@@ -97,6 +101,12 @@
   const AI_CATEGORIES_PROBLEM = "Give 1 to 20 categories, each 1 to 50 characters long and all different.";
   const AI_TEXT_PROBLEM = "Give a text of 1 to 2,000 characters to sort.";
   const AI_BUSY = "Too many AI requests right now. Please try again in a minute.";
+  // ask (ticket 3.30): the route's limits (platform/api/app-ai/tasks.ts), checked before asking.
+  const AI_MAX_PROMPT = 4000;
+  const AI_MAX_PHOTOS = 3;
+  const AI_MAX_ANSWER = 8000;
+  const AI_PROMPT_PROBLEM = "Give the AI a request of 1 to 4,000 characters.";
+  const AI_PHOTOS_PROBLEM = "Give the AI at most 3 photos of this app: { photos: [address, ...] }.";
   const STILL_TRANSCRIBING = "The recording is still being turned into text. Please try again in a minute.";
 
   // The app lives at /apps/<nickname>/; its data at /api/apps/<nickname>/data/<key> on the same server.
@@ -629,6 +639,22 @@
     }
   }
 
+  // The general AI helper (ticket 3.30): any request of up to 4,000 characters, with up to 3 photos of this app (the
+  // addresses savePhoto gave); answers the AI's plain text. Needs the edit link, like the other AI helpers.
+  async function ask(prompt, options) {
+    if (typeof prompt !== "string" || prompt.trim() === "" || characters(prompt) > AI_MAX_PROMPT) throw new Error(AI_PROMPT_PROBLEM);
+    if (options !== undefined && options !== null && (typeof options !== "object" || Array.isArray(options))) throw new Error(AI_PHOTOS_PROBLEM);
+    const given = options === undefined || options === null || options.photos === undefined || options.photos === null ? [] : options.photos;
+    if (!Array.isArray(given) || given.length > AI_MAX_PHOTOS) throw new Error(AI_PHOTOS_PROBLEM);
+    const photos = given.map(mediaPath);
+    const body = { task: "ask", prompt: prompt };
+    if (photos.length > 0) body.photos = photos;
+    const { answer } = await askAi(body);
+    const text = answer.text;
+    if (typeof text !== "string" || text === "" || characters(text) > AI_MAX_ANSWER || Object.keys(answer).length !== 1) throw new Error(ODD_ANSWER);
+    return text;
+  }
+
   // Asks the data service whose edit link this is (`?whoami=1`: the app builder's nickname), once, when the page opens
   // with one. Until it answers, and when it cannot, whoAmI() gives null; saving still works with the secret.
   async function confirmNickname() {
@@ -679,11 +705,13 @@
     savePhoto: savePhoto,
     recordVoice: recordVoice,
     deleteMedia: deleteMedia,
+    ask: ask,
     ai: Object.freeze({
       tagPhoto: tagPhoto,
       readPhoto: readPhoto,
       sortText: sortText,
       transcribe: transcribe,
+      ask: ask,
     }),
   });
 })();

@@ -11,7 +11,8 @@ flowchart LR
 ```
 
 You described your idea, the workshop's AI wrote it down as a spec, and a coding AI built the app
-from it. Every file is plain HTML, CSS or JavaScript, so you can open any of them and read it.
+from it. Every file is HTML, CSS or JavaScript, so you can open any of them and read it (libraries it
+uses, such as a map, are loaded from other websites).
 
 ## The files
 
@@ -28,8 +29,8 @@ from it. Every file is plain HTML, CSS or JavaScript, so you can open any of the
 ## Where the app lives
 
 The app is published at the workshop's address, under `/apps/` and your nickname. Before it goes
-live, a check makes sure it holds only web files, uses nothing from other websites and stays under
-5 MB.
+live, a check makes sure it holds only web files, loads other websites' files only over https, holds no
+password or key, and stays under 20 MB.
 
 ## Good to know
 

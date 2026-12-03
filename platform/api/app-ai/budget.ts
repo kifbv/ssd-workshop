@@ -4,7 +4,7 @@
 // EU price, or Amazon Transcribe's $0.024 a minute), and whether a budget is spent. The table side is ./store.ts.
 import { MAX_RECORDING_SECONDS, RECORDING_MARGIN_SECONDS } from "../app-media/media.js";
 import { MODELS, TRANSCRIBE_MINIMUM_SECONDS, TRANSCRIBE_PRICE_PER_MINUTE } from "../settings.js";
-import { requestTextBytes, type AppAiRequest } from "./tasks.js";
+import { requestTextBytes, type ModelRequest } from "./tasks.js";
 
 /** What one app may spend on AI tasks per UTC day (question 7: doubled to $1). */
 export const APP_AI_DAILY_BUDGET_USD = 1;
@@ -16,7 +16,7 @@ export const APP_AI_DAILY_BUDGET_USD = 1;
 export const WRITER_AI_DAILY_BUDGET_USD = 1;
 /** What all apps together may spend on AI tasks per UTC day (question 7: doubled to $10). */
 export const ALL_APPS_AI_DAILY_BUDGET_USD = 10;
-/** The model's answer is at most this many tokens (a tool call with up to 12 values of 200 characters fits). */
+/** The model's answer is at most this many tokens (a tool call with up to 12 values of 200 characters fits; an `ask` answer of about 700 words, ticket 3.30). */
 export const MAX_OUTPUT_TOKENS = 1024;
 /**
  * At most this many input tokens for a call's fixed parts (system prompt, tool definition and its schema, framing), on
@@ -46,9 +46,11 @@ export function modelCost(inputTokens: number, outputTokens: number): number {
  * photo, the app's texts counted twice (in the user block and, as enums or descriptions, in the tool schema; a token is
  * at least one UTF-8 byte) and the longest answer.
  */
-export function modelReservation(request: Exclude<AppAiRequest, { task: "transcribe" }>): number {
-  const photo = request.task === "sort-text" ? 0 : IMAGE_TOKENS_BOUND;
-  return modelCost(PROMPT_TOKENS_BOUND + photo + 2 * requestTextBytes(request), MAX_OUTPUT_TOKENS);
+export function modelReservation(request: ModelRequest): number {
+  // Ticket 3.30: an `ask` looks at 0 to 3 photos and has no tool schema, so its prompt is sent once.
+  const photos = request.task === "sort-text" ? 0 : request.task === "ask" ? request.mediaIds.length : 1;
+  const texts = (request.task === "ask" ? 1 : 2) * requestTextBytes(request);
+  return modelCost(PROMPT_TOKENS_BOUND + photos * IMAGE_TOKENS_BOUND + texts, MAX_OUTPUT_TOKENS);
 }
 
 /** US dollars Amazon Transcribe bills for a recording of this length: per second, at least 15 s. */

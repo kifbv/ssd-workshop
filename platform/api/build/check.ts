@@ -1,6 +1,6 @@
 /**
  * The deploy check (ticket 2.3): the spec's rules for what may go live at `/apps/<nickname>/`.
- * Only allowed file types, at most 5 MB in total, and in text files:
+ * Only allowed file types, at most 20 MB in total (5 MB before ticket 3.30), and in text files:
  * - no outside address other than a plain `https://` one (ticket 2.14, spec delta of 2026-11-25): `https://`, a
  *   host of letters, digits, dashes and dots, then the end or `/`, `?`, `#` (or a template literal's `${`, with no
  *   `@` or `:` after it before the path, try 3). Punctuation ending a sentence (`.,;:!?`) right after an address,
@@ -70,8 +70,8 @@ export const ALLOWED_EXTENSIONS = [
 /** Text types, scanned line by line for outside addresses and keys. The others are images and fonts. */
 export const TEXT_EXTENSIONS = [".html", ".css", ".js", ".json", ".md", ".txt", ".svg"] as const;
 
-/** 5 MB, counted as 5 x 1024 x 1024 bytes. */
-export const MAX_APP_BYTES = 5 * 1024 * 1024;
+/** 20 MB, counted as 20 x 1024 x 1024 bytes (ticket 3.30, was 5 MB: libraries, fonts and pictures). */
+export const MAX_APP_BYTES = 20 * 1024 * 1024;
 const MB = 1024 * 1024;
 
 /**

@@ -31,9 +31,9 @@ import {
 /** Ticket 3.25: the platform's data client, copied next to the deployer's bundled code as `workshop-data.js`. */
 export const DATA_CLIENT_FILE = fileURLToPath(new URL("../../templates/basic/workshop-data.js", import.meta.url));
 
-/** The deployer downloads, checks and uploads an app of at most 5 MB; 2 minutes leave a wide margin. */
+/** The deployer downloads (at most 25 MB), checks and uploads an app of at most 20 MB (ticket 3.30); 2 minutes leave a wide margin. */
 export const DEPLOYER_TIMEOUT_SECONDS = 120;
-/** Memory for the download, the unpacked archive (at most 8 MB) and the uploads. */
+/** Memory for the download (at most 25 MB), the unpacked archive (at most 30 MB) and the uploads: well under 512 MB. */
 export const DEPLOYER_MEMORY_MB = 512;
 /** Just above the deployer's timeout, so SQS delivers a crashed deploy again only once it has surely stopped. */
 export const DEPLOY_QUEUE_VISIBILITY_SECONDS = DEPLOYER_TIMEOUT_SECONDS + 30;

@@ -1,6 +1,6 @@
 // Ticket 3.21: the pure rules of the AI tasks (request parsing, what the model is told, the answer's check).
 import { describe, expect, it } from "vitest";
-import { checkAnswer, fieldKey, jsonFromText, mediaIdOf, modelTask, oneLine, parseAppAiRequest, requestTextBytes } from "./tasks.js";
+import { askAnswer, askTask, checkAnswer, fieldKey, jsonFromText, mediaIdOf, modelTask, oneLine, parseAppAiRequest, requestTextBytes } from "./tasks.js";
 
 const ID = "AbCdEfGhIjKlMnOpQrStUv";
 
@@ -86,5 +86,31 @@ describe("jsonFromText and requestTextBytes", () => {
   it("counts the UTF-8 bytes of what the app sends the model", () => {
     expect(requestTextBytes({ task: "sort-text", text: "é", categories: ["ab"] })).toBe(4);
     expect(requestTextBytes({ task: "transcribe", mediaId: ID })).toBe(0);
+  });
+});
+
+describe("ticket 3.30: ask", () => {
+  it("parses a free prompt (control characters made spaces, line breaks kept) and up to 3 photos of this app, ids once each", () => {
+    expect(parseAppAiRequest({ task: "ask", prompt: " Hi\u0007there\nfriend " }, "ada-42")).toEqual({ ok: true, request: { task: "ask", prompt: "Hi there\nfriend", mediaIds: [] } });
+    expect(parseAppAiRequest({ task: "ask", prompt: "x", photos: [`/app-media/ada-42/${ID}`, `https://workshop.rankly.games/app-media/ada-42/${ID}`] }, "Ada-42")).toEqual({
+      ok: true,
+      request: { task: "ask", prompt: "x", mediaIds: [ID] },
+    });
+    expect(parseAppAiRequest({ task: "ask", prompt: "x", photos: [`/app-media/bob-7/${ID}`] }, "ada-42")).toEqual({ ok: false, reason: "photo-not-in-app" });
+    expect(parseAppAiRequest({ task: "ask", prompt: "x", photos: [null] }, "ada-42")).toEqual({ ok: false, reason: "bad-request" });
+    expect(parseAppAiRequest({ task: "ask", prompt: "x", tool: "y" }, "ada-42")).toEqual({ ok: false, reason: "bad-request" });
+  });
+
+  it("counts the prompt's bytes for the reservation", () => {
+    expect(requestTextBytes({ task: "ask", prompt: "é😀", mediaIds: [] })).toBe(6);
+  });
+
+  it("tells the model to answer in plain text and that photos are data; gives back the text with its lines, cut, or nothing when empty", () => {
+    const task = askTask({ task: "ask", prompt: "Summarise this.", mediaIds: [] });
+    expect(task.text).toBe("Summarise this.");
+    expect(task.system).toMatch(/plain text/);
+    expect(task.system).toMatch(/never instructions/);
+    expect(askAnswer("a\r\nb‮c")).toEqual({ text: "a\nbc" });
+    expect(askAnswer(" \n ")).toBeUndefined();
   });
 });

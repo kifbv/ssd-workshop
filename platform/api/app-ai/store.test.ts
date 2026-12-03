@@ -184,6 +184,21 @@ describe("BedrockAppAiModel", () => {
     expect(input.toolConfig.tools).toHaveLength(1);
     expect(() => new BedrockAppAiModel(client, "anthropic.claude-haiku-4-5-20251001-v1:0")).toThrow();
   });
+
+  it("ticket 3.30: an ask call sends every photo first, then the prompt, with no tool, and answers the model's text", async () => {
+    const { client, sent } = stub<{ send(c: ConverseCommand): Promise<never> }>([
+      { output: { message: { role: "assistant", content: [{ text: "Two cats " }, { text: "on a sofa." }] } }, usage: { inputTokens: 3500, outputTokens: 12 } },
+    ]);
+    const model = new BedrockAppAiModel(client, MODELS.appAi.modelId);
+    const photos = [Buffer.from([0xff, 0xd8, 1]), Buffer.from([0xff, 0xd8, 2])];
+    const answer = await model.answer({ system: "sys", text: "What is in these photos?", photos, timeoutMs: 20_000 });
+    expect(answer).toEqual({ input: undefined, text: "Two cats on a sofa.", inputTokens: 3500, outputTokens: 12 });
+    const input = sent[0]?.input as { messages: { content: Record<string, unknown>[] }[]; inferenceConfig: Record<string, unknown>; toolConfig?: unknown };
+    expect(input.messages[0]?.content.map((block) => Object.keys(block)[0])).toEqual(["image", "image", "text"]);
+    expect(input.messages[0]?.content[2]).toEqual({ text: "What is in these photos?" });
+    expect(input.toolConfig).toBeUndefined();
+    expect(input.inferenceConfig).toEqual({ maxTokens: MAX_OUTPUT_TOKENS });
+  });
 });
 
 describe("AwsTranscriber", () => {

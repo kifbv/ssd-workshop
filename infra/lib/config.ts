@@ -143,12 +143,27 @@ export const PAGES_CONTENT_SECURITY_POLICY = [
  * where it could not see the workshop's session. The app itself stays sandboxed and cannot read the tab.
  * Ticket 3.27: `/app-sign-in` is gone, but the exception stays (Franck, 2026-11-27): a tab an app opens (maps, a video,
  * a site the visitor is signed in to) is a normal page, with its own cookies and storage.
+ * Ticket 3.30 (phase 3d spec delta, approved by Franck 2026-12-03, answer 9 "apps can load anything and use outside
+ * APIs"): the sandbox stays exactly as it was (the opaque origin is what keeps an app away from the workshop's sign-in),
+ * and an app may load anything over https: scripts and styles from CDNs, fonts, pictures, sound and video, frames (a
+ * video player, a map) and any outside API. Inline scripts stay blocked (no `'unsafe-inline'` or `'unsafe-eval'` in
+ * `script-src`: the app's own code stays in its files, where the deploy check reads it); styles may be inline
+ * (`'unsafe-inline'` in `style-src`: libraries such as Leaflet, Tailwind's CDN build or toast and chart libraries add
+ * `<style>` elements and `style` attributes, and a style cannot read the workshop's cookies from the sandbox). WebAssembly
+ * may compile (`'wasm-unsafe-eval'`: OCR, image and sound libraries). `http:` stays out everywhere (a browser blocks it on
+ * an https page anyway), `object-src 'none'` (no plug-ins), forms still post only to the app itself.
  */
 export const APPS_CONTENT_SECURITY_POLICY = [
   "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox",
-  "default-src 'self'",
+  "default-src 'self' https:",
+  "script-src 'self' https: 'wasm-unsafe-eval'",
+  "style-src 'self' https: 'unsafe-inline'",
+  "font-src 'self' https: data:",
+  "img-src 'self' https: data:",
+  "media-src 'self' https: data:",
+  "frame-src 'self' https:",
   "connect-src 'self' https:",
-  "img-src 'self' data: https:",
+  "object-src 'none'",
   "form-action 'self'",
 ].join("; ");
 /** Lambda function, role and log group of `GET /api/health`. */
@@ -479,8 +494,10 @@ export const DEPLOYER_LIVE_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "nickname", 
  * (retained) for Franck to delete once v2 is live.
  * Version 3 (ticket 3.24 try 2): `allow-popups-to-escape-sandbox` added to the sandbox; `ssd-workshop-apps-v2` stays
  * (retained) for Franck to delete once v3 is live.
+ * Version 4 (ticket 3.30): anything over https (scripts, styles, fonts, media, frames), inline styles, WebAssembly;
+ * `ssd-workshop-apps-v3` stays (retained) for Franck to delete once v4 is live.
  */
-export const APPS_HEADERS_POLICY_VERSION = 3;
+export const APPS_HEADERS_POLICY_VERSION = 4;
 export const APPS_HEADERS_POLICY_NAME = `${PREFIX}-apps-v${APPS_HEADERS_POLICY_VERSION}`;
 /** The CloudFront Function on `/apps/*` (viewer request): trailing slash and lower-case redirects, `index.html` for folders. */
 export const APPS_INDEX_FUNCTION_NAME = `${PREFIX}-apps-index`;

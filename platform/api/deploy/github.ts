@@ -13,8 +13,8 @@ export { DOWNLOAD_TIMEOUT_MS };
 
 const MB = 1024 * 1024;
 
-/** At most this much is downloaded: an app holds at most 5 MB, and compressed text is smaller still. */
-export const MAX_DOWNLOAD_BYTES = 10 * MB;
+/** At most this much is downloaded: an app holds at most 20 MB (ticket 3.30), and compressed files are rarely larger. */
+export const MAX_DOWNLOAD_BYTES = 25 * MB;
 
 const TOO_BIG = `The repository's download is over ${MAX_DOWNLOAD_BYTES / MB} MB, so nothing was published.`;
 const UNREACHABLE = "GitHub could not be reached to download the commit.";
