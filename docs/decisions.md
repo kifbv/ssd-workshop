@@ -200,7 +200,8 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   answer changes within the same second could reach a private address once). What protects the task is https/wss only
   plus certificate checks: its own services (metadata, credentials, the Bedrock proxy) speak plain HTTP or cannot show a
   certificate for a public name. A Chromium exploit would run as the runner's user (`node`, `chromiumSandbox: false`),
-  so `playwright-core` must be bumped when Chromium ships a security release (F3). The page may use the task's internet
+  so `playwright-core` must be bumped when Chromium ships a security release (F3; Franck accepted this on 2026-12-04 14:24
+  UTC over running Chromium as a separate user). The page may use the task's internet
   access for up to 30 s. Chromium gets an empty profile, an environment of `PATH` and `HOME` only, WebRTC without UDP
   (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`), Prerender off, service workers blocked, downloads off,
   and new tabs are closed at once (the fence still judges their requests).
