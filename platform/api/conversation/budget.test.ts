@@ -138,20 +138,6 @@ describe("ticket 3.3 criterion 1: at or over the budget, no AI call and no build
     expect(json(await s.call(get(HISTORY_ROUTE)))["budgetLeft"]).toBe(4.99);
   });
 
-  it("WHEN a facilitator approved a flagged message but the budget is used meanwhile THEN it gets the budget answer, not the AI", async () => {
-    const s = setup();
-    const id = json(await s.call(post(SEND_ROUTE, { text: "an app that reads my email" })))["id"] as string;
-    // Flagged before ticket 3.39 (old data).
-    s.queue.sent.length = 0;
-    s.table.seedFlagged("ada-1", id, { reason: "r", suggestion: "" });
-    s.setSpend(5.01);
-    expect(await s.table.approve("ada-1", id, "an app that reads my email", START_S + 30)).toBe(true);
-    s.queue.sent.push({ participantId: "ada-1", messageId: id });
-    expect(await s.drain()).toEqual(["over-budget"]);
-    expect(s.model.requests).toHaveLength(0);
-    expect(s.table.replies.get("ada-1")?.get(id)?.text).toBe(BUDGET_REPLY);
-  });
-
   it("ticket 3.39: WHEN spend is just under the budget THEN the answer call is made (the one check before it), and its tokens are counted", async () => {
     const s = setup();
     s.setSpend(5 - 0.0001);

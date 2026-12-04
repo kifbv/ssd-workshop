@@ -376,32 +376,14 @@ export const BY_TYPE_INDEX_ATTRIBUTES = [
 /** Ticket 3.10: what the facilitator role may name in a Query of BY_TYPE_INDEX_NAME (projected, `SPECIFIC_ATTRIBUTES`). */
 export const FACILITATOR_INDEX_READ_ATTRIBUTES = ["pk", "sk", BY_TYPE_INDEX_KEY, ...BY_TYPE_INDEX_ATTRIBUTES] as const;
 /**
- * Ticket 3.10: the names the facilitator role may name in `PARTICIPANT#*` (UpdateItem, also in transactions): Pause and
- * Resume (`paused`), Add budget (`extraBudget`, the server's $2 step), Retry's note on the conversation (`updatedAt`),
- * and a flag's decision exactly as `npm run flags` makes it: Approve (the message back to `pending` with
- * `approvedTextHash` and `pendingSince`; the conversation `open` with it in flight) and Reject (the decline: the message's
- * `status`, the reply message's `type`, `author`, `text`, `kind`, `replyTo`, `createdAt`, the conversation's `state`,
- * `updatedAt`, `pendingId` and `pendingSince` removed). Only this role may write `approvedTextHash`, `paused` and
- * `extraBudget` (synth test). Never `step`, `role`, `group`, `nickname`, `id`, `costUsd` or `changeRequestsUsed`.
+ * Ticket 3.10: the names the facilitator role may name in `PARTICIPANT#*` (UpdateItem): Pause and Resume (`paused`), Add
+ * budget (`extraBudget`, the server's $2 step) and Retry's note on the conversation (`updatedAt`), each conditional on
+ * the item existing (`pk`). Ticket 3.40 removed a flag's decision (Approve and Reject) and the names only it wrote
+ * (`approvedTextHash`, the message's and the reply's, the conversation's state and message in flight). Only this role
+ * may write `paused` and `extraBudget`, and no role writes `approvedTextHash` (synth test). Never `step`, `role`,
+ * `group`, `nickname`, `id`, `costUsd` or `changeRequestsUsed`.
  */
-export const FACILITATOR_PARTICIPANT_UPDATE_ATTRIBUTES = [
-  "pk",
-  "sk",
-  "paused",
-  "extraBudget",
-  "updatedAt",
-  "status",
-  "approvedTextHash",
-  "pendingSince",
-  "state",
-  "pendingId",
-  "type",
-  "author",
-  "text",
-  "kind",
-  "replyTo",
-  "createdAt",
-] as const;
+export const FACILITATOR_PARTICIPANT_UPDATE_ATTRIBUTES = ["pk", "sk", "paused", "extraBudget", "updatedAt"] as const;
 /**
  * Ticket 3.10: Retry's requests (`BUILD_RETRIES` / `BUILD#<id>`, platform/api/keys.ts retryRequestKey): the facilitator
  * role puts one (PutItem of these names only); the launcher's minute check reads them, puts the build back in the queue,

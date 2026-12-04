@@ -10,7 +10,6 @@ address. A command given an unknown subcommand prints its own usage text.
 | Command | What it does | When to use it |
 | ------- | ------------ | -------------- |
 | `allowlist` | Load, count or remove people allowed to sign in | Before the workshop; when someone joins or leaves |
-| `flags` | List, let through or decline messages the guardrail held | During the workshop, when a participant waits on a decision |
 | `builds` | List builds, retry a failed one | A participant's build failed or is stuck |
 | `conversation` | Send a participant back to step 1, keeping their app | A conversation went wrong, the app is fine |
 | `participant` | Start a participant over completely, app included | Test participants; a clean restart |
@@ -35,19 +34,6 @@ AWS_PROFILE=franck npm run -s allowlist -- remove <email> --yes    # removes it
 - `list`: how many people are allow-listed, per group and role.
 - `remove ... --yes`: removes the entry and deletes that person's app edit link, app secrets, server
   code and email counters. The person is signed out at their next call.
-
-## Guardrail flags
-
-```
-AWS_PROFILE=franck npm run -s flags -- list
-AWS_PROFILE=franck npm run -s flags -- approve <nickname>
-AWS_PROFILE=franck npm run -s flags -- reject <nickname>
-```
-
-- `list`: nicknames whose last message waits for a decision, with the message and the guardrail's
-  reason.
-- `approve`: the AI answers the message (no new guardrail check).
-- `reject`: declines it with a polite sentence; the participant can write again.
 
 ## Builds
 

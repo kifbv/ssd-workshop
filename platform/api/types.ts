@@ -171,8 +171,9 @@ export type MessageAuthor = "participant" | "assistant";
  * Where a participant message is (ticket 1.7): `pending` until the AI worker is done, then `done`
  * (answered), `declined` (off the workshop's path, or rejected by a facilitator), `flagged`
  * (waiting for a facilitator) or `failed` (the AI call failed; the participant can send again).
- * Ticket 3.39: the guardrail is gone, so only messages stored before it are `flagged`, and only a facilitator's
- * rejection of one ends `declined`; both statuses stay readable so the history shows them as before.
+ * Ticket 3.39: the guardrail is gone, so only messages stored before it are `flagged`; ticket 3.40 removed the
+ * facilitator holds, so nothing ends a message `declined` or decides a `flagged` one any more. Both statuses stay
+ * readable so the history shows them as before (a `flagged` one with no reply, as it always showed).
  */
 export type MessageStatus = "pending" | "done" | "declined" | "flagged" | "failed";
 
@@ -204,9 +205,8 @@ export interface ParticipantMessageItem extends Keyed {
   /** Epoch seconds when it (last) became pending: a pending message older than 20 minutes counts as failed. */
   pendingSince: number;
   /**
-   * Set by a facilitator's approval of a flagged message: the SHA-256 (hex) of the approved text (until ticket 3.39 the
-   * worker answered without a new check only while the text still had this hash; since then nothing checks a message).
-   * No Lambda role may write it (only the flags command, with the owner's credentials).
+   * Set by a facilitator's approval of a flagged message before ticket 3.40 (which removed approvals): the SHA-256 (hex)
+   * of the approved text. Old data, read by nothing; no role writes it any more.
    */
   approvedTextHash?: string;
   verdict?: GuardrailVerdict;
@@ -266,14 +266,14 @@ export interface AssistantMessageItem extends Keyed {
 export type ConversationMessage = ParticipantMessageItem | AssistantMessageItem;
 
 /**
- * `open`, or `waiting` for a facilitator's decision on a flagged message (ticket 1.7). The page
- * shows `waiting` as "waiting for your facilitator".
+ * As stored: `open`, or `waiting` for a facilitator's decision on a flagged message (ticket 1.7). Since ticket 3.40 nothing
+ * writes `waiting`, and a conversation stored so reads as `open` with nothing in flight (its participant can write again).
  */
 export type ConversationState = "open" | "waiting";
 
 /**
  * A participant's conversation (ticket 1.7), at `CONVERSATION`: its state and the one message in
- * flight (pending or flagged). Written only with conditions, so two sends at once cannot both pass.
+ * flight (pending; before ticket 3.40 also flagged). Written only with conditions, so two sends at once cannot both pass.
  */
 export interface ConversationItem extends Keyed {
   type: "conversation";

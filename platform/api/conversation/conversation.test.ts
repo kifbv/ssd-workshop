@@ -125,8 +125,7 @@ describe("criterion 1: send answers at once with an id, polling returns the repl
     // A message declined before ticket 3.39 (flagged, then rejected by a facilitator): old data, left out of the context.
     const declined = json(await handleConversationRequest(send("and mine bitcoin"), s.deps))["id"] as string;
     s.queue.sent.length = 0;
-    s.table.seedFlagged("me-1", declined, { reason: "r", suggestion: "a recipe list" });
-    expect(await s.table.finish("me-1", declined, { kind: "declined", reply: "Sorry." }, "flagged", START.toISOString())).toBe(true);
+    s.table.seedDeclined("me-1", declined, "Sorry.", START.toISOString());
     s.advance(5);
     s.model.push({ text: "Great.", inputTokens: 1, outputTokens: 1 });
     await handleConversationRequest(send("for me and my team"), s.deps);
@@ -248,8 +247,8 @@ describe("ticket 3.39: messages go straight to the answer", () => {
   });
 });
 
-describe("criterion 3: a message flagged before ticket 3.39 still waits for the facilitator", () => {
-  /** A message the guardrail flagged before ticket 3.39, as it was stored then. */
+describe("ticket 3.40 criterion 1: a conversation left waiting by a flag before ticket 3.40 reads as open", () => {
+  /** A message the guardrail flagged before ticket 3.39, as it was stored then (the conversation `waiting`). */
   const flaggedBefore = async (s: ReturnType<typeof setup>, text: string): Promise<string> => {
     const id = json(await handleConversationRequest(send(text), s.deps))["id"] as string;
     s.queue.sent.length = 0;
@@ -257,34 +256,24 @@ describe("criterion 3: a message flagged before ticket 3.39 still waits for the 
     return id;
   };
 
-  it("WHEN the history holds a flagged message THEN the participant's state is waiting and later messages are refused until a decision", async () => {
+  it("WHEN a conversation stored as waiting before this ticket gets a new message THEN it is accepted and answered", async () => {
     const s = setup();
-    const id = await flaggedBefore(s, "An app that tells people which medicine to take");
-    expect(s.table.conversations.get("me-1")).toMatchObject({ state: "waiting", pendingId: id });
-    expect(json(await handleConversationRequest(poll(id), s.deps))).toEqual({ id, status: "flagged" });
-
-    // Refused while waiting, also long after (a flag never goes stale; the session lasts an hour).
-    for (const wait of [1, STALE_PENDING_SECONDS * 2]) {
-      s.advance(wait);
-      const refused = await handleConversationRequest(send("hello?"), s.deps);
-      expect(refused.statusCode).toBe(409);
-      expect(json(refused)).toEqual({ message: MESSAGES.waiting, reason: "waiting" });
-    }
-    expect(s.queue.sent).toHaveLength(0);
-    expect(s.logs.filter((l) => l.outcome === "waiting")).toHaveLength(2);
-    // Other participants are not affected.
-    expect((await handleConversationRequest(send("a quiz", THEIRS), s.deps)).statusCode).toBe(202);
-  });
-
-  it("answers an approved message with one call", async () => {
-    const s = setup();
-    const id = await flaggedBefore(s, "an app with a weather API");
-    expect(await s.table.approve("me-1", id, "an app with a weather API", START_S + 60)).toBe(true);
-    s.queue.sent.push({ participantId: "me-1", messageId: id });
+    const flagged = await flaggedBefore(s, "An app that tells people which medicine to take");
+    expect(s.table.conversations.get("me-1")).toMatchObject({ state: "waiting", pendingId: flagged });
+    // At once (no waiting for the 20 minutes a stale pending message needs).
+    s.advance(1);
+    const res = await handleConversationRequest(send("a medication reminder list then"), s.deps);
+    expect(res.statusCode).toBe(202);
+    const id = json(res)["id"] as string;
+    // The send rewrites the conversation to open, with the new message in flight.
+    expect(s.table.conversations.get("me-1")).toMatchObject({ state: "open", pendingId: id });
     s.model.push(ANSWER);
     expect(await s.drain()).toEqual(["done"]);
-    expect(s.model.requests.map((r) => r.system)).toEqual([CLARIFY_SYSTEM_PROMPT]);
     expect(json(await handleConversationRequest(poll(id), s.deps))).toMatchObject({ status: "done", reply: ANSWER.text });
+    // The old flagged message keeps its status, with no reply, and is never sent to the model as context.
+    expect(json(await handleConversationRequest(poll(flagged), s.deps))).toEqual({ id: flagged, status: "flagged" });
+    expect(s.model.requests.at(-1)?.messages).toEqual([{ role: "user", text: "a medication reminder list then" }]);
+    expect(s.logs.some((l) => (l.outcome as string) === "waiting")).toBe(false);
   });
 });
 

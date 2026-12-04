@@ -35,7 +35,6 @@ import {
   type ConversationDeps,
 } from "./conversation.js";
 import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, FIVE_AND_FIVE } from "./fakes.js";
-import { declineReply } from "../flags/flags.js";
 import type { ModelReply } from "./model.js";
 import { READINESS_SYSTEM_PROMPT } from "./readiness.js";
 import { SPEC_FORMAT_AND_RULES, SPEC_SYSTEM_PROMPT } from "./spec.js";
@@ -502,33 +501,20 @@ describe("ticket 3.39: a change goes straight to the answer", () => {
 });
 
 describe("criterion 4: a change flagged before ticket 3.39", () => {
-  it("WHEN the history holds a flagged change THEN it waits for a facilitator as in step 1, a rejection declines it, and the count does not change", async () => {
+  it("ticket 3.40: WHEN the history holds a flagged change THEN it shows as flagged, the next change is accepted and answered, and the count does not change", async () => {
     const s = setup();
     const res = await s.call(send("Add advice on my heart rate zones"));
     const id = json(res)["id"] as string;
     s.queue.sent.length = 0;
     s.table.seedFlagged("me-1", id, { reason: "medical advice", suggestion: "" });
     expect(json(await s.call(poll(id)))["status"]).toBe("flagged");
-    expect(s.table.conversations.get("me-1")?.state).toBe("waiting");
-    // Nothing else can be sent meanwhile (as in step 1).
-    expect(json(await s.call(send("Make it blue")))["reason"]).toBe("waiting");
-    // The facilitator rejects it (the flags command's finish from flagged).
-    expect(await s.table.finish("me-1", id, { kind: "declined", reply: declineReply(undefined) }, "flagged", START.toISOString())).toBe(true);
-    expect(json(await s.call(poll(id)))["status"]).toBe("declined");
-    expect(s.used()).toBe(0);
-    expect(s.table.conversations.get("me-1")?.proposedSpecVersion).toBeUndefined();
-  });
-
-  it("an approved flagged change is answered by the change prompt with one call (and still counts only when built)", async () => {
-    const s = setup();
-    const id = json(await s.call(send("Add my heart rate zones"))).id as string;
-    s.queue.sent.length = 0;
-    s.table.seedFlagged("me-1", id, { reason: "r", suggestion: "" });
-    expect(await s.table.approve("me-1", id, "Add my heart rate zones", START_S + 10)).toBe(true);
-    s.queue.sent.push({ participantId: "me-1", messageId: id });
+    // No facilitator decides it any more: the next change goes ahead at once (as in step 1).
+    const next = await s.call(send("Add my heart rate zones"));
+    expect(next.statusCode).toBe(202);
     s.model.push(changeReply(CHART_SPEC, ["Adds heart rate zones"]));
     expect(await s.drain()).toEqual(["done"]);
     expect(s.model.requests).toHaveLength(1);
+    expect(json(await s.call(poll(id)))["status"]).toBe("flagged");
     expect(s.table.conversations.get("me-1")?.proposedSpecVersion).toBe(2);
     expect(s.used()).toBe(0);
   });

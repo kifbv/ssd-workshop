@@ -18,7 +18,6 @@
     "synth": "npm run synth -w infra",
     "smoke": "npm run -s smoke -w platform --",
     "allowlist": "npm run -s allowlist -w platform --",
-    "flags": "npm run -s flags -w platform --",
     "eval": "npm run -s eval -w platform --",
     "conversation": "npm run -s conversation -w platform --",
     "builds": "npm run -s builds -w platform --",

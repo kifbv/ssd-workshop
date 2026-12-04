@@ -6,7 +6,7 @@ import type { FacilitatorStore, RetryBuild, Roster } from "./facilitator.js";
 export class FakeFacilitatorTable extends FakeConversationTable implements FacilitatorStore {
   /** Retry requests: build id -> requested at (the `BUILD_RETRIES` partition). */
   readonly retryRequests = new Map<string, string>();
-  /** Calls to `roster` (the list reads everything in a few queries, never per row beyond the flagged message). */
+  /** Calls to `roster` (the list reads everything in a few queries, never per row). */
   rosterCalls = 0;
   /** Ticket 3.33: the apps' running-cost figures the index would list. */
   appCosts: Roster["appCosts"] = [];

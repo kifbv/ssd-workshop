@@ -219,7 +219,6 @@ textarea:focus-visible {
 }
 .flow[data-stage="working"] li[data-part="check"],
 .flow[data-stage="working"] li[data-part="model"],
-.flow[data-stage="facilitator"] li[data-part="check"],
 .flow[data-stage="reply"] li[data-part="reply"] {
   border-color: var(--accent);
   background: var(--highlight);
@@ -778,7 +777,6 @@ body.dashboard main {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
-.flag-list,
 .rows {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
@@ -787,7 +785,6 @@ body.dashboard main {
   padding: 0;
   list-style: none;
 }
-.flag,
 .participant {
   min-width: 0;
   padding: 1rem;
@@ -795,23 +792,8 @@ body.dashboard main {
   border-radius: 0.75rem;
   background: var(--card);
 }
-.flag {
-  border: 2px solid var(--accent);
-  border-left-width: 6px;
-}
-.flag-head,
 .participant-head {
   margin: 0 0 0.5rem;
-}
-.flag-text {
-  margin: 0 0 0.5rem;
-  padding: 0.5rem 0.75rem;
-  border-left: 3px solid var(--border);
-  background: var(--bg);
-  white-space: pre-wrap;
-}
-.flag .help {
-  margin: 0 0 0.75rem;
 }
 .flag-buttons,
 .participant-actions {

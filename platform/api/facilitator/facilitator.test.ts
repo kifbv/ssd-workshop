@@ -1,17 +1,15 @@
-// Ticket 3.10: the facilitator routes, against the in-memory table, model and queues. The flag scenarios are the
-// flags command's (platform/src/flags/command.test.ts), pressed on the dashboard instead.
+// Ticket 3.10: the facilitator routes, against the in-memory table, model and queues. Ticket 3.40 removed the flag
+// routes (Approve and Reject): a message flagged before ticket 3.39 is old data here.
 import { describe, expect, it } from "vitest";
-import { CLARIFY_SYSTEM_PROMPT } from "../conversation/answer.js";
 import { BUILD_ROUTE, handleConversationRequest, HISTORY_ROUTE, POLL_ROUTE, SEND_ROUTE, STATUS_ROUTE, type ConversationDeps } from "../conversation/conversation.js";
 import { FakeBuildQueue, FakeModel, FakeQueue } from "../conversation/fakes.js";
-import { STOP_HOLD_SECONDS, textHash, type AiJob } from "../conversation/state.js";
+import { STOP_HOLD_SECONDS, type AiJob } from "../conversation/state.js";
 import { processJob, type WorkerDeps } from "../conversation/worker.js";
 import { FakeTable } from "../fakes.js";
 import type { HttpRequest, HttpResponse } from "../http.js";
 import { SESSION_COOKIE } from "../session/session.js";
 import { MODEL_ID } from "../settings.js";
 import {
-  APPROVE_ROUTE,
   BUDGET_ROUTE,
   CONVERSATION_ROUTE,
   EMAIL_ON_ROUTE,
@@ -20,7 +18,6 @@ import {
   handleFacilitatorRequest,
   LIST_ROUTE,
   PAUSE_ROUTE,
-  REJECT_ROUTE,
   RESUME_ROUTE,
   RETRY_ROUTE,
   type FacilitatorDeps,
@@ -65,7 +62,7 @@ function setup() {
   let clock = NOW;
   let counter = 10;
   const logs: FacilitatorLogEntry[] = [];
-  const deps: FacilitatorDeps = { sessions: table, store: table, queue: () => queue, now: () => clock, log: (e) => logs.push(e) };
+  const deps: FacilitatorDeps = { sessions: table, store: table, now: () => clock, log: (e) => logs.push(e) };
   const api: ConversationDeps = { sessions: table, store: table, editLinks: table.appTokens, queue, now: () => clock, randomBytes: (n) => Buffer.alloc(n, ++counter), log: () => undefined };
   const workerDeps: WorkerDeps = { store: table, model, modelId: MODEL_ID, builds: new FakeBuildQueue(), held: queue, now: () => clock, log: () => undefined, sleep: async () => undefined };
   const drain = async () => {
@@ -117,7 +114,7 @@ const json = (res: HttpResponse): Record<string, unknown> => JSON.parse(res.body
 const rows = (res: HttpResponse): ParticipantRow[] => json(res)["participants"] as ParticipantRow[];
 
 describe("GET /api/facilitator/participants (ticket 3.10)", () => {
-  it("serves exactly the list, the conversation log and the six actions", () => {
+  it("serves exactly the list, the conversation log and the five actions (ticket 3.40: no flag routes)", () => {
     expect(FACILITATOR_ROUTES).toEqual([
       "GET /api/facilitator/participants",
       "GET /api/facilitator/participants/{nickname}/conversation",
@@ -125,13 +122,11 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
       "POST /api/facilitator/participants/{nickname}/pause",
       "POST /api/facilitator/participants/{nickname}/resume",
       "POST /api/facilitator/participants/{nickname}/budget",
-      "POST /api/facilitator/participants/{nickname}/flag/approve",
-      "POST /api/facilitator/participants/{nickname}/flag/reject",
       "POST /api/facilitator/apps/{nickname}/email-on",
     ]);
   });
 
-  it("criterion 1: WHEN a facilitator lists participants THEN each row has nickname, group, step, time in step, build status, spend, changes used, paused and the open flag's text, and no email address or participant id appears", async () => {
+  it("criterion 1: WHEN a facilitator lists participants THEN each row has nickname, group, step, time in step, build status, spend, changes used and paused (ticket 3.40: no flags, even for a message flagged before 3.39), and no email address or participant id appears", async () => {
     const s = setup();
     await s.flag();
     s.table.profiles.set("p-bob", { ...must(s.table.profiles.get("p-bob")), step: "building", stepSince: "2026-11-26T09:40:00.000Z", extraBudget: 2, changeRequestsUsed: 1, paused: true });
@@ -145,8 +140,8 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
     expect(body["stopped"]).toBe(false);
     const [ada, cy, bob] = rows(res);
     expect(must(ada)).toMatchObject({ nickname: "Ada", group: "blue", step: "clarify", build: null, paused: false, spentUsd: expect.any(Number) as number, budgetUsd: 10, changeRequestsUsed: 0, changeRequestsPerPerson: 0 });
-    expect(must(ada).flags).toHaveLength(1);
-    expect(must(must(ada).flags[0]).text).toContain("An app that tells my colleagues which pills to take");
+    expect(must(ada)).not.toHaveProperty("flags");
+    expect(res.body).not.toContain("which pills to take");
     expect(cy).toMatchObject({ nickname: null, group: "blue", step: "nickname" });
     expect(bob).toEqual({
       nickname: "bob",
@@ -161,7 +156,6 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
       changeRequestsUsed: 1,
       changeRequestsPerPerson: 0,
       paused: true,
-      flags: [],
     });
     // Only participants: the facilitator and the admin are not rows.
     expect(rows(res)).toHaveLength(3);
@@ -292,6 +286,22 @@ describe("who may call the facilitator routes (ticket 3.10)", () => {
     expect((await s.call({ routeKey: "GET /api/facilitator/whatever", cookies: [`${SESSION_COOKIE}=${FACILITATOR}`] })).statusCode).toBe(404);
   });
 
+  it("ticket 3.40 criterion 3: WHEN anyone calls the old flag approve or reject route THEN it answers 404, the plain not-found of an unknown route, and nothing changes", async () => {
+    const s = setup();
+    const flagged = await s.flag();
+    const unknown = await s.call({ routeKey: "GET /api/facilitator/whatever", cookies: [`${SESSION_COOKIE}=${FACILITATOR}`] });
+    for (const routeKey of ["POST /api/facilitator/participants/{nickname}/flag/approve", "POST /api/facilitator/participants/{nickname}/flag/reject"]) {
+      for (const who of [FACILITATOR, ADMIN, ADA, BOB]) {
+        const res = await s.call(action(routeKey, "Ada", who, "{}"));
+        expect(res.statusCode, `${routeKey} ${who}`).toBe(404);
+        expect(res.body).toBe(unknown.body);
+      }
+    }
+    expect(s.logs.filter((l) => l.route === "unknown").map((l) => l.outcome)).toEqual(Array(9).fill("not-found"));
+    expect(s.table.messages.get("p-ada")?.get(flagged)?.status).toBe("flagged");
+    expect(s.queue.sent).toEqual([]);
+  });
+
   it("criterion 3: WHEN a facilitator or the admin acts on any participant (any group) THEN it works", async () => {
     const s = setup();
     for (const [who, nickname] of [
@@ -375,55 +385,6 @@ describe("who may call the facilitator routes (ticket 3.10)", () => {
 });
 
 describe("facilitator actions (ticket 3.10)", () => {
-  it("criterion 5: WHEN Approve is pressed THEN the flagged message continues exactly as `npm run flags -- approve` did: the AI answers it", async () => {
-    const s = setup();
-    const id = await s.flag();
-    const res = await s.call(action(APPROVE_ROUTE, "ada"));
-    expect(res.statusCode).toBe(200);
-    expect(json(res)).toEqual({ message: FACILITATOR_TEXTS.approved });
-    expect(s.queue.sent).toEqual([{ participantId: "p-ada", messageId: id }]);
-    expect(s.table.messages.get("p-ada")?.get(id)?.approvedTextHash).toBe(textHash(FLAGGED_TEXT));
-    expect(await s.poll(id)).toEqual({ id, status: "pending" });
-    s.model.push({ text: "Let's keep it to reminders you set yourself.", inputTokens: 10, outputTokens: 10 });
-    await s.drain();
-    expect(s.model.requests.at(-1)?.system).toBe(CLARIFY_SYSTEM_PROMPT);
-    expect(s.model.requests).toHaveLength(1);
-    expect(await s.poll(id)).toEqual({ id, status: "done", reply: "Let's keep it to reminders you set yourself." });
-    expect(s.table.conversations.get("p-ada")).toEqual({ state: "open" });
-    // Decided once: a second press changes nothing.
-    expect((await s.call(action(REJECT_ROUTE, "Ada"))).statusCode).toBe(409);
-    expect(s.logs.map((l) => l.outcome)).toEqual(["approved", "refused"]);
-  });
-
-  it("criterion 5: WHEN Reject is pressed THEN the message is declined with one polite sentence and the participant can write again", async () => {
-    const s = setup();
-    const id = await s.flag();
-    const res = await s.call(action(REJECT_ROUTE, "Ada", ADMIN));
-    expect(res.statusCode).toBe(200);
-    expect(json(res)).toEqual({ message: FACILITATOR_TEXTS.rejected });
-    expect(await s.poll(id)).toEqual({
-      id,
-      status: "declined",
-      reply: "Sorry, that's outside what we can build in this workshop, but how about a medication reminder checklist instead?",
-    });
-    expect(s.queue.sent).toHaveLength(0);
-    expect(s.model.requests).toHaveLength(0);
-    expect((await s.say("a new idea")).statusCode).toBe(202);
-    // Nothing waits any more, and Bob never had anything waiting.
-    expect(json(await s.call(action(APPROVE_ROUTE, "Ada")))).toEqual({ message: FACILITATOR_TEXTS.noFlag });
-    expect((await s.call(action(REJECT_ROUTE, "bob"))).statusCode).toBe(409);
-  });
-
-  it("WHEN the AI queue refuses an approved message THEN the answer is 500 with what happens next, logging the error name only", async () => {
-    const s = setup();
-    await s.flag();
-    s.queue.failure = Object.assign(new Error("queue down"), { name: "QueueDoesNotExist" });
-    const res = await s.call(action(APPROVE_ROUTE, "Ada"));
-    expect(res.statusCode).toBe(500);
-    expect(json(res)).toEqual({ message: FACILITATOR_TEXTS.approvedNotQueued });
-    expect(s.logs.at(-1)).toEqual({ event: "facilitator", route: "approve", outcome: "approved-not-queued", error: "QueueDoesNotExist" });
-  });
-
   it("criterion 6: WHEN a participant is paused THEN the next message waits (no AI call) and the page says the facilitator paused it; WHEN resumed THEN it is answered", async () => {
     const s = setup();
     const res = await s.call(action(PAUSE_ROUTE, "Ada"));
@@ -533,13 +494,17 @@ describe("facilitator actions (ticket 3.10)", () => {
   it("WHEN a facilitator reads a conversation log THEN it shows who said what, with email addresses removed and no ids", async () => {
     const s = setup();
     await s.flag();
-    await s.call(action(REJECT_ROUTE, "Ada"));
+    // Ticket 3.40: the flag held nothing; the next message is answered.
+    s.advance(1000);
+    expect((await s.say("then a reminder list")).statusCode).toBe(202);
+    s.model.push({ text: "Who will use it?", inputTokens: 10, outputTokens: 10 });
+    expect(await s.drain()).toEqual(["done"]);
     const res = await s.call(action(CONVERSATION_ROUTE, "ADA", ADMIN));
     expect(res.statusCode).toBe(200);
     const body = json(res);
     expect(body["nickname"]).toBe("ADA");
     const messages = body["messages"] as { author: string; text: string }[];
-    expect(messages.map((m) => m.author)).toEqual(["participant", "assistant"]);
+    expect(messages.map((m) => m.author)).toEqual(["participant", "participant", "assistant"]);
     expect(must(messages[0]).text).toContain("which pills to take");
     expect(res.body).not.toContain("@");
     expect(res.body).not.toContain("p-ada");

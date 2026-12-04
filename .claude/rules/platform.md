@@ -62,9 +62,11 @@ paths:
   one transaction conditional on it still being pending (ticket 1.7). DynamoDB refuses an expression with an undefined
   `:value`/`#name` (or an unused one): `store.test.ts` checks every transaction item's placeholders both ways.
 - An approval that lets something skip a check is tied to the content, not the record: store a hash of the approved
-  content (`approvedTextHash`, SHA-256 of the text) in an attribute only the deciding role may write (since 3.10 the
-  facilitator function, beside Franck's `npm run flags`), and skip only while the
-  current content has that hash (ticket 1.7).
+  content in an attribute only the deciding role may write, and skip only while the current content has that hash
+  (ticket 1.7's `approvedTextHash`, removed with the facilitator holds in ticket 3.40).
+- Removing a state (ticket 3.40's `waiting`): the store's read maps old items to the state that replaces it, and every
+  write condition that refused the old state accepts it (`#state = :waiting OR ...`), so old data never blocks anyone;
+  test both against a stored item of the old state, in the fake and in the DynamoDB request.
 - The Lambda runtime writes an uncaught error's message and stack to CloudWatch: a handler whose errors may carry
   personal data logs only `errorName(error)` and throws a bare `new Error(...)` (no `cause`), as `ai-worker.ts` does.
 - Playwright's `page.clock.install()` keeps the page clock following real time: to test timers (polling every 2 s),

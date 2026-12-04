@@ -182,12 +182,6 @@ export function budgetNowText(added: string, budgetUsd: number): string {
   return `${added} Budget now $${budgetUsd.toFixed(2)}.`;
 }
 
-/** Ticket 3.11: flags the group filter hides ("1 flagged message in another group: choose Everyone to see it."). */
-export function otherGroupFlagsText(count: number): string {
-  return count === 1
-    ? "1 flagged message in another group: choose Everyone to see it."
-    : `${count} flagged messages in other groups: choose Everyone to see them.`;
-}
 
 /**
  * Ticket 3.12: the admin section of the dashboard (the three caps and the global Stop). Field labels and button texts

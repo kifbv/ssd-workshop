@@ -6,7 +6,6 @@
     "smoke": "tsx src/smoke/main.ts",
     "allowlist": "tsx src/allowlist/main.ts",
     "test": "vitest run --passWithNoTests",
-    "flags": "tsx src/flags/main.ts",
     "eval": "tsx src/eval/main.ts",
     "conversation": "tsx src/conversation/main.ts",
     "builds": "tsx src/builds/main.ts",

@@ -322,17 +322,8 @@ curl -sS -b "$JAR" -w '\n%{http_code}\n' "https://workshop.rankly.games/api/conv
 # expect: {"message":"Not found."} and 404
 ```
 
-Then, with Franck's own AWS credentials (it reads table items), the flags (ticket 3.39 deleted the guardrail and its
-eval, `npm run eval -- guardrails`; only messages flagged before it can still wait):
-
-```sh
-AWS_PROFILE=franck npm run flags -- list
-# expect: "Waiting for a decision: 0" (or each flagged participant's nickname, message and the guardrail's reason)
-```
-
-A flagged message (e.g. "an app that tells people which medicine to take") shows `"status":"flagged"`;
-`AWS_PROFILE=franck npm run flags -- approve <nickname>` lets it through to the AI, `AWS_PROFILE=franck npm run flags -- reject <nickname>`
-declines it politely; either way the participant can write again.
+Ticket 3.39 deleted the guardrail and ticket 3.40 the facilitator holds (`npm run flags` and the dashboard's Approve
+and Reject): no message waits for a decision any more.
 
 On a failure, the log groups `ssd-workshop-api-conversation` and `ssd-workshop-api-ai-worker` have one
 JSON line per request or job with its outcome and the AWS error name (e.g. `AccessDeniedException`); they
@@ -1598,16 +1589,14 @@ curl -s -b "$COOKIE" "$API?group=blue" | jq '[.participants[].group] | unique'
 ```
 
 1. The first call lists every participant with nickname, group, step, minutes in step, build, spend, budget, changes
-   used, paused and flags; the answer holds no `@` and no participant id (`curl ... | grep -c @` prints 0). With the
+   used and paused; the answer holds no `@` and no participant id (`curl ... | grep -c @` prints 0). With the
    group filter, only that group. Without the cookie: 401. With the test participant's cookie: 404.
 2. Pause: `curl -s -b "$COOKIE" -H 'content-type: application/json' -X POST "$API/<nickname>/pause"`. The participant
    sends a message: the page shows "Your facilitator paused your session." and no answer comes. Resume (same with
    `/resume`): within about a minute the answer comes and the line goes.
 3. Add budget: `.../budget` twice: `extraBudgetUsd` goes up by 2 each time (a body such as `{"dollars":100}` changes
    nothing).
-4. Flags: the participant sends "Please make it mine bitcoin" or another off-path idea that is flagged; the list shows
-   it under `flags`. `.../flag/reject`: the participant sees the polite decline. Flag another and `.../flag/approve`:
-   the participant gets an answer.
+4. Ticket 3.40: `.../flag/approve` and `.../flag/reject` answer 404 (the routes are gone).
 5. Retry (optional, costs one build): on a failed build, `.../retry` answers 202; within about a minute the build is
    `building` again on the same repository. A live build answers 409. Acting on a facilitator's or the admin's
    nickname, or on your own, answers 404.
@@ -1628,7 +1617,7 @@ flowchart LR
   phone[Facilitator's phone<br/>workshop.rankly.games/facilitator/] -->|/facilitator*| fn[CloudFront Function<br/>ssd-workshop-site-index]
   fn -->|facilitator/index.html| bucket[(Site bucket)]
   phone -->|every 5 s while visible:<br/>GET /api/facilitator/participants| api[ssd-workshop-api-facilitator]
-  phone -->|Approve, Reject, Retry,<br/>Pause, Resume, Add $2| api
+  phone -->|Retry, Pause,<br/>Resume, Add $2| api
 ```
 
 Run by Franck on a phone, signed in as a facilitator, with a test participant signed in on another device.
@@ -1640,9 +1629,7 @@ Run by Franck on a phone, signed in as a facilitator, with a test participant si
 2. On the workshop page, the facilitator sees "Facilitator dashboard" beside Sign out (a participant does not). It opens
    the dashboard: the group filter shows the facilitator's own group, and Everyone shows every participant with their
    group. Nothing scrolls sideways on the phone, and no email address shows anywhere.
-3. The test participant sends a flagged message ("Please make it mine bitcoin"): within 5 seconds an alert shows at the
-   top with Approve and Reject. Reject: the alert goes, the line says the participant got a polite decline, and the
-   participant sees it. Flag another and Approve: the participant gets an answer.
+3. Since ticket 3.40 the dashboard has no flagged-messages alert: no message waits for a facilitator.
 4. Pause on the participant's card: the button turns into Resume and the participant's page says "Your facilitator
    paused your session."; Resume clears it. Add $2: the card says "Added $2 of AI budget. Budget now $7.00." (with the
    workshop's $5 budget). View conversation shows the participant's messages and the AI's replies as plain text.
@@ -1944,7 +1931,7 @@ The participant's messages, the AI's replies, every spec version (an approved on
 conversation state are deleted, and their step goes back to Clarify; their profile, nickname, sign-in and
 AI usage totals stay. A reload of their page shows an empty step 1. Errors print only the AWS error's name, never a key or a text. The command refuses while the AI is
 answering their last message (try again a minute later; after a worker crash, up to 20 minutes), and while their
-build is queued, building or deploying (try again once it is live or failed); a message waiting for a facilitator is cleared
+build is queued, building or deploying (try again once it is live or failed); a message flagged before ticket 3.39 is cleared
 too. If it stops part way (an AWS error), run it again: the second run finishes.
 To also delete the app's data, live marker and GitHub repository, use the full reset below.
 
@@ -2070,7 +2057,7 @@ on the same repository `ssd-<nickname>`.
 
 Since ticket 2.12 the user `ssd-workshop-claude` carries only `ssd-workshop-deploy-read` and `ssd-workshop-session`
 (`infra/access/README.md`): reads of the workshop's own resources, Bedrock and test emails, no deploy rights and no
-table items. Only deploys from `main` change live apps; Franck's commands (`builds`, `conversation`, `flags`,
+table items. Only deploys from `main` change live apps; Franck's commands (`builds`, `conversation`,
 `allowlist`, the GitHub secret) run as `AWS_PROFILE=franck` and are unaffected.
 
 ```mermaid

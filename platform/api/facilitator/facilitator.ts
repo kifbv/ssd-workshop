@@ -5,8 +5,8 @@
 //
 // Participants are named by their nickname in every action route (`/api/facilitator/participants/{nickname}/...`): it is
 // unique (its `NICK#` claim, any letter case), it is what the dashboard already shows, and it is neither the participant
-// id nor an email address. No answer holds a participant id or an email address: texts a participant typed (a flagged
-// message, the conversation log) are shown with email-shaped text removed.
+// id nor an email address. No answer holds a participant id or an email address: texts a participant typed (the
+// conversation log) are shown with email-shaped text removed.
 //
 // - `GET  /api/facilitator/participants[?group=<group>]`: one row per participant (role `participant` on the profile).
 // - `GET  /api/facilitator/participants/{nickname}/conversation`: the participant's conversation log.
@@ -17,11 +17,10 @@
 //   next message and build; the participant's page says "Your facilitator paused your session.").
 // - `POST .../budget`: adds BUDGET_STEP_USD ($2) to the profile's `extraBudget`; the amount is the server's, never read
 //   from the request.
-// - `POST .../flag/approve` and `.../flag/reject`: the waiting flagged message, decided exactly as `npm run flags` does
-//   (platform/api/flags/flags.ts).
+// Ticket 3.40: the flag routes (`.../flag/approve` and `.../flag/reject`) are gone with the facilitator holds; they answer
+// the plain 404 of an unknown route.
 import { removeEmailAddresses } from "../github/repository.js";
-import { decideFlag, type FlagDecisionStore } from "../flags/flags.js";
-import type { ConversationStore, ListedItem, MessageQueue } from "../conversation/state.js";
+import type { ConversationStore, ListedItem } from "../conversation/state.js";
 import { isJsonContentType, jsonResponse, unsupportedMediaTypeResponse, type HttpRequest, type HttpResponse } from "../http.js";
 import { FAILED_MESSAGE, NICKNAME_PATTERN, notFoundResponse } from "../participant/participant.js";
 import { requireSession, type SessionReader } from "../session/session.js";
@@ -37,12 +36,10 @@ export const RETRY_ROUTE = `POST ${BASE}/{nickname}/retry`;
 export const PAUSE_ROUTE = `POST ${BASE}/{nickname}/pause`;
 export const RESUME_ROUTE = `POST ${BASE}/{nickname}/resume`;
 export const BUDGET_ROUTE = `POST ${BASE}/{nickname}/budget`;
-export const APPROVE_ROUTE = `POST ${BASE}/{nickname}/flag/approve`;
-export const REJECT_ROUTE = `POST ${BASE}/{nickname}/flag/reject`;
 /** Ticket 3.34: turns an app's email sending back on after bounces or spam reports stopped it (`{nickname}` is the app's). */
 export const EMAIL_ON_ROUTE = "POST /api/facilitator/apps/{nickname}/email-on";
 
-export type FacilitatorRoute = "list" | "conversation" | "retry" | "pause" | "resume" | "budget" | "approve" | "reject" | "email-on" | "unknown";
+export type FacilitatorRoute = "list" | "conversation" | "retry" | "pause" | "resume" | "budget" | "email-on" | "unknown";
 
 const ROUTES: Record<string, FacilitatorRoute> = {
   [LIST_ROUTE]: "list",
@@ -51,8 +48,6 @@ const ROUTES: Record<string, FacilitatorRoute> = {
   [PAUSE_ROUTE]: "pause",
   [RESUME_ROUTE]: "resume",
   [BUDGET_ROUTE]: "budget",
-  [APPROVE_ROUTE]: "approve",
-  [REJECT_ROUTE]: "reject",
   [EMAIL_ON_ROUTE]: "email-on",
 };
 export const FACILITATOR_ROUTES = Object.keys(ROUTES);
@@ -64,11 +59,6 @@ export const FACILITATOR_TEXTS = {
   noBuild: "This participant has no build yet.",
   notRetryable: `Only a failed build, or one building for over ${STUCK_BUILD_MINUTES} minutes, can be retried.`,
   retryRequested: "Retry requested: the build starts again within a minute.",
-  noFlag: "No message is waiting for a decision.",
-  decidedMeanwhile: "This message was decided meanwhile; nothing changed.",
-  approved: "Approved: the message goes to the AI now; the answer appears on the participant's page.",
-  approvedNotQueued: "Approved, but the message could not be handed to the AI. The participant sees it fail within 20 minutes and can send it again.",
-  rejected: "Rejected: the participant got a polite decline and can write again.",
   paused: "Paused: the participant's next message and build wait until you press Resume.",
   resumed: "Resumed: the participant's messages and builds go ahead.",
   budgetAdded: `Added $${String(BUDGET_STEP_USD)} of AI budget.`,
@@ -83,9 +73,6 @@ export type FacilitatorOutcome =
   | "resumed"
   | "added"
   | "email-on"
-  | "approved"
-  | "approved-not-queued"
-  | "rejected"
   | "refused"
   | "unauthorized"
   | "removed"
@@ -187,7 +174,7 @@ export interface RetryBuild {
   launchedAt?: string;
 }
 
-export interface FacilitatorStore extends FlagDecisionStore, Pick<ConversationStore, "listItems"> {
+export interface FacilitatorStore extends Pick<ConversationStore, "getConversation" | "listItems"> {
   roster(): Promise<Roster>;
   /** The participant id holding the nickname (its claim, any letter case). */
   findParticipantId(nickname: string): Promise<string | undefined>;
@@ -208,8 +195,6 @@ export interface FacilitatorStore extends FlagDecisionStore, Pick<ConversationSt
 export interface FacilitatorDeps {
   sessions: SessionReader;
   store: FacilitatorStore;
-  /** The AI worker's queue (an approved flag goes there). */
-  queue: () => MessageQueue;
   now: () => Date;
   log: (entry: FacilitatorLogEntry) => void;
 }
@@ -239,8 +224,6 @@ export interface ParticipantRow {
   changeRequestsUsed: number;
   changeRequestsPerPerson: number;
   paused: boolean;
-  /** The open flag (at most one per participant, stored before ticket 3.39): the message's text and the old check's reason. */
-  flags: { text: string; reason: string }[];
 }
 
 const minutesSince = (iso: string | undefined, now: number): number | null => {
@@ -255,18 +238,12 @@ async function listRows(deps: FacilitatorDeps, group: string | undefined): Promi
   const [roster, settings] = await Promise.all([deps.store.roster(), deps.store.getSettings()]);
   const now = deps.now().getTime();
   const profiles = roster.profiles.filter((p) => p.role === "participant" && (group === undefined || p.group === group));
-  const rows = await Promise.all(
-    profiles.map(async (p): Promise<ParticipantRow> => {
+  const rows = profiles.map((p): ParticipantRow => {
       const conversation = roster.conversations.get(p.participantId);
       const buildId = conversation?.buildId;
       const stored = buildId === undefined ? undefined : roster.builds.get(buildId);
       const build = stored !== undefined && stored.participantId === p.participantId ? stored : undefined;
       const building = build?.status === "building" ? minutesSince(build.launchedAt, now) : null;
-      let flags: ParticipantRow["flags"] = [];
-      if (conversation?.state === "waiting" && conversation.pendingId !== undefined) {
-        const message = await deps.store.getMessage(p.participantId, conversation.pendingId);
-        if (message?.status === "flagged") flags = [{ text: shownText(message.text), reason: shownText(message.verdictReason ?? "") }];
-      }
       const since = p.stepSince ?? p.createdAt;
       return {
         nickname: p.nickname ?? null,
@@ -291,10 +268,8 @@ async function listRows(deps: FacilitatorDeps, group: string | undefined): Promi
         changeRequestsUsed: p.changeRequestsUsed,
         changeRequestsPerPerson: settings.changeRequestsPerPerson,
         paused: p.paused,
-        flags,
       };
-    }),
-  );
+    });
   // Rows by group, then nickname (any letter case); participants without a nickname yet last in their group.
   const key = (row: ParticipantRow): string => `${row.group ?? "~"}\u0000${row.nickname === null ? "~" : row.nickname.toLowerCase()}`;
   return { rows: rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0)), settings, appCosts: appCostsToday(roster, settings, deps.now()), emailStops: emailStopsOf(roster) };
@@ -317,7 +292,7 @@ type Result = { outcome: FacilitatorOutcome; response: HttpResponse; error?: str
 
 const refused = (message: string, status = 409): Result => ({ outcome: "refused", response: jsonResponse(status, { message }) });
 
-async function act(which: FacilitatorRoute, request: HttpRequest, deps: FacilitatorDeps, callerId: string): Promise<Result> {
+async function act(which: Exclude<FacilitatorRoute, "list" | "email-on" | "unknown">, request: HttpRequest, deps: FacilitatorDeps, callerId: string): Promise<Result> {
   const nickname = request.pathParameters?.["nickname"];
   // An unknown nickname, or one that cannot be one, is the plain 404 (nothing else is read).
   if (typeof nickname !== "string" || !NICKNAME_PATTERN.test(nickname)) return { outcome: "not-found", response: notFoundResponse() };
@@ -346,28 +321,13 @@ async function act(which: FacilitatorRoute, request: HttpRequest, deps: Facilita
       response: jsonResponse(200, { message: FACILITATOR_TEXTS.budgetAdded, extraBudgetUsd: toCents(extra), budgetUsd: budgetFor(settings, { extraBudget: extra }) }),
     };
   }
-  if (which === "retry") {
-    const buildId = (await deps.store.getConversation(participantId))?.buildId;
-    const build = buildId === undefined ? undefined : await deps.store.getRetryBuild(buildId);
-    if (buildId === undefined || build === undefined || build.participantId !== participantId) return refused(FACILITATOR_TEXTS.noBuild);
-    if (build.status !== "failed" && !isStuck(build, deps.now().getTime())) return refused(FACILITATOR_TEXTS.notRetryable);
-    await deps.store.requestRetry(buildId, participantId, deps.now().toISOString());
-    return { outcome: "requested", response: jsonResponse(202, { message: FACILITATOR_TEXTS.retryRequested }) };
-  }
-  // Approve or Reject, exactly as `npm run flags -- approve|reject <nickname>`.
-  const decision = await decideFlag(participantId, which === "approve" ? "approve" : "reject", deps);
-  switch (decision.outcome) {
-    case "nothing-waiting":
-      return refused(FACILITATOR_TEXTS.noFlag);
-    case "decided-meanwhile":
-      return refused(FACILITATOR_TEXTS.decidedMeanwhile);
-    case "rejected":
-      return { outcome: "rejected", response: jsonResponse(200, { message: FACILITATOR_TEXTS.rejected }) };
-    case "approved":
-      return { outcome: "approved", response: jsonResponse(200, { message: FACILITATOR_TEXTS.approved }) };
-    case "approved-not-queued":
-      return { outcome: "approved-not-queued", response: jsonResponse(500, { message: FACILITATOR_TEXTS.approvedNotQueued }), error: errorName(decision.error) };
-  }
+  // Retry (the only action left: Pause, Resume and Add budget returned above; the list and Turn sending back on never come here).
+  const buildId = (await deps.store.getConversation(participantId))?.buildId;
+  const build = buildId === undefined ? undefined : await deps.store.getRetryBuild(buildId);
+  if (buildId === undefined || build === undefined || build.participantId !== participantId) return refused(FACILITATOR_TEXTS.noBuild);
+  if (build.status !== "failed" && !isStuck(build, deps.now().getTime())) return refused(FACILITATOR_TEXTS.notRetryable);
+  await deps.store.requestRetry(buildId, participantId, deps.now().toISOString());
+  return { outcome: "requested", response: jsonResponse(202, { message: FACILITATOR_TEXTS.retryRequested }) };
 }
 
 const ALLOWED: readonly Role[] = ["facilitator", "admin"];

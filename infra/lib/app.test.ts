@@ -1950,8 +1950,12 @@ describe("api stack: facilitator function (ticket 3.10)", () => {
     expect(f.roleEntry()?.[1].Properties).toMatchObject({ Path: IAM_PATH, PermissionsBoundary: BOUNDARY_ARN });
   });
 
-  it("routes the list, the conversation log and the six actions to it, invoked only by this API (one permission)", () => {
-    expect(FACILITATOR_ROUTE_KEYS).toHaveLength(9);
+  it("routes the list, the conversation log and the five actions (ticket 3.40: no flag routes) to it, invoked only by this API (one permission)", () => {
+    expect(FACILITATOR_ROUTE_KEYS).toHaveLength(7);
+    // Ticket 3.40: the old flag routes are not in the API (API Gateway answers its own 404 for them).
+    const routeKeys = ofType("AWS::ApiGatewayV2::Route").map(([, , r]) => String(r.Properties?.RouteKey));
+    expect(routeKeys.filter((k) => k.startsWith("POST /api/facilitator/"))).toHaveLength(5);
+    expect(routeKeys.filter((k) => k.includes("/flag/"))).toEqual([]);
     for (const routeKey of FACILITATOR_ROUTE_KEYS) {
       expect(f.integrationOf(routeKey), routeKey).toMatchObject({ IntegrationType: "AWS_PROXY", PayloadFormatVersion: "2.0", IntegrationUri: { "Fn::GetAtt": [f.fnEntry()?.[0], "Arn"] } });
     }
@@ -1961,9 +1965,8 @@ describe("api stack: facilitator function (ticket 3.10)", () => {
     expect(source).toContain('"/*/*/*"');
   });
 
-  it("criterion 7: WHEN the synthesized stack is inspected THEN the facilitator role reads participants, builds and flags (projected where it can be) and writes only the attributes the actions need", () => {
+  it("criterion 7: WHEN the synthesized stack is inspected THEN the facilitator role reads participants and builds (projected where it can be) and writes only the attributes the actions need (ticket 3.40: no flag decisions, no AI queue)", () => {
     expect(BUILD_RETRIES_PK).toBe(BUILD_RETRIES_PARTITION);
-    const queueId = ofType("AWS::SQS::Queue").find(([, , r]) => r.Properties?.QueueName === AI_QUEUE_NAME)?.[1];
     const indexArn = { "Fn::Join": ["", [f.tableArn(), `/index/${BY_TYPE_INDEX_NAME}`]] };
     const projected = (prefix: string, names: readonly string[]) => ({
       Effect: "Allow",
@@ -1980,7 +1983,7 @@ describe("api stack: facilitator function (ticket 3.10)", () => {
     expect([...RETRY_REQUEST_ATTRIBUTES]).toEqual(["pk", "sk", "type", "buildId", "requestedAt"]);
     expect(f.statements()).toEqual([
       { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [f.logGroupId(), "Arn"] } },
-      // Profiles, conversations and messages (a flag's text, the conversation log): the participants' own partitions.
+      // Profiles, conversations and messages (the conversation log): the participants' own partitions.
       { Effect: "Allow", Action: ["dynamodb:GetItem", "dynamodb:Query"], Resource: f.tableArn(), Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["PARTICIPANT#*"] } } },
       { Effect: "Allow", Action: "dynamodb:GetItem", Resource: f.tableArn(), Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["SESSION#*"] } } },
       projected("NICK#*", FACILITATOR_NICK_READ_ATTRIBUTES),
@@ -2030,13 +2033,13 @@ describe("api stack: facilitator function (ticket 3.10)", () => {
         Resource: f.tableArn(),
         Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPEMAIL#*"] }, StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] } },
       },
-      { Effect: "Allow", Action: "sqs:SendMessage", Resource: { "Fn::GetAtt": [queueId, "Arn"] } },
       settingsReadStatement(f.tableArn()),
       ...sessionCheckStatements(f.tableArn()),
     ]);
     // No ECS, no launch queue, no allow-list read beyond the session check's projection, no Scan.
     const text = JSON.stringify(f.statements());
-    for (const forbidden of ["ecs:", "Scan", "ssd-workshop-builds", "secretsmanager", "PartiQL", "BatchGetItem"]) expect(text, forbidden).not.toContain(forbidden);
+    for (const forbidden of ["ecs:", "Scan", "ssd-workshop-builds", "secretsmanager", "PartiQL", "BatchGetItem", "sqs:"]) expect(text, forbidden).not.toContain(forbidden);
+    expect([...FACILITATOR_PARTICIPANT_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "paused", "extraBudget", "updatedAt"]);
   });
 
   it("bundles the handler into a self-contained index.js that answers a call without a session 401", async () => {
@@ -2286,24 +2289,25 @@ describe("budget attributes (ticket 3.3)", () => {
     expect(LAUNCHER_READ_ATTRIBUTES as readonly string[]).toContain("editedSpec");
   });
 
-  it("criterion 7 (ticket 3.10): WHEN the synthesized stacks are inspected THEN only the facilitator role may write paused (Pause) and approvedTextHash (Approve), and it writes nothing else that decides a participant's limits or identity", () => {
+  it("criterion 7 (ticket 3.10): WHEN the synthesized stacks are inspected THEN only the facilitator role may write paused (Pause) and extraBudget, no role writes approvedTextHash (ticket 3.40: no Approve), and it writes nothing else that decides a participant's limits or identity", () => {
     const writers = participantWriters();
-    for (const name of ["paused", "approvedTextHash", "extraBudget"]) {
+    for (const name of ["paused", "extraBudget"]) {
       expect([...new Set(writers.filter((w) => w.attributes.includes(name)).map((w) => w.role))], name).toEqual([FACILITATOR_FUNCTION_NAME]);
     }
+    expect(writers.filter((w) => w.attributes.includes("approvedTextHash")).map((w) => w.role)).toEqual([]);
     const names = [...new Set(writers.filter((w) => w.role === FACILITATOR_FUNCTION_NAME).flatMap((w) => w.attributes))].sort();
     expect(names).toEqual([...FACILITATOR_PARTICIPANT_UPDATE_ATTRIBUTES].sort());
-    for (const forbidden of ["step", "stepSince", "role", "group", "nickname", "id", "costUsd", "changeRequestsUsed", "approvedAt", "rebuildApprovedAt", "specVersion", "email"]) {
+    for (const forbidden of ["step", "stepSince", "role", "group", "nickname", "id", "costUsd", "changeRequestsUsed", "approvedAt", "rebuildApprovedAt", "specVersion", "email", "approvedTextHash", "status", "state", "pendingId", "text"]) {
       expect(names, forbidden).not.toContain(forbidden);
     }
   });
 
-  it("WHEN the synthesized stacks are inspected THEN only the conversation function, the AI worker, (ticket 3.9) the launcher and (ticket 3.10, an approved flag) the facilitator role may send to the AI worker's queue", () => {
+  it("WHEN the synthesized stacks are inspected THEN only the conversation function, the AI worker and (ticket 3.9) the launcher may send to the AI worker's queue (ticket 3.40: not the facilitator role any more)", () => {
     const queueId = ofType("AWS::SQS::Queue").find(([, , r]) => r.Properties?.QueueName === AI_QUEUE_NAME)?.[1];
     const queueArn = `arn:aws:sqs:${REGION}:${ACCOUNT}:${AI_QUEUE_NAME}`;
     const reaches = (resource: unknown): boolean => resourceReaches(resource, [queueArn], [must(queueId)], [AI_QUEUE_NAME]);
     expect(reaches(queueArn)).toBe(true);
-    const roleIds = [CONVERSATION_FUNCTION_NAME, AI_WORKER_FUNCTION_NAME, FACILITATOR_FUNCTION_NAME].map((name) => apiFunction(name).roleEntry()?.[0]);
+    const roleIds = [CONVERSATION_FUNCTION_NAME, AI_WORKER_FUNCTION_NAME].map((name) => apiFunction(name).roleEntry()?.[0]);
     const launcherRoleId = ofType("AWS::IAM::Role").find(([, , r]) => r.Properties?.RoleName === BUILD_LAUNCHER_FUNCTION_NAME)?.[1];
     expect(launcherRoleId).toBeDefined();
     const senders = new Set<string>();
@@ -2317,7 +2321,7 @@ describe("budget attributes (ticket 3.3)", () => {
         senders.add(roles);
       }
     }
-    expect(senders.size).toBe(4);
+    expect(senders.size).toBe(3);
   });
 
   it("WHEN the synthesized stacks are inspected THEN only the launcher may write a change build's input (changeSpec, changeList) and the builder task may read it (ticket 3.7)", () => {

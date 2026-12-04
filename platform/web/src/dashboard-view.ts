@@ -9,8 +9,6 @@ import { messageOf, type ApiAnswer, type Tone } from "./flow.js";
 
 /** The brief: the dashboard asks for the list every 5 seconds while its tab is visible. */
 export const DASHBOARD_POLL_INTERVAL_MS = 5_000;
-/** A decided flag stays hidden this long even if a list read just before the decision still shows it (eventual reads). */
-export const DECIDED_FLAG_HIDE_MS = 30_000;
 /** The value of the group filter that shows everyone. */
 export const EVERYONE = "";
 
@@ -23,11 +21,6 @@ export interface RowBuild {
   stuck: boolean;
   minutesBuilding?: number;
   retryRequested: boolean;
-}
-
-export interface Flag {
-  text: string;
-  reason: string;
 }
 
 /** One participant, as `GET /api/facilitator/participants` sends it (fields the page does not use are dropped). */
@@ -43,7 +36,6 @@ export interface Row {
   changeRequestsUsed: number;
   changeRequestsPerPerson: number;
   paused: boolean;
-  flags: Flag[];
 }
 
 /** Ticket 3.33: the apps' running costs today (UTC), as the list sends them. */
@@ -101,14 +93,9 @@ function parseRow(value: unknown): Row | undefined {
   const build = parseBuild(value["build"]);
   const numbers = ["spentUsd", "budgetUsd", "extraBudgetUsd", "changeRequestsUsed", "changeRequestsPerPerson"].map((k) => amount(value[k]));
   const paused = value["paused"];
-  const flags = value["flags"];
+  // Ticket 3.40: no flags any more (a `flags` field from an older API is ignored).
   if (nickname === undefined || group === undefined || step === undefined || minutesInStep === undefined || build === undefined) return undefined;
-  if (numbers.some((n) => n === undefined) || typeof paused !== "boolean" || !Array.isArray(flags)) return undefined;
-  const parsedFlags: Flag[] = [];
-  for (const flag of flags) {
-    if (!isRecord(flag) || typeof flag["text"] !== "string" || typeof flag["reason"] !== "string") return undefined;
-    parsedFlags.push({ text: flag["text"], reason: flag["reason"] });
-  }
+  if (numbers.some((n) => n === undefined) || typeof paused !== "boolean") return undefined;
   const [spentUsd, budgetUsd, extraBudgetUsd, changeRequestsUsed, changeRequestsPerPerson] = numbers as number[];
   return {
     nickname,
@@ -122,7 +109,6 @@ function parseRow(value: unknown): Row | undefined {
     changeRequestsUsed: changeRequestsUsed ?? 0,
     changeRequestsPerPerson: changeRequestsPerPerson ?? 0,
     paused,
-    flags: parsedFlags,
   };
 }
 
@@ -318,23 +304,20 @@ export const shownRows = (rows: readonly Row[], filter: string): Row[] => (filte
 
 /** An action's answer: its message for the facilitator, and what changed. */
 export type ActionResult =
-  | { kind: "done"; message: string; tone: Tone; budgetUsd?: number; extraBudgetUsd?: number; paused?: boolean; settled: boolean }
+  | { kind: "done"; message: string; tone: Tone; budgetUsd?: number; extraBudgetUsd?: number; paused?: boolean }
   | { kind: "signed-out" }
   | { kind: "gone"; message: string }
   | { kind: "error"; message: string };
 
-/**
- * One action's answer. `settled` says the flag (for Approve and Reject) is no longer waiting: decided now, decided
- * meanwhile, or nothing waiting (409), or approved but not handed on (500, decided all the same).
- */
-export function actionResult(answer: ApiAnswer, which: "retry" | "pause" | "resume" | "budget" | "approve" | "reject"): ActionResult {
+/** One action's answer (ticket 3.40: Approve and Reject are gone with the facilitator holds). */
+export function actionResult(answer: ApiAnswer, which: "retry" | "pause" | "resume" | "budget"): ActionResult {
   const message = messageOf(answer.body);
   if (answer.status === 401) return { kind: "signed-out" };
   if (answer.status === 404) return { kind: "gone", message: DASHBOARD_TEXTS.gone };
   if (answer.status === 0) return { kind: "error", message: DASHBOARD_TEXTS.actionOffline };
   if (answer.status === 200 || answer.status === 202) {
     const body = isRecord(answer.body) ? answer.body : {};
-    const result: ActionResult = { kind: "done", message: message ?? "", tone: "info", settled: true };
+    const result: ActionResult = { kind: "done", message: message ?? "", tone: "info" };
     if (which === "budget") {
       const budget = amount(body["budgetUsd"]);
       if (budget !== undefined) {
@@ -347,8 +330,7 @@ export function actionResult(answer: ApiAnswer, which: "retry" | "pause" | "resu
     if (which === "pause" || which === "resume") result.paused = which === "pause";
     return result;
   }
-  if (answer.status === 409 && message !== undefined) return { kind: "done", message, tone: "error", settled: which === "approve" || which === "reject" };
-  if (answer.status === 500 && which === "approve" && message !== undefined) return { kind: "done", message, tone: "error", settled: true };
+  if (answer.status === 409 && message !== undefined) return { kind: "done", message, tone: "error" };
   return { kind: "error", message: DASHBOARD_TEXTS.actionFailed };
 }
 
