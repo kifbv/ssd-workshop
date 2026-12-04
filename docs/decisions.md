@@ -94,6 +94,9 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 
 ### 3.36 Builder: real data, proven libraries, honest notes
 
+- **Build evals dropped (Franck, 2026-12-04 13:53 UTC):** "let's forget of build evals from now on". The live build
+  eval criteria of 3.36 to 3.38 are dropped, not pending. The eval cases and checks 3.36 wrote stay in the repository
+  for anyone who runs them by hand.
 - **Where the rules live:** AGENTS.md gains rules 18 (real-world figures and shapes), 19 (hard parts use a library) and
   20 (`Fix: ` lines), after rule 17 so no earlier rule's number changes. Both prompts carry rules 18 and 19 as
   `DATA_GUIDANCE`, last (after `SERVER_GUIDANCE`, as new prompt lines go after the WebFetch lines since 3.25); only the
