@@ -114,9 +114,18 @@ export class FakeDeployQueue implements DeployQueue {
 
 /**
  * One step of a scripted agent: write a file (relative path), read a page with WebFetch (its host), spend tokens, wait
- * until aborted, or run `call` (a test's hook).
+ * until aborted, or run `call` or `withRun` (a test's hook).
  */
-export type AgentStep = { write: string; content: string } | { fetch: string } | { miss: WebFetchMiss } | { tokens: AgentTokens } | { hang: true } | { fail: true } | { call: () => void | Promise<void> };
+export type AgentStep =
+  | { write: string; content: string }
+  | { fetch: string }
+  | { miss: WebFetchMiss }
+  | { tokens: AgentTokens }
+  | { hang: true }
+  | { fail: true }
+  | { call: () => void | Promise<void> }
+  // Ticket 3.37: a step that uses the run itself (its workspace and callbacks), such as a real check_page call.
+  | { withRun: (run: AgentRun) => void | Promise<void> };
 
 /** A coding agent that follows a script, writing into the workspace as the real one would. */
 export class FakeAgent implements CodingAgent {
@@ -143,6 +152,8 @@ export class FakeAgent implements CodingAgent {
         run.onTokens(tokens);
       } else if ("call" in step) {
         await step.call();
+      } else if ("withRun" in step) {
+        await step.withRun(run);
       } else if ("hang" in step) {
         await new Promise<void>((resolve) => {
           if (run.signal.aborted) resolve();

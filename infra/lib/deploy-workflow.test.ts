@@ -184,6 +184,16 @@ describe("deploy workflow (ticket 0.5)", () => {
     expect(deploySteps[cdk]?.run).toContain(`-c "${BUILDER_IMAGE_DIGEST_CONTEXT}=$BUILDER_IMAGE_DIGEST"`);
   });
 
+  it("ticket 3.37: starts Chromium in the built image as the non-root user (smoke run) before pushing it", () => {
+    const build = deploySteps.find((step) => step.id === "builder")?.run ?? "";
+    const smoke = build.indexOf('docker run --rm --network none "$image" node /app/chromium-smoke.mjs');
+    expect(smoke).toBeGreaterThan(build.indexOf("docker build"));
+    expect(smoke).toBeLessThan(build.indexOf("docker push"));
+    const dockerfile = repoFile("platform/builder/Dockerfile");
+    expect(dockerfile).toContain("COPY platform/builder/chromium-smoke.mjs ./chromium-smoke.mjs");
+    expect(dockerfile.indexOf("USER node")).toBeGreaterThan(dockerfile.lastIndexOf("RUN "));
+  });
+
   // Ticket 2.9 follow-up: the first deploy got 429 from public.ecr.aws pulling the builder's base image anonymously.
   it("logs in to ECR Public (us-east-1) before building the builder image, and retries the build at most 3 times", () => {
     const index = (match: (step: Step) => boolean) => deploySteps.findIndex(match);

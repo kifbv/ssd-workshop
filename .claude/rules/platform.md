@@ -503,3 +503,19 @@ paths:
   detector (three tries that relaxed `keysIn` for "- NASA_API_KEY: ..." were each reviewed unsafe; the fix after 3.34
   changed the spec's Secrets format to "- NAME (what it is for)"). The platform's own messages must pass its own
   filters: a deploy check reason a participant pastes into the chat goes through `secretValueIn` (`quotedKeyName`).
+- Fencing a page's network with Playwright (3.37's `check_page`, `platform/builder/page-fence.ts`): Chromium follows a
+  redirect WITHOUT asking the route again, both after `route.fallback()`/`continue()` and after `route.fulfill()` with a
+  3xx (proved: a 302 to `http://127.0.0.1/` was fetched). Fetch allowed requests from Node (`route.fetch({ maxRedirects:
+  0 })`), check each `location` before following it, and fulfill with the final answer only. Route WebSockets too
+  (`context.routeWebSocket`), close new tabs, block service workers, and give `chromium.launch` an explicit `env`
+  (it passes all of `process.env` to the browser by default).
+- `newContext({ serviceWorkers: "block" })` injects a script that throws "Service worker is disabled because the context is
+  sandboxed" in every page under the apps' CSP sandbox: filter that exact message out of a page's errors. Take uncaught
+  errors' file and line from the DevTools protocol (`Runtime.exceptionThrown`, 0-based `lineNumber`: add 1), not from
+  Playwright's `pageerror` stack, whose line numbers are 0-based too.
+- An in-process tool for the Claude Agent SDK (`createSdkMcpServer` + `tool`, zod schema): the SDK bundles its own zod,
+  and a schema from the repository's `zod` converts fine (tested through a real MCP client over `InMemoryTransport` in
+  `page-check.test.ts`). `tools` lists built-in tools only; the MCP tool (`mcp__<server>__<tool>`) goes in
+  `allowedTools` and through the same PreToolUse hook.
+- The builder image bundles only `platform/builder`, `platform/api` and `infra/lib/config.ts` (a constants file without
+  imports): builder code must never import `platform/src/` (eval) code; share it from `platform/builder/` instead.

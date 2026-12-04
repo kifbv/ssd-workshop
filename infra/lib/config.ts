@@ -766,9 +766,12 @@ export const BUILDER_CONTAINER_NAME = "builder";
 export const BUILDER_TASK_ROLE_NAME = `${PREFIX}-builder`;
 export const BUILDER_EXECUTION_ROLE_NAME = `${PREFIX}-builder-execution`;
 export const BUILDER_LOG_GROUP_NAME = `/ecs/${PREFIX}-builder`;
-/** 1 vCPU and 2 GB (the brief). */
+/**
+ * 1 vCPU (the brief) and, since ticket 3.37, 4 GB (was 2 GB): Chromium for the page check runs beside the agent
+ * (phase 3e, Franck's answer 1). Fargate allows 2 to 8 GB in 1 GB steps with 1 vCPU.
+ */
 export const BUILDER_CPU = 1024;
-export const BUILDER_MEMORY_MB = 2048;
+export const BUILDER_MEMORY_MB = 4096;
 /** CDK context key the deploy workflow sets to the pushed image's digest (`sha256:<64 hex>`). */
 export const BUILDER_IMAGE_DIGEST_CONTEXT = "builderImageDigest";
 /** Used by `cdk synth` without that context (CI): a digest no image has, so a deploy that forgets it cannot start builds. */

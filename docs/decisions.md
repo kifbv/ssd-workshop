@@ -153,6 +153,69 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   globe.gl's package is larger, so the stand-in threw, the route was never answered and the page timed out. It now
   allows 300 MB (`MAX_PACKAGE_BYTES`) and answers 404 for any package it cannot read.
 
+### 3.37 Page check tool for the builder
+
+- **The tool:** `check_page` (`platform/builder/page-check.ts`), one in-process MCP server `page` made with the Agent SDK's
+  `createSdkMcpServer` (`mcp__page__check_page`), the only MCP tool; `tools` stays the five built-in ones and
+  `allowedTools` adds it. The PreToolUse hook checks its input like any tool (`parsePageCheckInput`,
+  `platform/builder/page-actions.ts`): only `actions` (at most 20) and `view_only`; each action is one of click, type,
+  hover, press, scroll, wait, on a CSS `selector` or a visible `text` (first match), `wait` at most 5,000 ms.
+- **No local server:** the workspace is answered by Playwright's routing at `https://workshop.test/apps/my-app/` (the eval's
+  way), so no port is opened and the fence needs no exception for the tool's own server. The stand-in workshop (data,
+  media, AI, edit link) moved from the eval to `platform/builder/workshop-stand-in.ts`; the eval imports it. Server
+  calls answer 503 "Server code is not run in the check." and are a note, never an error.
+- **Order:** open the page at 375 x 740 with the edit link (or as a visitor with `view_only`), wait for load, network idle
+  (at most 3 s) and 300 ms, run the actions (300 ms after each, 3 s per action), screenshot, resize to 1280 x 800,
+  300 ms, screenshot. The actions run once, at 375 px; both screenshots come after them.
+- **Screenshots** are JPEG at quality 70 (smaller answers than PNG, enough to read text).
+- **The answer** lists actions with their outcome ("done", "not found: ...", "not done: ..."), uncaught errors
+  (message + `file:line`, 1-based, from the DevTools protocol's `Runtime.exceptionThrown`), console errors (not
+  "Failed to load resource", which is listed with its address), failed requests (4xx/5xx, network failures) and blocked
+  requests (the CSP's `csp` failures and the fence's refusals), at most 20 per list; the app's own files are named by
+  their path (`app.js`). Errors counted for the log = uncaught + console + failed + blocked; an action that found
+  nothing is not an error.
+- **Data client:** the check serves the platform's current `workshop-data.js` (copied beside the bundle in the image,
+  `templates/basic/workshop-data.js` in the repository), as the deployer publishes it, not the folder's older copy.
+- **Network fence** (`platform/builder/page-fence.ts`, every request of every page and frame through `context.route`,
+  WebSockets through `routeWebSocket`): https and wss only; literal addresses must be public (IPv4 without 0/8, 10/8,
+  100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, the documentation, benchmark and multicast ranges; IPv6 only
+  2000::/3 minus 2001::/23, 2001:db8::/32 and 2002::/16, so ::1, mapped, NAT64, ULA and link-local are out); names need a
+  dot, no local or reserved ending (WebFetch's `BLOCKED_NAME_ENDINGS`) and every address they resolve to must be public;
+  the Bedrock proxy's port is refused on any host. A name that does not resolve here is let through (Chromium fails on
+  it as well).
+- **Redirects (found while building):** Chromium follows a redirect without asking Playwright's routing again, both
+  after `route.fallback()` and after a fulfilled 3xx (proved in this session: a 302 to `http://127.0.0.1/` was fetched).
+  So allowed requests are fetched by Playwright from Node (`route.fetch`, `maxRedirects: 0`) and each redirect is
+  checked by the fence before it is followed (at most 5, `fetchThroughFence`); the page gets only the final answer.
+- **Left open (accepted under answer 2):** DNS rebinding between the fence's lookup and the fetch's own (a name whose
+  answer changes within the same second could reach a private address once); the page may use the task's internet
+  access for up to 30 s. Chromium gets an empty profile, an environment of `PATH` and `HOME` only, WebRTC without UDP
+  (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`), Prerender off, service workers blocked, downloads off,
+  and new tabs are closed at once (the fence still judges their requests).
+- **Limits:** 12 checks per build (a 13th answers "This build has used its 12 page checks; carry on with what you know.",
+  `isError`), 30 s per check with the launch included (the browser is closed when time runs out; answer "The page check
+  took longer than 30 s and was stopped ..."); a check that cannot start Chromium answers that and counts too. The MCP
+  server's own call timeout is 60 s, above the check's.
+- **Log (counts only):** the `writing` line gains `pageChecks` (checks that ran, stopped ones included), `pageCheckErrors`
+  (the error count of each finished check, in order), `pageChecksRefused` and `pageChecksStopped`. The check itself never
+  logs.
+- **Prompts and AGENTS.md:** rule 21 "Check the page" (after rule 20, so no number moves), `PAGE_CHECK_GUIDANCE` last in
+  both prompts; "When the app is complete, checked against AGENTS.md and checked with check_page, stop." AGENTS.md's
+  "You cannot run or preview the app" is gone.
+- **Image:** Playwright's `chromium-headless-shell` (the build playwright-core 1.63.0 expects; 283 MB against 392 MB for
+  the full Chromium; Debian's `chromium` package was not chosen: its version would not match playwright-core's protocol),
+  installed with `--with-deps` as root under `/ms-playwright`, run as `node` with `chromiumSandbox: false` (accepted
+  risk). `playwright-core` stays outside the bundle, like the Agent SDK. Smoke run in the deploy workflow after
+  `docker build`, before the push (`platform/builder/chromium-smoke.mjs`, refuses to run as root); not in CI (CI does not
+  build the image, and ECR Public rate-limits anonymous pulls).
+- **Task size:** 1 vCPU, 4 GB (`BUILDER_MEMORY_MB`, answer 1; Fargate accepts 2 to 8 GB with 1 vCPU).
+- **New dependencies:** `playwright-core` 1.63.0 (runtime: the builder drives Chromium; same version as the existing
+  `playwright` dev dependency), `zod` 4.6.7 (the tool's input schema; already installed as the Agent SDK's peer
+  dependency), `@modelcontextprotocol/sdk` 1.32.2 as a dev dependency (a test lists and calls the tool through a real MCP
+  client; already installed as a peer).
+- **Eval criterion dropped:** "WHEN the build eval builds an app seeded with a script error and a wrong library address
+  THEN the finished app opens with no error" is dropped (Franck, 2026-12-04: no build evals). No eval case was added.
+
 ### Fix: secret names in specs (after 3.34)
 
 - **Approach chosen by Franck (decision card, 2026-12-04 12:28 UTC):** change the spec format, relax no detector. Three

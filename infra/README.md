@@ -691,6 +691,26 @@ refuses a request without a Bearer token before API Gateway, so that takes at le
 $2 a month): each is refused after one read (401), about $1.70 a day in
 API Gateway, CloudFront, WAF, Lambda, DynamoDB and logs; accepted emails stay bounded by 50 per app a day.
 
+## Check after the page check deploy (ticket 3.37)
+
+The builder image now holds Chromium (Playwright's headless shell, about +300 MB) and the builder task has 4 GB (was 2 GB,
+1 vCPU unchanged). The deploy workflow starts Chromium in the new image as the `node` user before pushing it
+(`docker run --rm --network none <image> node /app/chromium-smoke.mjs`, one JSON line with `"outcome":"ok"`); a failure
+there stops the deploy before anything changes.
+
+After the deploy, build or change a test app (any idea with a button), then read the build's `writing` line in
+`/ecs/ssd-workshop-builder`:
+
+```sh
+aws logs filter-log-events --log-group-name /ecs/ssd-workshop-builder --filter-pattern '{ $.phase = "writing" }' \
+  --max-items 5 --query 'events[].message' --output text
+# expect: "pageChecks":1 or more, "pageCheckErrors":[...] (one count per check), "pageChecksRefused":0,
+# "pageChecksStopped":0; no page text, address or typed value anywhere in the line
+```
+
+`pageChecks` 0 means the builder never called `check_page`; `pageChecksStopped` above 0 on every build means Chromium
+does not start or runs past 30 s in the task (memory, CPU): look at the task's stopped reason in ECS.
+
 ## Check after the libraries and looks deploy (ticket 3.30)
 
 CloudFront gets a new apps headers policy, `ssd-workshop-apps-v4` (v3 stays, retained: Franck may delete it after the

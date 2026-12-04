@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, describe, expect, it } from "vitest";
-import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, SERVER_GUIDANCE, DATA_GUIDANCE, FIX_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
+import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, SERVER_GUIDANCE, DATA_GUIDANCE, FIX_GUIDANCE, PAGE_CHECK_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
 import type { WebFetchMiss } from "./agent.js";
 
 const ws = mkdtempSync(join(tmpdir(), "ssd-agent-test-"));
@@ -27,18 +27,20 @@ describe("the agent's settings (criterion 2)", () => {
   };
   const options = agentOptions(run, new AbortController(), { PATH: "/bin" });
 
-  it("gives file tools and WebFetch only (ticket 2.15 criterion 1), never asks, loads no settings, MCP servers, skills, plugins or subagents, and saves nothing", () => {
+  it("gives file tools, WebFetch (ticket 2.15 criterion 1) and check_page (3.37) only, never asks, loads no settings, other MCP servers, skills, plugins or subagents, and saves nothing", () => {
     expect(options.tools).toEqual(["Read", "Write", "Edit", "Glob", "WebFetch"]);
-    expect(options.allowedTools).toEqual(["Read", "Write", "Edit", "Glob", "WebFetch"]);
+    expect(options.allowedTools).toEqual(["Read", "Write", "Edit", "Glob", "WebFetch", "mcp__page__check_page"]);
     for (const tool of ["Bash", "WebSearch", "Task", "Agent", "NotebookEdit", "Grep", "Skill", "Workflow"]) expect(options.disallowedTools).toContain(tool);
-    for (const tool of options.tools as string[]) expect(options.disallowedTools).not.toContain(tool);
+    for (const tool of options.allowedTools as string[]) expect(options.disallowedTools).not.toContain(tool);
     expect(options.permissionMode).toBe("dontAsk");
     expect(options.settingSources).toEqual([]);
     // Ticket 2.15: only the flag setting that skips WebFetch's domain check at api.anthropic.com.
     expect(options.settings).toEqual({ skipWebFetchPreflight: true });
     expect(AGENT_SETTINGS).toEqual({ skipWebFetchPreflight: true });
     expect(options.strictMcpConfig).toBe(true);
-    expect(options.mcpServers).toEqual({});
+    // Ticket 3.37: only the builder's own in-process server, holding check_page.
+    expect(Object.keys(options.mcpServers ?? {})).toEqual(["page"]);
+    expect(options.mcpServers?.page).toMatchObject({ type: "sdk", name: "page" });
     expect(options.skills).toEqual([]);
     expect(options.plugins).toEqual([]);
     expect(options.agents).toEqual({});
@@ -430,8 +432,37 @@ describe("the agent's settings (criterion 2)", () => {
     expect(change).toContain("- Fix: the tooltip names the country under the cursor");
     expect(change).toContain(FIX_GUIDANCE);
     expect(buildPrompt(ws)).not.toContain(FIX_GUIDANCE);
-    // The builder cannot run the page (3.37 adds that): no rule promises a check it cannot make.
+    // 3.36's rules promise no check of their own: since 3.37 opening the page is check_page's rule (PAGE_CHECK_GUIDANCE).
     for (const text of [DATA_GUIDANCE, FIX_GUIDANCE]) expect(text).not.toMatch(/\b(test|run|open|preview)\b[^.]*\b(page|app)\b/i);
+  });
+
+  it("ticket 3.37: AGENTS.md and both prompts ask the builder to check the main screens and main interaction with check_page before it stops, and to fix what it reports", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ").replace(/`/g, "");
+    for (const text of [agents, PAGE_CHECK_GUIDANCE]) {
+      for (const phrase of [
+        "Before you stop, open the app with",
+        "check_page",
+        "uncaught errors (message and file:line), console errors, failed and blocked requests, and screenshots at 375 and 1280 px",
+        "Check the first screen, each main screen SPEC.md names and the main interaction a visitor has",
+        "click its buttons, type in its fields, hover what shows a tooltip",
+        "once with view_only true",
+        "Fix everything it lists and whatever the screenshots show wrong",
+        "then check again",
+        "server code is not run in the check",
+        "At most 12 checks per build",
+      ]) {
+        expect(text, phrase).toContain(phrase);
+      }
+    }
+    // The old line saying the builder cannot run or preview the app is gone.
+    expect(agents).not.toMatch(/cannot run or preview/i);
+    for (const prompt of [buildPrompt(ws), changePrompt(ws, { number: 2, whatChanges: ["Fix: the button does nothing"] })]) {
+      expect(prompt).toContain(PAGE_CHECK_GUIDANCE);
+      expect(prompt).toMatch(/with check_page, stop\./);
+      // Last: new prompt lines go after the earlier guidance.
+      expect(prompt.trimEnd().endsWith(PAGE_CHECK_GUIDANCE)).toBe(true);
+      expect(prompt).not.toMatch(/cannot (run|open|preview)/i);
+    }
   });
 
   it("ticket 3.36 (criterion 4): a change build of an older repository whose AGENTS.md lacks rules 18 to 20 still gets them in its prompt", () => {

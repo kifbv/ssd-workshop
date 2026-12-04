@@ -73,6 +73,15 @@ export interface BuilderLogEntry {
   fetchesFailed?: number;
   /** The distinct non-2xx statuses those answers had (at most MAX_LOGGED_FETCH_CODES), never an address. */
   fetchCodes?: number[];
+  /**
+   * Ticket 3.37: check_page calls that ran (stopped ones included), the errors each finished one found (in order), calls
+   * refused (over the build's limit) and checks stopped (time limit, or the browser did not start). Counts only: never
+   * page text, an address, a typed value or a screenshot.
+   */
+  pageChecks?: number;
+  pageCheckErrors?: number[];
+  pageChecksRefused?: number;
+  pageChecksStopped?: number;
   commits?: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -247,6 +256,9 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
     let fetches = 0;
     let fetchesRefused = 0;
     let fetchesFailed = 0;
+    let pageChecksRefused = 0;
+    let pageChecksStopped = 0;
+    const pageCheckErrors: number[] = [];
     const fetchCodes = new Set<number>();
     const fileWrites: Promise<void>[] = [];
     let tokens: AgentTokens = NO_TOKENS;
@@ -306,6 +318,11 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
           onTokens: (total) => {
             tokens = total;
           },
+          onPageCheck: (entry) => {
+            if (entry.outcome === "done") pageCheckErrors.push(entry.errors);
+            else if (entry.outcome === "refused") pageChecksRefused += 1;
+            else pageChecksStopped += 1;
+          },
         })
         .then(
           (outcome) => outcome,
@@ -324,6 +341,10 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
         fetchesRefused,
         fetchesFailed,
         fetchCodes: [...fetchCodes].sort((a, b) => a - b),
+        pageChecks: pageCheckErrors.length + pageChecksStopped,
+        pageCheckErrors: [...pageCheckErrors],
+        pageChecksRefused,
+        pageChecksStopped,
       });
     try {
       await deps.records.addUsage(participantId, usage, nowIso());
