@@ -15,7 +15,7 @@ import {
   type GetItemCommandOutput,
   type TransactWriteItemsCommandOutput,
 } from "@aws-sdk/client-dynamodb";
-import { appEditKey, appTokenKey, participantKey, type ItemKey } from "../keys.js";
+import { appEditKey, appServerKey, appTokenKey, participantKey, type ItemKey } from "../keys.js";
 import { EDIT_KIND, type AppTokenReader, type EditLink, type EditLinkStore, type EditLinkWrite, type StoredAppToken } from "./token.js";
 
 /** The methods of DynamoDBClient this store uses, so tests can stub it. */
@@ -77,6 +77,20 @@ export class DynamoAppTokenStore implements AppTokenReader, EditLinkStore {
     const kind = output.Item?.["kind"]?.S;
     if (app === undefined || nickname === undefined) return undefined;
     return { app, nickname, ...(kind === undefined ? {} : { kind }) };
+  }
+
+  async getServerKeyHash(app: string): Promise<string | undefined> {
+    const output = await this.client.send(
+      new GetItemCommand({
+        TableName: this.tableName,
+        Key: keyOf(appServerKey(app)),
+        // A deploy that removes server code deletes the item: the next write must see it gone.
+        ConsistentRead: true,
+        ProjectionExpression: "#serverKeyHash",
+        ExpressionAttributeNames: { "#serverKeyHash": "serverKeyHash" },
+      }),
+    );
+    return output.Item?.["serverKeyHash"]?.S;
   }
 
   async getEditLink(app: string): Promise<EditLink | undefined> {

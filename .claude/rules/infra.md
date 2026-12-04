@@ -72,7 +72,8 @@ paths:
   UpdateService, CreateExpressGatewayService and UpdateExpressGatewayService; all four are pinned to
   `BUILDS_SUBNET_IDS`, and the test's `ECS_SUBNET_ACTIONS` must list every action with the key.
   `RunTask` and `StartTask` have no subnet key, so IAM cannot pin a task to subnets: the launcher
-  must name the two subnets itself. `StartTask` is denied, and under the boundary only the role
+  must name the two subnets itself. `StartTask` is denied in the deploy policies and allowed nowhere in the boundary
+  (since 3.32 no deny there either: no bounded role can call it), and under the boundary only the role
   `ssd-workshop-builds-launcher` may `RunTask` (`aws:PrincipalArn`). Before relying on a condition
   key, check that the action lists it in
   `servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json`: a negated operator on a
@@ -135,7 +136,8 @@ paths:
   role trust that names the user needs no identity Allow, so the user's own `NoAssumeForSessions` is what blocks it.
 - A secret only Franck and one workload role may read (the GitHub App's key, ticket 2.6): deny the deploy principals
   everything on it but create/describe/tag with a `NotAction` list (`NoGitHubKey`, new AWS actions denied too), AND
-  deny its read in the boundary to every role but that one (`GitHubKeyForTheLauncherOnly`), and deny the Claude user
+  allow its read in the boundary to that one role only (`GitHubKeyForTheLauncherOnly`, a Deny for all others until
+  3.32, now a launcher-only Allow in the workshop's region and the boundary's one Secrets Manager read), and deny the Claude user
   every write to (and invoke of) that role, its function and the CDK assets bucket (`NoLauncherForSessions`), and deny
   every workload role everything but reads on the assets bucket and its objects (`NoDeployAssetWrites`): otherwise a session creates or borrows the reader
   role, or plants its code directly or through a role it creates. Deploys from `main` stay trusted. Load the value only
@@ -205,8 +207,8 @@ paths:
   version stays retained for Franck to delete.
 - The site stack builds the pages (`buildWeb`, esbuild) at synth time into `cdk.out/ssd-workshop-web` and uploads that
   folder, not `platform/web`: a new static file must be added to `STATIC_FILES` in `platform/web/build.ts`.
-- A Lambda function cannot invoke another (the boundary has no `lambda:InvokeFunction`, and invoke permissions
-  are only for API Gateway, EventBridge, SNS and S3): hand work off through an `ssd-workshop-*` SQS queue and an
+- A Lambda function cannot invoke another, except the app-server router and tick invoking `ssd-workshop-app-server-*`
+  (3.32: the boundary allows `lambda:InvokeFunction` only on those; invoke permissions are only for API Gateway, EventBridge, SNS and S3): hand work off through an `ssd-workshop-*` SQS queue and an
   event source mapping (ticket 1.7), with identity-based rights only (no queue policy: `sqs:AddPermission` is denied).
 - An SQS-fed Lambda (batch size 1) gets a visibility timeout just above its timeout, and the last redelivery
   (`(maxReceiveCount - 1) x visibility + timeout`) must end before any "stale" cutoff the code uses, or retries find
@@ -369,3 +371,33 @@ paths:
   `aws/ssm` key needs no `kms:` right (the key policy allows the account's principals via SSM). Bounded roles read no
   parameter while the boundary has no `ssm:GetParameter*` Allow; the one reader to come (3.32's
   `ssd-workshop-app-server-*`) gets a narrow Allow, and a synth test checks no other role names a read.
+- Boundary room (ticket 3.32, 6,144 characters): an action the boundary allows on no resource needs no explicit deny
+  there (no bounded role can call it): drop the deny, and test it as "never allowed" per resource (`allowsAction`, and
+  `allowedBy` on workshop-named ARNs for several principals) so a later Allow that covers it fails the test. An Allow
+  for everyone plus a Deny for all but one role is shorter as one Allow with an `ArnLike aws:PrincipalArn
+  role*/<name>` condition. Allow statements with no condition and `Resource "*"` merge into one.
+- A per-role scope without one statement per role: IAM policy variables. A role tagged `ssd-workshop-app=<nick>` reads
+  `parameter/ssd-workshop/apps/${aws:PrincipalTag/ssd-workshop-app}/*` only; an untagged role matches nothing. In a
+  CloudFormation `!Sub`, write `${!aws:PrincipalTag/...}` (else Sub fails on an unknown variable). The access test's
+  evaluator fills `${...}` from the request context (missing = no match) and knows `...IfExists` operators.
+- A role a workload creates at run time (3.32's app server roles): the creator may `iam:CreateRole` and
+  `iam:AttachRolePolicy` only on a name prefix and path, with `iam:PermissionsBoundary` equal to the boundary (both
+  carry the key) and `ArnEqualsIfExists iam:PolicyARN` naming the one access-stack policy it may attach (CreateRole has
+  no policy ARN); `iam:PassRole` with `iam:PassedToService` (StringEqualsIfExists when the statement also holds actions
+  without that key); no inline policies, so the boundary needs no cap on `PutRolePolicy`. CreateRole with tags also
+  needs `iam:TagRole`, Lambda `CreateFunction` with tags `lambda:TagResource`, and `CreateLogGroup` with tags
+  `logs:TagResource`.
+- A deploy step that calls a service only an access stack change allows (3.32's Lambda and IAM calls) makes no such call
+  when it has nothing to do (a registry item says whether the app ever had server code), so deploys keep working until
+  Franck applies the access stack. A cleanup that must also catch what a half-finished run left (3.32 try 2: a function
+  without its registry item) may make the call anyway, ignoring `AccessDeniedException` only when the registry says
+  there is nothing; write the registry item FIRST on create, so a run that stops later leaves a record.
+- A policy variable that scopes a role by its tag (`${aws:PrincipalTag/x}`) trusts whoever can tag: pin the statement to
+  the role's own name too (`ArnLike aws:PrincipalArn .../role/<path>/<prefix>${aws:PrincipalTag/x}`, 3.32 try 2), limit
+  the creator's `iam:CreateRole`/`iam:TagRole` with `ForAllValues:StringEquals aws:TagKeys`, and check a reused role's
+  tag, boundary and path (`iam:GetRole`) before trusting it. The access test's evaluator fills variables in condition
+  values too (missing = the key's check fails), and its size count turns Sub's `${!x}` into IAM's `${x}`.
+- Log groups whose events may hold visitors' data (3.32's app server logs): deny sessions the event reads
+  (`GetLogEvents`, `FilterLogEvents`, `StartQuery`, `StartLiveTail`, `GetLogRecord`, `GetQueryResults`, all on
+  `log-group:`; `GetLogEvents` on a log stream, which the group's `*` covers) in `-deploy-read`
+  (`NoAppServerLogsForSessions`), never by dropping the general log read.

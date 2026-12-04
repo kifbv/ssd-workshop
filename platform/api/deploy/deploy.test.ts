@@ -25,7 +25,7 @@ import {
   type DeployLogEntry,
   withPlatformDataClient,
 } from "./deploy.js";
-import { FakeAppObjects, FakeCdn, FakeDeployRecords } from "./fakes.js";
+import { FakeAppObjects, FakeAppServers, FakeCdn, FakeDeployRecords } from "./fakes.js";
 import { COMMIT, TOP, githubTar, githubTarAt, gzip, paxRecord } from "./tar-fixtures.js";
 
 const NOW = new Date("2026-11-24T10:00:00.000Z");
@@ -44,6 +44,7 @@ function setup(archive: Uint8Array | (() => Promise<Uint8Array>)) {
   const downloads: string[] = [];
   const downloadTimeouts: number[] = [];
   const logs: DeployLogEntry[] = [];
+  const servers = new FakeAppServers();
   let clock = NOW.getTime();
   const deps: DeployDeps = {
     download: async (url, timeoutMs) => {
@@ -57,13 +58,14 @@ function setup(archive: Uint8Array | (() => Promise<Uint8Array>)) {
     now: () => new Date((clock += 5)),
     log: (entry) => logs.push(entry),
     dataClient: DATA_CLIENT,
+    servers,
   };
   /** Moves the fake clock forward. */
   const advance = (ms: number): void => {
     clock += ms;
   };
   const now = (): number => clock;
-  return { deps, objects, cdn, records, downloads, downloadTimeouts, logs, advance, now };
+  return { deps, objects, cdn, records, downloads, downloadTimeouts, logs, advance, now, servers };
 }
 
 const passing = () => gzip(githubTar({ "index.html": PAGE, "app.js": "console.log(1);\n", "css/style.css": "p { color: red; }\n", "img/Logo.PNG": new Uint8Array([137, 80, 78, 71]) }));
@@ -893,5 +895,59 @@ describe("ticket 3.25: every app gets the platform's current workshop-data.js, a
     t.objects.failPutOf = undefined;
     await processDeploy(JSON.stringify({ refresh: "Ada" }), 1, t.deps);
     expect(new TextDecoder().decode(published(t)?.bytes)).toBe(client());
+  });
+});
+
+// Built at run time from parts (GitHub push protection).
+const STAND_IN_KEY = ["stand", "in", "weather", "a1b2", "c3d4", "e5"].join("-");
+
+describe("ticket 3.32: server code and stored secrets", () => {
+  it("criterion 4: WHEN a build's files contain one of the app's stored secret values THEN the deploy check refuses it, naming the secret, never the value", async () => {
+    const t = setup(gzip(githubTar({ "index.html": PAGE, "app.js": `const city = "Lyon"; // ${STAND_IN_KEY}\n`, "server/index.mjs": `export const handle = () => "${STAND_IN_KEY}";\n` })));
+    t.servers.storeSecret("Ada", "WEATHER_KEY", STAND_IN_KEY);
+    await processDeploy(job(), 1, t.deps);
+    const build = t.records.builds.get(BUILD);
+    expect(build?.status).toBe("failed");
+    expect(build?.failureReasons).toEqual([
+      expect.stringMatching(/^app\.js: holds the value of the secret WEATHER_KEY\./),
+      expect.stringMatching(/^server\/index\.mjs: holds the value of the secret WEATHER_KEY\./),
+    ]);
+    expect(JSON.stringify(build)).not.toContain(STAND_IN_KEY);
+    expect(JSON.stringify(t.logs)).not.toContain(STAND_IN_KEY);
+    expect(JSON.stringify(t.logs)).not.toContain("WEATHER_KEY");
+    // Nothing was published and no function was made.
+    expect(t.objects.puts).toEqual([]);
+    expect(t.servers.functions.size).toBe(0);
+  });
+
+  it("WHEN the files only name the secret (read from the environment) THEN the build goes live and the function gets the names", async () => {
+    const spec = "# Weather\n\n## Secrets\n\n- WEATHER_KEY: the weather service's key\n- MAP_TOKEN: map\n";
+    const t = setup(gzip(githubTar({ "index.html": PAGE, "SPEC.md": spec, "server/index.mjs": "export async function handle() { return { key: process.env.WEATHER_KEY ? 'set' : 'missing' }; }\n", "server/schedules.json": '[{"name":"refresh","every":60}]' })));
+    t.servers.storeSecret("Ada", "WEATHER_KEY", STAND_IN_KEY);
+    t.servers.storeSecret("Ada", "OLD_KEY", "short");
+    await processDeploy(job(), 1, t.deps);
+    expect(t.records.builds.get(BUILD)?.status).toBe("live");
+    const fn = t.servers.functions.get("ada");
+    expect(fn?.code).toMatchObject({ runtime: "node", schedules: [{ name: "refresh", every: 60 }] });
+    expect(fn?.secretNames).toEqual(["MAP_TOKEN", "OLD_KEY", "WEATHER_KEY"]);
+    // The server folder is never published on the page; the function was made before the page.
+    expect(t.objects.puts.some((key) => key.includes("server"))).toBe(false);
+    expect(t.objects.puts).toContain("apps/ada/SPEC.md");
+    expect(t.servers.calls).toEqual(["secrets ada", "deploy ada"]);
+  });
+
+  it("WHEN an app has no server folder THEN any earlier function is removed", async () => {
+    const t = setup(passing());
+    await processDeploy(job(), 1, t.deps);
+    expect(t.records.builds.get(BUILD)?.status).toBe("live");
+    expect(t.servers.calls).toEqual(["secrets ada", "remove ada"]);
+  });
+
+  it("WHEN the function cannot be made THEN nothing is published and the message is retried", async () => {
+    const t = setup(gzip(githubTar({ "index.html": PAGE, "server/main.py": "def handle(request):\n    return {}\n" })));
+    t.servers.failDeploy = true;
+    await expect(processDeploy(job(), 1, t.deps)).rejects.toThrow();
+    expect(t.objects.puts).toEqual([]);
+    expect(t.records.builds.get(BUILD)?.status).toBe("deploying");
   });
 });

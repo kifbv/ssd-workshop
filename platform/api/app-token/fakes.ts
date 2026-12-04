@@ -12,6 +12,8 @@ export class FakeAppTokenStore implements AppTokenReader, EditLinkStore {
   readonly tokens = new Map<string, StoredAppToken>();
   /** Per-app items by lower-cased nickname. */
   readonly links = new Map<string, EditLink>();
+  /** Ticket 3.32 try 2: apps' server key hashes (registry items) by lower-cased nickname. */
+  readonly serverKeys = new Map<string, string>();
   /** Hashes looked up, in order (to prove what was read). */
   readonly reads: string[] = [];
   /** When set, every call fails with it. */
@@ -26,6 +28,11 @@ export class FakeAppTokenStore implements AppTokenReader, EditLinkStore {
     this.reads.push(tokenHash);
     const token = this.tokens.get(tokenHash);
     return token && { ...token };
+  }
+
+  async getServerKeyHash(app: string): Promise<string | undefined> {
+    this.check();
+    return this.serverKeys.get(app.toLowerCase());
   }
 
   async getEditLink(app: string): Promise<EditLink | undefined> {

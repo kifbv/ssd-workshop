@@ -30,8 +30,8 @@ shell and no package manager. You cannot run or preview the app, so check your w
 
 ## Rules
 
-1. HTML, CSS and JavaScript, with no build step: no TypeScript, no JavaScript modules (`type="module"`, `import`,
-   `export`), no package manager. Libraries, CSS frameworks and fonts may come from a CDN over https when the app
+1. HTML, CSS and JavaScript, with no build step: no TypeScript, no JavaScript modules in the page (`type="module"`,
+   `import`, `export`; only the server code of rule 17 is a module), no package manager. Libraries, CSS frameworks and fonts may come from a CDN over https when the app
    needs them (a map, a chart, a calendar, a font the look asks for); plain code is fine when it is simple.
    - Load them with classic tags in `<head>` after `workshop-data.js`: `<link rel="stylesheet" href="...">` for
      styles and `<script src="..." defer></script>` for scripts (before `app.js`, which uses them). Never a
@@ -59,11 +59,12 @@ shell and no package manager. You cannot run or preview the app, so check your w
    service called with `fetch` must allow other sites to read it (CORS); services that do are listed below.
    - Never write a key, a token or a password in any file, and never put one in an address: the repository is
      public and the deploy check refuses them. A service that needs a key (the ones `SPEC.md` names under
-     "## Secrets", or under "## Server") must never be called from the page with that key. The workshop cannot run
-     server code yet: build everything else the spec asks for, and where the keyed part would show, show a friendly
-     note with the class `status`: "This part will work once the workshop can run server code." (a weather panel
-     with that note instead of the weather, a disabled "Send email" button with it next to it). Never ask the visitor
-     for the key either. Free services that need no key are built in full.
+     "## Secrets", or under "## Server") is never called from the page: the app's server code calls it, with the key
+     the workshop gives it by name (rule 17), and the page asks the server code. Never ask the visitor for the key.
+     What server code cannot do yet (sending emails, a sign-in of the app's own): build everything else the spec
+     asks for, and where that part would show, show a friendly note with the class `status`:
+     "This part is not available in the workshop yet." (a disabled "Send email" button with it next to
+     it). Free services that need no key are built in full in the page.
    - Prefer these services: they need no key and answer browsers (they allow other sites to read
      them). Use the one that fits; any other service that needs no key is allowed too.
      - Wikipedia, summaries and pictures of any article, film posters included (the summary's
@@ -324,18 +325,105 @@ shell and no package manager. You cannot run or preview the app, so check your w
      });
      ```
 
+17. Server code (only when `SPEC.md` has a "## Server" section or names a secret under "## Secrets"). Work the page
+    cannot do itself runs on the workshop as the app's server code: calling a service with a secret key, work on a
+    schedule. Use it only for that: everything else stays in the page.
+   - One file, in the `server` folder: `server/index.mjs` (JavaScript, Node.js 22) or `server/main.py` (Python 3.13),
+     never both. It may `import` from other `.mjs` (or `.py`) files you add in `server/`, and from Node.js's or
+     Python's own modules; there is no package manager, so call services with `fetch` (Node.js) or `urllib.request`
+     (Python). `.mjs` and `.py` files are allowed only in `server/`; the workshop never publishes that folder on the
+     app's page.
+   - It exports one function, `handle(request)`, which may be `async`:
+
+     ```js
+     // server/index.mjs
+     export async function handle(request) {
+       // request: { method, path, query, headers, body, editor, schedule }
+       if (request.path === "/weather") {
+         const city = request.query.city || "Lyon";
+         const url = "https://api.example-weather.com/v1/now?city=" + encodeURIComponent(city);
+         const answer = await fetch(url, { headers: { "x-weather-key": process.env.WEATHER_KEY }, signal: AbortSignal.timeout(8000) });
+         if (!answer.ok) return { status: 502, body: { message: "The weather service did not answer. Try again later." } };
+         const data = await answer.json();
+         return { body: { city: city, temperature: data.temperature } }; // only the fields the page needs
+       }
+       return { status: 404, body: { message: "Not found." } };
+     }
+     ```
+
+     In Python: `def handle(request):` in `server/main.py`, `request` a dict with the same keys, the key in
+     `os.environ["WEATHER_KEY"]`, returning a dict the same way.
+   - `request.path` is the part after `/server` (`/weather`), `request.query` the address's `?` part as an object,
+     `request.body` the text the page sent (parse it with `JSON.parse` yourself), `request.editor` is `true` when the
+     caller opened the app with its edit link (rule 6; check it before anything that only the app's builder may do),
+     and `request.schedule` is the schedule's name on a scheduled run (else `null`).
+   - Answer `{ status, body }`: `body` an object (sent as JSON) or a text, `status` 200 when left out. Refuse with
+     401 (never 403) and a `{ message }` the page can show. Send the page only the fields it needs, never the key.
+   - Secrets: each name `SPEC.md` lists under "## Secrets" is in `process.env` (Python: `os.environ`) under that name,
+     once its builder has saved the value on the workshop page. Read it there and nowhere else: never write a key's
+     value in any file (the deploy check refuses a build whose files hold one of the app's saved values). A secret not
+     saved yet is missing: answer `{ status: 503, body: { message: "This app's WEATHER_KEY is not set yet." } }`.
+   - The page calls it with `workshopData.server(path, options)` (a GET unless `options.method` says POST, PUT or
+     DELETE; `options.query` an object for the `?` part; `options.body` an object or a text). It gives the answer's
+     body (parsed JSON, or the text) and throws on an error answer with its `message`: show `error.message` in the
+     page with the class `status`, as for any outside service (rule 3), and let the rest of the app work. The edit link
+     goes along by itself.
+
+     ```js
+     try {
+       const weather = await workshopData.server("weather", { query: { city: cityInput.value } });
+       temperatureText.textContent = weather.temperature + " °C";
+     } catch (error) {
+       statusText.textContent = error.message;
+     }
+     ```
+   - Limits: 10 seconds and 256 MB per call (stop waiting for a service after about 8 seconds), at most 2 calls at
+     once (the page gets "The app's server is busy." beyond that), a request body of at most 256 KB, an answer of at
+     most 1 MB, all of `server/` at most 10 MB. Nothing is kept between calls in variables or files.
+   - The app's own data and files: `handle` gets a second argument, `workshop`, for this app's data (the same keys and
+     values as `workshopData.get`/`set` in the page) and its uploaded files. Use it only when the spec needs it (a
+     schedule that stores what it fetched, a result kept for every visitor); everything else stays in the page. Each
+     call throws with a `message` on a refusal (sizes, the daily limit): answer `{ status: 502, body: { message } }`.
+
+     ```js
+     export async function handle(request, workshop) {
+       if (request.method === "SCHEDULE") {
+         const answer = await fetch("https://api.example-weather.com/v1/now?city=Lyon", { headers: { "x-weather-key": process.env.WEATHER_KEY }, signal: AbortSignal.timeout(8000) });
+         if (answer.ok) await workshop.data.set("latest-weather", { temperature: (await answer.json()).temperature });
+         return { body: "done" };
+       }
+       return { body: await workshop.data.get("latest-weather") };
+     }
+     ```
+
+     `workshop.data.get(key)` (the value, `null` when missing), `workshop.data.set(key, value)`,
+     `workshop.data.remove(key)`, `workshop.media.upload(bytes)` (a `Buffer`, a picture or a recording; answers the
+     file's address) and `workshop.media.remove(address)`. In Python: `def handle(request, workshop):` with
+     `workshop.data.get(key)`, `.set(key, value)`, `.remove(key)`, `workshop.media.upload(data)` (`bytes`) and
+     `.remove(address)`. It reaches only this app's data and files, whoever called: check `request.editor` before
+     a write that only the app's builder may make.
+   - Schedules (only when `SPEC.md` asks for work done on a schedule): `server/schedules.json`, a list of at most 3,
+     such as `[{ "name": "refresh", "every": 60 }]`: a name of lower-case letters, digits and dashes, and `every` in
+     minutes, a multiple of 15 from 15 to 1440 (60 runs on the hour, 1440 at midnight UTC). Each run calls `handle`
+     with `request.method` `"SCHEDULE"`, `request.schedule` the name, no body and `request.editor` `false`.
+   - Logs: what the code prints (`console.log`, `print`) is kept 3 days for the builder's checks. Never print a
+     request's body, a secret, an email address or anything a visitor typed: print what happened ("weather: 200").
+
 ## The deploy check
 
 Before the app goes live, a check refuses it if any rule below is broken. The whole build then fails.
 
-- Allowed file types only: `.html .css .js .json .md .txt .svg .png .jpg .jpeg .gif .webp .ico .woff .woff2`.
-  No other types, no files without a type, no hidden files (names starting with a dot) and no links.
+- Allowed file types only: `.html .css .js .json .md .txt .svg .png .jpg .jpeg .gif .webp .ico .woff .woff2`, and
+  `.mjs` and `.py` in `server/` only (rule 17). No other types, no files without a type, no hidden files (names
+  starting with a dot) and no links.
 - Text files are saved as UTF-8.
 - File and folder names use only letters, digits, `-`, `_` and `.`.
 - No outside address in any text file except plain https addresses (rules 1, 3 and 10), and
   no API key or token. The app's own files use relative paths.
 - All files together at most 20 MB.
 - `index.html` stays at the top of the folder.
+- `server/` (rule 17), when there is one: exactly one of `server/index.mjs` and `server/main.py`, at most 10 MB, and a
+  `server/schedules.json` that follows rule 17. No file holds one of the app's saved secret values.
 - `index.html` runs `workshop-data.js` before any other script: `<script src="workshop-data.js"></script>`
   first in `<head>`, with no `defer` or `async` (see "The files").
 

@@ -14,7 +14,11 @@ import { MEDIA_KEY_PREFIX } from "../../api/app-media/media.js";
 import { CloudFrontCdn, S3AppObjects } from "../../api/deploy/aws.js";
 import { APP_MEDIA_BUCKET_NAME, DISTRIBUTION_ID, GITHUB_SECRET_NAME, REGION, TABLE_NAME } from "../../api/settings.js";
 import { proxyFromEnv } from "../smoke/logic.js";
+import { CloudWatchLogsClient } from "@aws-sdk/client-cloudwatch-logs";
+import { IAMClient } from "@aws-sdk/client-iam";
+import { LambdaClient } from "@aws-sdk/client-lambda";
 import { ssmAppSecrets } from "./app-secrets.js";
+import { awsAppServerParts } from "./app-server.js";
 import { runParticipant, type AppMediaFiles } from "./command.js";
 import { DynamoParticipantResetStore } from "./store.js";
 
@@ -42,6 +46,11 @@ runParticipant(process.argv.slice(2), {
   createStore: () => new DynamoParticipantResetStore(new DynamoDBClient(clientConfig()), TABLE_NAME),
   createMediaFiles: mediaFiles,
   createAppSecrets: () => ssmAppSecrets(new SSMClient(clientConfig())),
+  createAppServer: () =>
+    awsAppServerParts(
+      { lambda: new LambdaClient(clientConfig()), table: new DynamoDBClient(clientConfig()), iam: new IAMClient(clientConfig()), logs: new CloudWatchLogsClient(clientConfig()) },
+      TABLE_NAME,
+    ),
   openGitHub: async () => {
     const secret = await new SecretsManagerClient(clientConfig()).send(new GetSecretValueCommand({ SecretId: GITHUB_SECRET_NAME }));
     // GitHub's calls are not logged: the command prints its own lines (never a token or the JWT).

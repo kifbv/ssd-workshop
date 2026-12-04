@@ -33,13 +33,14 @@ describe("DynamoSettingsStore (ticket 3.2)", () => {
       buildsAtOnce: 15,
       stopped: false,
       appAiEnabled: false,
+      appServersEnabled: false,
     });
     expect(sent[0]).toBeInstanceOf(GetItemCommand);
     expect(sent[0]?.input).toEqual({
       TableName: TABLE,
       Key: KEY,
       ConsistentRead: true,
-      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #stopped, #resumedAt, #appAiEnabled",
+      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #stopped, #resumedAt, #appAiEnabled, #appServersEnabled",
       ExpressionAttributeNames: {
         "#aiBudgetUsd": "aiBudgetUsd",
         "#changeRequestsPerPerson": "changeRequestsPerPerson",
@@ -47,6 +48,7 @@ describe("DynamoSettingsStore (ticket 3.2)", () => {
         "#stopped": "stopped",
         "#resumedAt": "resumedAt",
         "#appAiEnabled": "appAiEnabled",
+        "#appServersEnabled": "appServersEnabled",
       },
     });
     expect(SETTINGS_PK).toBe(SETTINGS_PARTITION);
@@ -58,7 +60,7 @@ describe("DynamoSettingsStore (ticket 3.2)", () => {
       { Item: { aiBudgetUsd: { N: "8.5" } } },
     ]);
     const store = new DynamoSettingsStore(client, TABLE);
-    await expect(store.getSettings()).resolves.toEqual({ aiBudgetUsd: 8.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, stopped: true, appAiEnabled: false });
+    await expect(store.getSettings()).resolves.toEqual({ aiBudgetUsd: 8.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, stopped: true, appAiEnabled: false, appServersEnabled: false });
     await expect(store.getSettings()).resolves.toEqual({ ...DEFAULT_SETTINGS, aiBudgetUsd: 8.5 });
   });
 

@@ -1,7 +1,9 @@
 // In-memory stand-ins for the deployer's outside world (ticket 2.5), shared by its tests (not bundled:
 // no handler imports it): the apps bucket, CloudFront and the table's build and live marker items.
 import { createHash } from "node:crypto";
-import type { AppObjects, Cdn, DeployRecords, ListedObject } from "./deploy.js";
+import type { AppObjects, AppServers, Cdn, DeployRecords, ListedObject } from "./deploy.js";
+import type { ServerCode } from "../app-server/package.js";
+import { fingerprintOf, type NamedFingerprint } from "../secrets/fingerprint.js";
 import type { BuildStatus } from "../types.js";
 
 export interface StoredObject {
@@ -111,5 +113,46 @@ export class FakeDeployRecords implements DeployRecords {
     signal?.throwIfAborted();
     const key = nickname.toLowerCase();
     this.live.set(key, { nickname, liveAt: this.live.get(key)?.liveAt ?? nowIso });
+  }
+}
+
+/** Ticket 3.32: the app's server code and secrets' fingerprints, in memory. */
+export class FakeAppServers implements AppServers {
+  /** Stored secrets by lower-cased nickname: the names, and fingerprints made from stand-in values a test gives. */
+  readonly secrets = new Map<string, { names: string[]; prints: NamedFingerprint[] }>();
+  /** Deployed functions by lower-cased nickname. */
+  readonly functions = new Map<string, { code: ServerCode; zip: Uint8Array; secretNames: string[] }>();
+  readonly calls: string[] = [];
+  /** When set, deploy fails (an AWS problem). */
+  failDeploy = false;
+
+  /** A test's stand-in: stores a secret's fingerprint (the fake keeps no value either). */
+  storeSecret(nickname: string, name: string, value: string): void {
+    const key = nickname.toLowerCase();
+    const entry = this.secrets.get(key) ?? { names: [], prints: [] };
+    const print = fingerprintOf(value);
+    entry.names.push(name);
+    if (print !== undefined) entry.prints.push({ name, ...print });
+    this.secrets.set(key, entry);
+  }
+
+  async storedSecrets(nickname: string, signal?: AbortSignal): Promise<{ names: string[]; prints: NamedFingerprint[] }> {
+    signal?.throwIfAborted();
+    this.calls.push(`secrets ${nickname.toLowerCase()}`);
+    const entry = this.secrets.get(nickname.toLowerCase());
+    return { names: [...(entry?.names ?? [])], prints: [...(entry?.prints ?? [])] };
+  }
+
+  async deploy(nickname: string, code: ServerCode, zip: Uint8Array, secretNames: readonly string[], signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.failDeploy) throw Object.assign(new Error("Lambda is down"), { name: "ServiceException" });
+    this.calls.push(`deploy ${nickname.toLowerCase()}`);
+    this.functions.set(nickname.toLowerCase(), { code, zip, secretNames: [...secretNames] });
+  }
+
+  async remove(nickname: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    this.calls.push(`remove ${nickname.toLowerCase()}`);
+    this.functions.delete(nickname.toLowerCase());
   }
 }

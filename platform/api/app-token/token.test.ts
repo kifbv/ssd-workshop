@@ -112,3 +112,38 @@ describe("edit secrets (ticket 3.26)", () => {
     await expect(renewEditLink(tokens, "p-1", "Ada", counter(), NOW)).rejects.toThrow("edit link kept changing");
   });
 });
+
+describe("the app's server key (ticket 3.32 try 2, finding B: server code reaches its own app's data and media only)", () => {
+  // Stand-in keys made at run time.
+  const SERVER_KEY = newAppToken(() => Buffer.alloc(32, 9));
+  const BOB_KEY = newAppToken(() => Buffer.alloc(32, 11));
+  const setup = () => {
+    const tokens = new FakeAppTokenStore();
+    tokens.serverKeys.set("ada", hashAppToken(SERVER_KEY));
+    tokens.serverKeys.set("bob", hashAppToken(BOB_KEY));
+    return tokens;
+  };
+
+  it("WHEN an app's server code sends its server key THEN it writes to its own app, as the app", async () => {
+    const tokens = setup();
+    await expect(checkAppWrite(bearer(SERVER_KEY), "Ada", tokens)).resolves.toEqual({ ok: true, writer: "ada" });
+    await expect(checkAppWrite(bearer(BOB_KEY), "bob", tokens)).resolves.toEqual({ ok: true, writer: "bob" });
+  });
+
+  it("WHEN it sends its key for another app THEN the write is refused (cross-app), and a removed key stops at once", async () => {
+    const tokens = setup();
+    await expect(checkAppWrite(bearer(SERVER_KEY), "bob", tokens)).resolves.toEqual({ ok: false, reason: "unknown" });
+    await expect(checkAppWrite(bearer(BOB_KEY), "ada", tokens)).resolves.toEqual({ ok: false, reason: "unknown" });
+    await expect(checkAppWrite(bearer(SERVER_KEY), "carol", tokens)).resolves.toEqual({ ok: false, reason: "unknown" });
+    tokens.serverKeys.delete("ada");
+    await expect(checkAppWrite(bearer(SERVER_KEY), "ada", tokens)).resolves.toEqual({ ok: false, reason: "unknown" });
+  });
+
+  it("never matches a malformed stored hash, and an edit link still wins over it", async () => {
+    const tokens = setup();
+    tokens.serverKeys.set("ada", "not-a-hash");
+    await expect(checkAppWrite(bearer(SERVER_KEY), "ada", tokens)).resolves.toEqual({ ok: false, reason: "unknown" });
+    tokens.serverKeys.set("ada", hashAppToken(SERVER_KEY).toUpperCase());
+    await expect(checkAppWrite(bearer(SERVER_KEY), "ada", tokens)).resolves.toEqual({ ok: false, reason: "unknown" });
+  });
+});

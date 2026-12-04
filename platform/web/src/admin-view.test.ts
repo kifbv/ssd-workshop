@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ADMIN_TEXTS, capErrorText } from "../../api/workshop/texts.js";
-import { APP_AI_PATH, appAiText, capsBody, fieldValue, parseSettings, saveResult, settingsResult, stateText, switchResult } from "./admin-view.js";
+import { APP_AI_PATH, appAiText, appServersText, capsBody, fieldValue, parseSettings, saveResult, settingsResult, stateText, switchResult } from "./admin-view.js";
 
-const settings = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: false, appAiEnabled: false };
+const settings = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false };
 
 describe("admin view (ticket 3.12)", () => {
   it("reads the settings only in the API's shape", () => {
@@ -85,5 +85,11 @@ describe("admin view: the switch \"Apps may use AI\" (ticket 3.21)", () => {
     expect(appAiText({ appAiEnabled: false, stopped: false })).toBe(ADMIN_TEXTS.appAiOff);
     expect(appAiText({ appAiEnabled: false, stopped: true })).toBe(ADMIN_TEXTS.appAiOff);
     expect(appAiText({ appAiEnabled: true, stopped: true })).toBe(ADMIN_TEXTS.appAiStopped);
+    // Ticket 3.32 try 2: the server code switch's line.
+    expect(appServersText({ appServersEnabled: true, stopped: false })).toBe(ADMIN_TEXTS.appServersOn);
+    expect(appServersText({ appServersEnabled: false, stopped: true })).toBe(ADMIN_TEXTS.appServersOff);
+    expect(appServersText({ appServersEnabled: true, stopped: true })).toBe(ADMIN_TEXTS.appServersStopped);
+    expect(parseSettings({ ...settings, appServersEnabled: true })?.appServersEnabled).toBe(true);
+    expect(parseSettings({ ...settings, appServersEnabled: "true" })?.appServersEnabled).toBe(false);
   });
 });

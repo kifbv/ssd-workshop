@@ -8,11 +8,20 @@ import { Architecture, Runtime } from "aws-cdk-lib/aws-lambda";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { type ICommandHooks, NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
+import { CfnSchedule } from "aws-cdk-lib/aws-scheduler";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import type { Construct } from "constructs";
 import {
   ACCOUNT,
   ADMIN_FUNCTION_NAME,
+  APP_SCHEDULES_FUNCTION_NAME,
+  APP_SCHEDULES_QUEUE_NAME,
+  APP_SCHEDULES_READ_ATTRIBUTES,
+  APP_SCHEDULES_SCHEDULE_NAME,
+  APP_SCHEDULES_SCHEDULER_ROLE_NAME,
+  APP_SCHEDULES_UPDATE_ATTRIBUTES,
+  APP_SERVER_ROLE_PREFIX,
+  APP_SERVERS_ROUTER_FUNCTION_NAME,
   AI_DLQ_NAME,
   AI_QUEUE_NAME,
   AI_WORKER_FUNCTION_NAME,
@@ -42,6 +51,7 @@ import {
   APP_EDIT_TOKEN_PUT_ATTRIBUTES,
   APP_EDIT_UPDATE_ATTRIBUTES,
   APP_TOKEN_READ_ATTRIBUTES,
+  APP_SERVER_KEY_READ_ATTRIBUTES,
   APP_SECRET_DATE_ATTRIBUTES,
   APP_SECRETS_PARAMETER_PATH,
   ATTRIBUTE_LIMITED_RETURN_VALUES,
@@ -160,6 +170,15 @@ export const APP_AI_MEMORY_MB = 512;
  */
 export const APP_AI_TIMEOUT_SECONDS = 28;
 
+/** Ticket 3.32: the router's paths (any method; platform/api/app-server/router.ts APP_SERVER_ROUTES). */
+export const APP_SERVER_PATHS = ["/api/apps/{nickname}/server", "/api/apps/{nickname}/server/{proxy+}"] as const;
+/** Ticket 3.32: the router waits for the app's 10 s, plus its own work. */
+export const APP_SERVERS_ROUTER_TIMEOUT_SECONDS = 15;
+/** Ticket 3.32: the tick lists the apps and starts their schedules (without waiting for them). */
+export const APP_SCHEDULES_TIMEOUT_SECONDS = 30;
+/** Ticket 3.32: the tick's period, the schedules' shortest. */
+export const APP_SCHEDULES_EXPRESSION = "cron(0/15 * * * ? *)";
+
 /** The protected participant routes (ticket 1.5), all served by one function behind one session check. */
 export const PARTICIPANT_ROUTES = [
   { path: "/api/me", method: HttpMethod.GET },
@@ -177,6 +196,8 @@ export const ADMIN_ROUTES = [
   { path: "/api/admin/resume", method: HttpMethod.POST },
   // Ticket 3.21: the switch "Apps may use AI".
   { path: "/api/admin/app-ai", method: HttpMethod.PUT },
+  // Ticket 3.32 try 2: the switch "Apps may run server code" (off by default).
+  { path: "/api/admin/app-servers", method: HttpMethod.PUT },
 ] as const;
 
 /**
@@ -855,6 +876,8 @@ export class ApiStack extends Stack {
         },
       }),
     );
+    // Ticket 3.32 try 2: the write check also accepts the app's server key (its hash on the app's registry item).
+    appData.addToRolePolicy(appServerKeyRead(this.table));
     // One invoke permission scoped to this API (path parameter route, as for the participant routes).
     const appDataRoutes = this.api.addRoutes({
       path: APP_DATA_PATH,
@@ -880,6 +903,7 @@ export class ApiStack extends Stack {
       });
     appMedia.addToRolePolicy(projectedRead("APP#*", APP_LIVE_READ_ATTRIBUTES));
     appMedia.addToRolePolicy(projectedRead("APPTOKEN#*", APP_TOKEN_READ_ATTRIBUTES));
+    appMedia.addToRolePolicy(appServerKeyRead(this.table));
     appMedia.addToRolePolicy(projectedRead("APPMEDIA#*", APP_MEDIA_READ_ATTRIBUTES));
     appMedia.addToRolePolicy(
       new PolicyStatement({
@@ -926,6 +950,7 @@ export class ApiStack extends Stack {
     const appAi = workshopFunction(this, "AppAi", APP_AI_FUNCTION_NAME, "app-ai.ts", APP_AI_MEMORY_MB, APP_AI_TIMEOUT_SECONDS);
     appAi.addToRolePolicy(projectedRead("APP#*", APP_LIVE_READ_ATTRIBUTES));
     appAi.addToRolePolicy(projectedRead("APPTOKEN#*", APP_TOKEN_READ_ATTRIBUTES));
+    appAi.addToRolePolicy(appServerKeyRead(this.table));
     addSettingsReadRights(appAi, this.table);
     appAi.addToRolePolicy(
       new PolicyStatement({
@@ -1089,11 +1114,108 @@ export class ApiStack extends Stack {
       this.api.addRoutes({ path: route.path, methods: [route.method], integration: secretsIntegration });
     }
 
+    // Ticket 3.32: the router of apps' server code. It invokes only functions named `ssd-workshop-app-server-*` (which the
+    // deployer makes, one per app) and reads edit links' lookup items (projected, as the data API) to tell the app's code
+    // whether the caller holds the edit link. Nothing else: no SSM, no app data, no other function.
+    const router = workshopFunction(this, "AppServers", APP_SERVERS_ROUTER_FUNCTION_NAME, "app-server.ts", 256, APP_SERVERS_ROUTER_TIMEOUT_SECONDS);
+    router.addToRolePolicy(
+      new PolicyStatement({ effect: Effect.ALLOW, actions: ["lambda:InvokeFunction"], resources: [`arn:aws:lambda:${REGION}:${ACCOUNT}:function:${APP_SERVER_ROLE_PREFIX}*`] }),
+    );
+    router.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:GetItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPTOKEN#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_TOKEN_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    // Ticket 3.32 try 2: an app's server key's hash (its registry item, projected), and the admin's switch.
+    router.addToRolePolicy(appServerKeyRead(this.table));
+    addSettingsReadRights(router, this.table);
+    const routerIntegration = new HttpLambdaIntegration("AppServersIntegration", router, { scopePermissionToRoute: false });
+    for (const path of APP_SERVER_PATHS) this.api.addRoutes({ path, methods: [HttpMethod.ANY], integration: routerIntegration });
+
+    // Ticket 3.32: the schedule tick. Every 15 minutes EventBridge Scheduler drops `{"tick": <scheduled time>}` on its
+    // queue (its role may only send there); the tick function lists `APPSERVERS` (projected), moves an app's `lastSlot`
+    // forward (one conditional update) and starts due apps' functions without waiting.
+    const tickQueue = new Queue(this, "AppSchedules", {
+      queueName: APP_SCHEDULES_QUEUE_NAME,
+      encryption: QueueEncryption.SQS_MANAGED,
+      visibilityTimeout: Duration.seconds(APP_SCHEDULES_TIMEOUT_SECONDS + 10),
+      // A tick older than one slot is dropped by the function anyway.
+      retentionPeriod: Duration.minutes(15),
+    });
+    const tick = workshopFunction(this, "AppSchedulesTick", APP_SCHEDULES_FUNCTION_NAME, "app-schedules.ts", 256, APP_SCHEDULES_TIMEOUT_SECONDS);
+    tick.addToRolePolicy(
+      new PolicyStatement({ effect: Effect.ALLOW, actions: ["lambda:InvokeFunction"], resources: [`arn:aws:lambda:${REGION}:${ACCOUNT}:function:${APP_SERVER_ROLE_PREFIX}*`] }),
+    );
+    tick.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:Query"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...APP_SCHEDULES_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    tick.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:UpdateItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...APP_SCHEDULES_UPDATE_ATTRIBUTES] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      }),
+    );
+    // Ticket 3.32 try 2: the admin's switch "Apps may run server code".
+    addSettingsReadRights(tick, this.table);
+    tick.addEventSource(new SqsEventSource(tickQueue, { batchSize: 1, maxConcurrency: 2 }));
+    const tickRole = new Role(this, "AppSchedulesSchedulerRole", {
+      roleName: APP_SCHEDULES_SCHEDULER_ROLE_NAME,
+      assumedBy: new ServicePrincipal("scheduler.amazonaws.com", {
+        conditions: { StringEquals: { "aws:SourceAccount": ACCOUNT, "aws:SourceArn": `arn:aws:scheduler:${REGION}:${ACCOUNT}:schedule-group/default` } },
+      }),
+      description: "Sends the app schedules' tick to its queue every 15 minutes",
+    });
+    tickRole.addToPolicy(new PolicyStatement({ effect: Effect.ALLOW, actions: ["sqs:SendMessage"], resources: [tickQueue.queueArn] }));
+    new CfnSchedule(this, "AppSchedulesTickSchedule", {
+      name: APP_SCHEDULES_SCHEDULE_NAME,
+      description: "SSD Workshop: run apps' schedules (every 15 minutes at most)",
+      scheduleExpression: APP_SCHEDULES_EXPRESSION,
+      flexibleTimeWindow: { mode: "OFF" },
+      state: "ENABLED",
+      target: { arn: tickQueue.queueArn, roleArn: tickRole.roleArn, input: '{"tick":"<aws.scheduler.scheduled-time>"}' },
+    });
+
     new CfnOutput(this, "ApiEndpoint", {
       description: "The API's own endpoint (https://<api id>.execute-api.<region>.amazonaws.com)",
       value: this.api.apiEndpoint,
     });
   }
+}
+
+/**
+ * Ticket 3.32 try 2: the write check's read of an app's server key hash: GetItem in the `APPSERVERS` partition of
+ * `APP_SERVER_KEY_READ_ATTRIBUTES` only (projected), never the schedules' writes.
+ */
+export function appServerKeyRead(table: Table): PolicyStatement {
+  return new PolicyStatement({
+    effect: Effect.ALLOW,
+    actions: ["dynamodb:GetItem"],
+    resources: [table.tableArn],
+    conditions: {
+      "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": [...APP_SERVER_KEY_READ_ATTRIBUTES] },
+      StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+    },
+  });
 }
 
 /**

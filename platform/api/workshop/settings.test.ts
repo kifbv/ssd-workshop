@@ -17,7 +17,7 @@ const VALID = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15 };
 
 describe("workshop settings (ticket 3.2)", () => {
   it("WHEN no admin setting is stored THEN the budget is $10 and change requests are not limited by count (ticket 3.29 criterion 8; was $5 and 5)", () => {
-    expect(DEFAULT_SETTINGS).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: NO_CHANGE_LIMIT, buildsAtOnce: 15, stopped: false, appAiEnabled: false });
+    expect(DEFAULT_SETTINGS).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: NO_CHANGE_LIMIT, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(NO_CHANGE_LIMIT).toBe(0);
     expect(settingsFromItem(undefined)).toMatchObject({ aiBudgetUsd: 10, changeRequestsPerPerson: 0 });
     // No count stops a change: only the dollar budget does.
@@ -46,10 +46,13 @@ describe("workshop settings (ticket 3.2)", () => {
       buildsAtOnce: 3,
       stopped: true,
       appAiEnabled: false,
+      appServersEnabled: false,
     });
     // Ticket 3.21: the switch "Apps may use AI" reads on only from a true boolean.
     expect(settingsFromItem({ appAiEnabled: { BOOL: true } }).appAiEnabled).toBe(true);
     expect(settingsFromItem({ appAiEnabled: { S: "true" } }).appAiEnabled).toBe(false);
+    expect(settingsFromItem({ appServersEnabled: { BOOL: true } }).appServersEnabled).toBe(true);
+    expect(settingsFromItem({ appServersEnabled: { S: "true" } }).appServersEnabled).toBe(false);
     expect(settingsFromItem({ aiBudgetUsd: { N: "51" }, changeRequestsPerPerson: { N: "2.5" }, buildsAtOnce: { N: "0" }, stopped: { S: "true" } })).toEqual(DEFAULT_SETTINGS);
     expect(settingsFromItem({ aiBudgetUsd: { S: "7" }, buildsAtOnce: { N: "x" } })).toEqual(DEFAULT_SETTINGS);
   });

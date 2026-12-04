@@ -235,15 +235,52 @@ export const PARTICIPANT_PROFILE_UPDATE_ATTRIBUTES = ["pk", "sk", "nickname", "s
  * /api/secrets/{name}`). Not the conversation function: a secret's value never reaches a prompt.
  */
 export const SECRETS_FUNCTION_NAME = `${PREFIX}-api-secrets`;
-/** Ticket 3.31: the attribute names the secrets function may put or read in `APPSECRET#*` (the date a secret was set). */
-export const APP_SECRET_DATE_ATTRIBUTES = ["pk", "sk", "setAt"] as const;
+/**
+ * Ticket 3.31: the attribute names the secrets function may put or read in `APPSECRET#*` (the date a secret was set).
+ * Ticket 3.32: plus the value's fingerprint for the deploy check (platform/api/secrets/fingerprint.ts), never the value.
+ */
+export const APP_SECRET_DATE_ATTRIBUTES = ["pk", "sk", "setAt", "bytes", "window", "salt", "hash"] as const;
+/** Ticket 3.32: what the deployer reads in `APPSECRET#*` (Query, projected): the names and fingerprints, never a date. */
+export const DEPLOYER_SECRET_READ_ATTRIBUTES = ["pk", "sk", "bytes", "window", "salt", "hash"] as const;
 /**
  * Ticket 3.31: where apps' secrets live in SSM (SecureString, AWS-managed key `aws/ssm`, standard tier): one parameter per
  * secret at `/ssd-workshop/apps/<lower-cased nickname>/<NAME>` (platform/api/settings.ts APP_SECRETS_PATH).
  */
 export const APP_SECRETS_PARAMETER_PATH = `/${PREFIX}/apps/`;
-/** The role-name start of ticket 3.32's per-app server code roles: the only roles that will read apps' secrets. */
+/**
+ * Ticket 3.32: the name start of each app's server code function, role and log group (`ssd-workshop-app-server-<nick>`,
+ * made by the deployer at app deploy time, not by CloudFormation): the only roles that read apps' secrets, each its own
+ * folder (the access stack's `ssd-workshop-app-server` policy). No workshop resource made by CDK may start with it.
+ */
 export const APP_SERVER_ROLE_PREFIX = `${PREFIX}-app-server-`;
+/** Ticket 3.32: the access stack's managed policy every app server role gets, and the only one the deployer may attach. */
+export const APP_SERVER_POLICY_ARN = `arn:aws:iam::${ACCOUNT}:policy/${PREFIX}-app-server`;
+/** Ticket 3.32: the role tag that names an app server role's app (the policy reads `${aws:PrincipalTag/ssd-workshop-app}`). */
+export const APP_SERVER_APP_TAG = `${PREFIX}-app`;
+/** Ticket 3.32: the router of `/api/apps/{nickname}/server[/...]` (function, role, log group). */
+export const APP_SERVERS_ROUTER_FUNCTION_NAME = `${PREFIX}-api-app-servers`;
+/** Ticket 3.32: the schedule tick: an EventBridge Scheduler schedule every 15 minutes, its queue, role and function. */
+export const APP_SCHEDULES_FUNCTION_NAME = `${PREFIX}-app-schedules`;
+export const APP_SCHEDULES_QUEUE_NAME = `${PREFIX}-app-schedules`;
+export const APP_SCHEDULES_SCHEDULE_NAME = `${PREFIX}-app-schedules-tick`;
+export const APP_SCHEDULES_SCHEDULER_ROLE_NAME = `${PREFIX}-app-schedules-scheduler`;
+/** Ticket 3.32: the approved limits (platform/api/app-server/limits.ts holds the same; a test compares them). */
+export const APP_SERVER_LIMITS = { timeoutSeconds: 10, memoryMb: 256, reservedConcurrency: 2, maxSchedules: 3, tickMinutes: 15, logRetentionDays: 3 } as const;
+/** Ticket 3.32: the attribute names the deployer may update in `APPSERVERS` (the registry item; `lastSlot` is the tick's). */
+export const DEPLOYER_APP_SERVER_ATTRIBUTES = ["pk", "sk", "runtime", "schedules", "deployedAt", "serverKeyHash"] as const;
+/**
+ * Ticket 3.32 try 2: what the deployer reads of the registry item (GetItem, projected): whether it exists and its server
+ * key's hash. And what the write check of the data, media, AI and server routes reads (the app's server key's hash).
+ */
+export const DEPLOYER_APP_SERVER_READ_ATTRIBUTES = ["pk", "sk", "serverKeyHash"] as const;
+export const APP_SERVER_KEY_READ_ATTRIBUTES = ["pk", "sk", "serverKeyHash"] as const;
+/** Ticket 3.32 try 2: the app's server key in its secrets folder (platform/api/settings.ts SERVER_KEY_NAME). */
+export const APP_SERVER_KEY_NAME = "workshop-server";
+/** Ticket 3.32 try 2: the only tag keys an app server role may be created or tagged with (`aws:TagKeys`). */
+export const APP_SERVER_ROLE_TAG_KEYS = ["project", `${PREFIX}-app`] as const;
+/** Ticket 3.32: what the tick reads (Query) and moves (`lastSlot`, UpdateItem) in `APPSERVERS`. */
+export const APP_SCHEDULES_READ_ATTRIBUTES = ["pk", "sk", "schedules"] as const;
+export const APP_SCHEDULES_UPDATE_ATTRIBUTES = ["pk", "sk", "lastSlot"] as const;
 
 /**
  * Lambda function, role and log group of the admin routes (ticket 3.2: `GET` and `PUT /api/admin/settings`; ticket 3.5:
@@ -271,6 +308,9 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
   // Ticket 3.21: the switch "Apps may use AI" and when it last changed.
   "appAiEnabled",
   "appAiChangedAt",
+  // Ticket 3.32 try 2: the switch "Apps may run server code" and when it last changed.
+  "appServersEnabled",
+  "appServersChangedAt",
 ] as const;
 
 /**
@@ -279,7 +319,7 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
  * launcher's queued time limit, `resumedAt`). `readSettings` in platform/api/workshop/store.ts projects exactly these
  * (tested).
  */
-export const SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled"] as const;
+export const SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"] as const;
 
 /**
  * Ticket 3.10: Lambda function, role and log group of the facilitator routes (`/api/facilitator/...`: the dashboard's
@@ -953,6 +993,18 @@ export const WAF_AI_RATE_METHODS = ["POST", "OPTIONS"] as const;
 export const WAF_AI_PATH_SUFFIX = "/ai";
 export const WAF_AI_RATE_BODY_KEY = "too-many-ai-requests";
 export const WAF_AI_RATE_BODY = JSON.stringify({ message: "Too many AI requests from this address. Please wait a few minutes and try again." });
+/**
+ * Ticket 3.32 (Franck's approved limits, follow-up 11): per address, at most WAF_SERVER_RATE_LIMIT requests to apps'
+ * server code (any method under `/api/apps/<nickname>/server`, matched as a path starting with `/api/apps/` that
+ * contains `/server`, after the media rules' transformations) in WAF_RATE_WINDOW_SECONDS (priority 6), then 429 with the
+ * CORS header and its own body. A data key named `server...` is counted too (harmless). One more rule on the existing
+ * web ACL ($1 a month).
+ */
+export const WAF_SERVER_RATE_RULE_NAME = `${PREFIX}-server-rate`;
+export const WAF_SERVER_RATE_LIMIT = 300;
+export const WAF_SERVER_PATH_SEGMENT = "/server";
+export const WAF_SERVER_RATE_BODY_KEY = "too-many-server-requests";
+export const WAF_SERVER_RATE_BODY = JSON.stringify({ message: "Too many requests to this app's server from this address. Please wait a few minutes and try again." });
 /**
  * A blocked request gets 429 with API Gateway's own throttle body, not WAF's default 403: the distribution turns every
  * 403 into the 404 page (ticket 2.5's error response, which CloudFront also applies to WAF's answers), so a block would

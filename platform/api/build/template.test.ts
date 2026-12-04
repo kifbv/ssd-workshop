@@ -898,7 +898,7 @@ describe("the template's contents", () => {
     const cdn = { path: "index.html", kind: "file" as const, bytes: new TextEncoder().encode('<!doctype html><script src="workshop-data.js"></script><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>') };
     const tiles = { path: "app.js", kind: "file" as const, bytes: new TextEncoder().encode('L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png").addTo(map);') };
     expect(checkApp([cdn, tiles]).problems).toEqual([]);
-    expect(agents).toContain("This part will work once the workshop can run server code.");
+    expect(agents).toContain("This part is not available in the workshop yet.");
     expect(agents).toContain("show a friendly message in the page");
   });
 

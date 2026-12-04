@@ -774,3 +774,31 @@ describe("ticket 3.30 (Franck, 2026-12-03): an outside script names an exact ver
     expect(Date.now() - started).toBeLessThan(1000);
   });
 });
+
+describe("ticket 3.32: server code in server/", () => {
+  it("accepts server/index.mjs or server/main.py with helpers and schedules", () => {
+    expect(check(text("server/index.mjs", "export async function handle(request) { return { ok: true }; }"), text("server/util.mjs", "export const x = 1;"), text("server/schedules.json", '[{"name":"refresh","every":60}]')).problems).toEqual([]);
+    expect(check(text("server/main.py", "def handle(request):\n    return {}\n"), text("server/helpers.py", "X = 1\n")).problems).toEqual([]);
+  });
+
+  it("refuses .mjs and .py outside the server folder", () => {
+    for (const path of ["app.mjs", "tools/run.py", "servers/main.py"]) {
+      const result = check(text(path, "x"));
+      expect(result.problems.map((p) => p.file), path).toEqual([path]);
+    }
+  });
+
+  it("refuses a server folder without an entry, with two, or with schedules too often", () => {
+    expect(check(text("server/util.mjs", "")).problems.map((p) => p.reason)).toEqual([expect.stringMatching(/entry file/)]);
+    expect(check(text("server/index.mjs", ""), text("server/main.py", "")).ok).toBe(false);
+    expect(check(text("server/index.mjs", ""), text("server/schedules.json", '[{"name":"x","every":5}]')).problems).toEqual([{ file: "server/schedules.json", reason: expect.stringMatching(/multiple of 15/) }]);
+  });
+
+  it("scans server code for keys like the page's code (secrets come from the environment)", () => {
+    const result = check(text("server/index.mjs", `const apiKey = "${FAKE_KEY}";`));
+    expect(result.ok).toBe(false);
+    expect(result.problems[0]?.file).toBe("server/index.mjs");
+    expect(check(text("server/index.mjs", "const apiKey = process.env.WEATHER_KEY;")).problems).toEqual([]);
+    expect(check(text("server/main.py", 'api_key = os.environ["WEATHER_KEY"]\n')).problems).toEqual([]);
+  });
+});

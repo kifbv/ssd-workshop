@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CACHE_CONTROL, processDeploy, type DeployDeps, type DeployLogEntry } from "../../api/deploy/deploy.js";
-import { FakeAppObjects, FakeCdn, FakeDeployRecords } from "../../api/deploy/fakes.js";
+import { FakeAppObjects, FakeAppServers, FakeCdn, FakeDeployRecords } from "../../api/deploy/fakes.js";
 import { parseAppsArgs, runApps, USAGE, type AppsDeps } from "./command.js";
 
 const DATA_CLIENT = new Uint8Array(readFileSync(fileURLToPath(new URL("../../../templates/basic/workshop-data.js", import.meta.url))));
@@ -43,6 +43,7 @@ function setup(live: string[]) {
     now: () => NOW,
     log: (entry) => logs.push(entry),
     dataClient: DATA_CLIENT,
+    servers: new FakeAppServers(),
   };
   const queue = new FakeDeployQueue();
   const out: string[] = [];

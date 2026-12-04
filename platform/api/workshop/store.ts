@@ -28,6 +28,8 @@ export interface SettingsStore {
   setStopped(stopped: boolean, nowIso: string): Promise<void>;
   /** Ticket 3.21: turns the switch "Apps may use AI" on or off (noting `appAiChangedAt`), creating the item when missing. */
   setAppAi(enabled: boolean, nowIso: string): Promise<void>;
+  /** Ticket 3.32 try 2: turns the switch "Apps may run server code" on or off (noting `appServersChangedAt`). */
+  setAppServers(enabled: boolean, nowIso: string): Promise<void>;
 }
 
 const str = (value: string): AttributeValue => ({ S: value });
@@ -48,7 +50,7 @@ export async function readSettings(client: { send(command: GetItemCommand): Prom
       TableName: tableName,
       Key: key(),
       ConsistentRead: true,
-      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #stopped, #resumedAt, #appAiEnabled",
+      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #stopped, #resumedAt, #appAiEnabled, #appServersEnabled",
       ExpressionAttributeNames: {
         "#aiBudgetUsd": "aiBudgetUsd",
         "#changeRequestsPerPerson": "changeRequestsPerPerson",
@@ -56,6 +58,7 @@ export async function readSettings(client: { send(command: GetItemCommand): Prom
         "#stopped": "stopped",
         "#resumedAt": "resumedAt",
         "#appAiEnabled": "appAiEnabled",
+        "#appServersEnabled": "appServersEnabled",
       },
     }),
   );
@@ -120,6 +123,19 @@ export class DynamoSettingsStore implements SettingsStore {
         Key: key(),
         UpdateExpression: "SET #type = :type, #appAiEnabled = :enabled, #appAiChangedAt = :now, #updatedAt = :now",
         ExpressionAttributeNames: { "#type": "type", "#appAiEnabled": "appAiEnabled", "#appAiChangedAt": "appAiChangedAt", "#updatedAt": "updatedAt" },
+        ExpressionAttributeValues: { ":type": str("settings"), ":enabled": { BOOL: enabled }, ":now": str(nowIso) },
+      }),
+    );
+  }
+
+  async setAppServers(enabled: boolean, nowIso: string): Promise<void> {
+    // One UpdateItem of the switch and its time only; nothing comes back.
+    await this.client.send(
+      new UpdateItemCommand({
+        TableName: this.tableName,
+        Key: key(),
+        UpdateExpression: "SET #type = :type, #appServersEnabled = :enabled, #appServersChangedAt = :now, #updatedAt = :now",
+        ExpressionAttributeNames: { "#type": "type", "#appServersEnabled": "appServersEnabled", "#appServersChangedAt": "appServersChangedAt", "#updatedAt": "updatedAt" },
         ExpressionAttributeValues: { ":type": str("settings"), ":enabled": { BOOL: enabled }, ":now": str(nowIso) },
       }),
     );

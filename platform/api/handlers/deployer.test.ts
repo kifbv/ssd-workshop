@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FakeAppObjects, FakeCdn, FakeDeployRecords } from "../deploy/fakes.js";
+import { FakeAppObjects, FakeAppServers, FakeCdn, FakeDeployRecords } from "../deploy/fakes.js";
 import { DEPLOY_RESERVE_MS, DownloadProblem, TIME_UP_REASON } from "../deploy/deploy.js";
 import { COMMIT, githubTar, gzip } from "../deploy/tar-fixtures.js";
 import { DEPLOY_MAX_RECEIVES } from "../settings.js";
@@ -12,7 +12,7 @@ afterEach(() => {
 function deps(download: () => Promise<Uint8Array>) {
   const records = new FakeDeployRecords();
   records.builds.set("b1", { nickname: "Ada", pushedCommit: COMMIT, status: "building" });
-  return { records, deps: { download, objects: new FakeAppObjects(), cdn: new FakeCdn(), records, now: () => new Date(), log: logEntry, dataClient: new TextEncoder().encode("// the platform's client\n") } };
+  return { records, deps: { download, objects: new FakeAppObjects(), cdn: new FakeCdn(), records, now: () => new Date(), log: logEntry, dataClient: new TextEncoder().encode("// the platform's client\n"), servers: new FakeAppServers() } };
 }
 
 const body = JSON.stringify({ buildId: "b1", nickname: "Ada", commit: COMMIT });

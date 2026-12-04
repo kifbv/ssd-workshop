@@ -505,6 +505,108 @@ drops `xray:PutTraceSegments`; `-deploy-read` denies the deploy role and the Cla
 6. Remove the secret on the page (in-page confirmation), then `npm run participant -- reset <nick>` on a test app with
    a secret: it prints "Deleted 1 secret (values in SSM and their dates)." and `describe-parameters` finds nothing.
 
+## Server code per app (ticket 3.32)
+
+```mermaid
+flowchart LR
+  page[App page, sandboxed] -->|/api/apps/nick/server/...| router[ssd-workshop-api-app-servers]
+  router -->|Invoke, plain request| fn[ssd-workshop-app-server-nick]
+  sched[EventBridge Scheduler, every 15 min] -->|tick| q[(SQS ssd-workshop-app-schedules)] --> tick[ssd-workshop-app-schedules]
+  tick -->|Invoke Event, due schedules only| fn
+  fn -->|GetParameters, own folder only| ssm[(SSM /ssd-workshop/apps/nick/*)]
+  fn -->|open internet| api[Outside services]
+  fn -->|own data and media, Bearer server key| dataapi[/api/apps/nick/data, /media]
+  deployer[ssd-workshop-apps-deployer] -->|registry item and server key first, then role, log group, function| fn
+```
+
+### Before merging (Franck)
+
+Apply the access stack first (`infra/access/access-stack.yaml`; the note for this ticket has the details): the boundary
+gains `AppServerFunctions`, `AppServerRoles` and `AppServerSecrets` and the new policy `ssd-workshop-app-server`.
+Merged before that, apps without server code still deploy (the one Lambda call without a registry item, a
+`DeleteFunction` that catches leftovers, ignores AccessDenied), but the first app with a `server/` folder fails its
+deploy with AccessDenied, the router answers 404 and the tick logs `"outcome":"error"`. Server code stays off
+(admin switch "Apps may run server code", off by default) until Franck turns it on after 3.33 merges; before that,
+check `aws lambda get-account-settings --region eu-central-1`: `AccountLimit.UnreservedConcurrentExecutions` must stay
+at least 100 after 2 reserved per app (about 60 for 30 apps), so the account limit must be at least 160.
+
+### Live check (after the deploy and the access stack)
+
+Criterion 1, the role reaches only its own app. As Franck (`AWS_PROFILE=franck`), on a test app `<nick>` whose
+build has a `server/` folder and a secret `TEST_KEY` set on the page, and a second test app `<other>` with one too:
+
+1. The role: `aws iam get-role --role-name ssd-workshop-app-server-<nick> --query 'Role.[Path,PermissionsBoundary.PermissionsBoundaryArn,Tags]'`
+   gives `/ssd-workshop/`, the `ssd-workshop-boundary` ARN and the tags `project=ssd-workshop`,
+   `ssd-workshop-app=<nick>`; `aws iam list-attached-role-policies --role-name ssd-workshop-app-server-<nick>` lists
+   only `ssd-workshop-app-server`; `aws iam list-role-policies` lists none.
+2. A probe with the role's own rights: save this as `probe.mjs` (it prints outcomes only, never a value), zip it, put
+   it on the test app's function and invoke it:
+
+   ```js
+   import { SSMClient, GetParametersCommand } from "@aws-sdk/client-ssm";
+   import { DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
+   import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
+   const tryIt = async (f) => { try { const out = await f(); return out.Parameters ? `read ${out.Parameters.length}` : "ok"; } catch (e) { return e.name; } };
+   export async function handler() {
+     const ssm = new SSMClient({});
+     const read = (nick) => tryIt(() => ssm.send(new GetParametersCommand({ Names: [`/ssd-workshop/apps/${nick}/TEST_KEY`] })));
+     return {
+       own: await read(process.env.WORKSHOP_APP),
+       other: await read(process.env.OTHER),
+       table: await tryIt(() => new DynamoDBClient({}).send(new GetItemCommand({ TableName: "ssd-workshop-data", Key: { pk: { S: `APP#${process.env.WORKSHOP_APP}` }, sk: { S: "APP" } } }))),
+       files: await tryIt(() => new S3Client({}).send(new ListObjectsV2Command({ Bucket: process.env.BUCKET, MaxKeys: 1 }))),
+     };
+   }
+   ```
+
+   ```sh
+   F=ssd-workshop-app-server-<nick>
+   zip probe.zip probe.mjs
+   aws lambda update-function-code --region eu-central-1 --function-name $F --zip-file fileb://probe.zip
+   aws lambda wait function-updated --region eu-central-1 --function-name $F
+   aws lambda update-function-configuration --region eu-central-1 --function-name $F --handler probe.handler \
+     --environment "Variables={WORKSHOP_APP=<nick>,OTHER=<other>,BUCKET=ssd-workshop-apps-<account id>}"
+   aws lambda wait function-updated --region eu-central-1 --function-name $F
+   aws lambda invoke --region eu-central-1 --function-name $F /dev/stdout
+   # expect: {"own":"read 1","other":"AccessDeniedException","table":"AccessDeniedException","files":"AccessDenied"}
+   ```
+
+   Then build the test app again from step 4 (or `aws lambda delete-function --function-name $F` and deploy it
+   again): the deployer puts the app's own code, handler and environment back.
+3. The page's way in: `curl -sS -i https://workshop.rankly.games/api/apps/<nick>/server/` answers the app's own
+   answer with `access-control-allow-origin: *`; `curl -sS -i https://workshop.rankly.games/api/apps/<nobody>/server/`
+   answers 404 "This app has no server code."
+4. Logs: `aws logs filter-log-events --log-group-name ssd-workshop-app-server-<nick> --filter-pattern '"<a few
+   characters of TEST_KEY's value>"'` finds nothing (the wrapper writes `[secret TEST_KEY]` instead), and the router's
+   log group `/aws/lambda/ssd-workshop-api-app-servers` holds only method, outcome, status and duration.
+5. Schedules (criterion 3): with `server/schedules.json` `[{"name":"tick","every":15}]`, the tick's log group
+   `/aws/lambda/ssd-workshop-app-schedules` shows `"outcome":"ran"` with `"started":1` every quarter hour, and the
+   app's own log group one run per quarter hour, never two.
+
+Ticket 3.32 try 2 (as Franck unless said otherwise):
+
+6. The switch: with "Apps may run server code" off on the facilitator page, `curl -sS -i
+   https://workshop.rankly.games/api/apps/<nick>/server/` answers 503 "Server code is not switched on in the workshop
+   yet." and the tick logs `"outcome":"off"`; switched on, step 3's answer comes back.
+7. Answer headers: `curl -sS -D - -o /dev/null https://workshop.rankly.games/api/apps/<nick>/server/` shows
+   `x-content-type-options: nosniff` and `content-security-policy: sandbox; default-src 'none'`; a test app whose
+   `handle` answers `{ headers: { "content-type": "text/html" }, body: "<b>x</b>" }` is served as
+   `application/octet-stream`.
+8. The server key: `aws ssm describe-parameters --region eu-central-1 --parameter-filters
+   Key=Name,Values=/ssd-workshop/apps/<nick>/workshop-server --query 'Parameters[].Type'` gives `SecureString`; a test
+   app whose `handle(request, workshop)` calls `await workshop.data.set("server-check", { ok: true })` makes
+   `curl -sS https://workshop.rankly.games/api/apps/<nick>/data/server-check` answer `{"ok":true}`; the same call
+   against `<other>`'s data (a test change of `WORKSHOP_APP` in the function's environment) answers "This link is view
+   only." (401), and the probe of step 2 still gets `AccessDeniedException` on `<other>`'s `TEST_KEY`.
+9. Logs closed to sessions: from a session (Claude user), `aws logs filter-log-events --log-group-name
+   ssd-workshop-app-server-<nick> --region eu-central-1` answers AccessDenied, while the same on
+   `/aws/lambda/ssd-workshop-api-app-servers` works. A `handle` that throws `new Error("<made-up value>")` gives the
+   page 500 "The app's server code failed." and the app's log only "The app's server code failed: Error".
+10. Cleanup: `npm run participant -- reset <nick>` prints "Deleted its server code (function, registry item, role,
+    log group)." and then `aws lambda get-function --function-name ssd-workshop-app-server-<nick>`, `aws iam get-role
+    --role-name ssd-workshop-app-server-<nick>` and `aws logs describe-log-groups --log-group-name-prefix
+    ssd-workshop-app-server-<nick>` find nothing, and `describe-parameters` finds no `workshop-server` parameter.
+
 ## Check after the libraries and looks deploy (ticket 3.30)
 
 CloudFront gets a new apps headers policy, `ssd-workshop-apps-v4` (v3 stays, retained: Franck may delete it after the

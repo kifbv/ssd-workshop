@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, describe, expect, it } from "vitest";
-import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
+import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, SERVER_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
 import type { WebFetchMiss } from "./agent.js";
 
 const ws = mkdtempSync(join(tmpdir(), "ssd-agent-test-"));
@@ -305,7 +305,7 @@ describe("the agent's settings (criterion 2)", () => {
   it("ticket 3.30: both prompts and AGENTS.md carry the Look rule (exactly as written, pictures found or drawn, readable text, nothing without a Look), CDN libraries and the note for keyed parts", () => {
     const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
     for (const text of [agents, LOOK_GUIDANCE]) {
-      for (const phrase of ["## Look", "exactly as written", "page/summary/", "originalimage", "4.5:1", "Google Fonts", 'type="module"', "This part will work once the workshop can run server code."]) {
+      for (const phrase of ["## Look", "exactly as written", "page/summary/", "originalimage", "4.5:1", "Google Fonts", 'type="module"', "This part is not available in the workshop yet."]) {
         expect(text.replace(/`/g, ""), phrase).toContain(phrase.replace(/`/g, ""));
       }
       expect(text).toMatch(/restyle every screen/);
@@ -318,6 +318,21 @@ describe("the agent's settings (criterion 2)", () => {
       // Last, after the AI guidance (new prompt lines go after the WebFetch lines, 3.25).
       expect(prompt.indexOf(LOOK_GUIDANCE)).toBeGreaterThan(prompt.indexOf(AI_GUIDANCE));
     }
+  });
+
+  it("ticket 3.32: both prompts and AGENTS.md carry the server code rule (one handler, secrets by name only, workshopData.server, limits, schedules)", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    for (const text of [agents, SERVER_GUIDANCE]) {
+      for (const phrase of ["server/index.mjs", "server/main.py", "handle(request)", "process.env", "workshopData.server(", "401 (never 403)", "server/schedules.json", "multiple of 15 from 15 to 1440", "never write a key's value in any file", "SCHEDULE", "handle(request, workshop)", "workshop.data.set(key, value)", "workshop.media.upload(", "request.editor before"]) {
+        expect(text.replace(/`/g, ""), phrase).toContain(phrase);
+      }
+    }
+    for (const prompt of [buildPrompt(ws), changePrompt(ws, { number: 1, whatChanges: ["x"] })]) {
+      expect(prompt).toContain(SERVER_GUIDANCE);
+      expect(prompt.indexOf(SERVER_GUIDANCE)).toBeGreaterThan(prompt.indexOf(LOOK_GUIDANCE));
+    }
+    // The rule's own example passes the deploy check's key rules (no key-like name given a value).
+    expect(agents).toContain('"x-weather-key": process.env.WEATHER_KEY');
   });
 
   it("ticket 3.25 try 2: both AGENTS.md and the guidance say workshop-data.js is index.html's first script, as the template has it and the deploy check requires", () => {

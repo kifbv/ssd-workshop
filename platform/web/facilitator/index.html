@@ -56,6 +56,13 @@
             <p id="message-app-ai" class="message" role="status" aria-live="polite"></p>
           </div>
 
+          <!-- Ticket 3.32 try 2: apps' server code and schedules, off by default (turned on after ticket 3.33's cap). -->
+          <div id="admin-app-servers-box" class="admin-app-ai">
+            <label for="app-servers-switch"><input id="app-servers-switch" type="checkbox" /> Apps may run server code</label>
+            <p id="app-servers-state" class="workshop-state" role="status" aria-live="polite"></p>
+            <p id="message-app-servers" class="message" role="status" aria-live="polite"></p>
+          </div>
+
           <form id="caps-form" class="caps" novalidate>
             <h4>Caps</h4>
             <div class="cap">

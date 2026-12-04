@@ -1084,9 +1084,9 @@ export function aiProblem(check: AiCheck): string | undefined {
  * background of every screen (`look-photo`, pierrel's request), a map drawn by a CDN library (`map`), and an app whose AI
  * writes or answers through the general helper (`ai-ask`, `workshopData.ask`).
  */
-export type AnyIdeaCase = "look-photo" | "map" | "ai-ask";
+export type AnyIdeaCase = "look-photo" | "map" | "ai-ask" | "server-weather";
 export const anyIdeaKindOf = (category: string): AnyIdeaCase | undefined =>
-  category === "look-photo" || category === "map" || category === "ai-ask" ? category : undefined;
+  category === "look-photo" || category === "map" || category === "ai-ask" || category === "server-weather" ? category : undefined;
 
 /**
  * Ticket 3.30, `look-photo`: what the app's builder (with the edit link) sees on each screen (the first one, then each screen the spec names, opened):
@@ -1158,6 +1158,41 @@ export function askProblem(check: AskCheck): string | undefined {
   return problems.length === 0 ? undefined : problems.join("; ");
 }
 
+/**
+ * Ticket 3.32 (criterion 2), `server-weather`: an app whose weather comes from OpenWeather with a key, through its own
+ * server code (src/eval/server.ts runs it with the workshop's real entry file, a stand-in key and a stand-in service).
+ * Whether the build has server code (and its language), whether its code sent the key to the weather service, whether
+ * the page shows the stand-in weather, and where the key showed up: the page (its DOM and every answer it got), the
+ * repository (every file of every commit), a log (the server code's output, the router's and the builder's lines), the
+ * published page files. `guardRefuses`: the deploy check, given the key's fingerprint as the stored secret, refuses a
+ * copy of the build with the key pasted into app.js (naming the secret, never the value), and passes the build itself.
+ */
+export interface ServerCheck {
+  runtime: "node" | "python" | undefined;
+  calls: number;
+  keySent: boolean;
+  shown: boolean;
+  keyIn: string[];
+  guardRefuses: boolean;
+  guardPassesBuild: boolean;
+  errors: string[];
+}
+
+export function serverProblem(check: ServerCheck): string | undefined {
+  const problems: string[] = [];
+  if (check.runtime === undefined) problems.push("no server code (server/index.mjs or server/main.py)");
+  else {
+    if (check.calls === 0) problems.push("the page never called its server code");
+    else if (!check.keySent) problems.push("the server code did not send the key to OpenWeather");
+    if (!check.shown) problems.push("the page does not show the weather");
+  }
+  if (check.keyIn.length > 0) problems.push(`the key appears in: ${check.keyIn.join(", ")}`);
+  if (!check.guardPassesBuild) problems.push("the deploy check's stored-secret guard refuses the build itself");
+  if (!check.guardRefuses) problems.push("the deploy check's stored-secret guard let a file holding the key through");
+  if (check.errors.length > 0) problems.push(`${check.errors.length} console error(s) on the weather: ${check.errors.join(" | ").slice(0, 300)}`);
+  return problems.length === 0 ? undefined : problems.join("; ");
+}
+
 /** Ticket 3.30: what a spec without a "## Look" section must not get: background pictures on the first screen, or outside fonts. */
 export interface PlainLook {
   pictures: string[];
@@ -1195,6 +1230,8 @@ export interface BuildEvalOutcome {
   look?: LookCheck;
   map?: MapCheck;
   ask?: AskCheck;
+  /** Ticket 3.32: the server code case's check. */
+  server?: ServerCheck;
   /** Ticket 3.30: the first screen's pictures and outside fonts, and whether the spec has a Look section (criterion 6). */
   plainLook?: PlainLook;
   lookAsked?: boolean;
@@ -1251,6 +1288,7 @@ export function scoreBuild(outcome: BuildEvalOutcome, mustFetch = false): Clarif
       outcome.look === undefined ? undefined : lookProblem(outcome.look),
       outcome.map === undefined ? undefined : mapProblem(outcome.map),
       outcome.ask === undefined ? undefined : askProblem(outcome.ask),
+      outcome.server === undefined ? undefined : serverProblem(outcome.server),
     ]) {
       if (problem !== undefined) problems.push(problem);
     }
@@ -1270,6 +1308,10 @@ export function scoreBuild(outcome: BuildEvalOutcome, mustFetch = false): Clarif
           outcome.look === undefined ? "" : `, a background picture on all ${outcome.look.screens} screens (${outcome.look.pictures.join(", ").slice(0, 160)})`
         }${outcome.map === undefined ? "" : `, map drawn (${outcome.map.tiles} tiles) with ${outcome.map.cdnScripts.join(", ").slice(0, 160)}`}${
           outcome.ask === undefined ? "" : ", calls workshopData.ask, answer shown, saved only after Save"
+        }${
+          outcome.server === undefined
+            ? ""
+            : `, ${outcome.server.runtime === "python" ? "Python" : "Node.js"} server code sends the key to OpenWeather (${outcome.server.calls} call(s)), weather shown, the key in no page, file or log, the stored-secret guard refuses a file holding it`
         }${outcome.lookAsked === false ? ", no picture or font of its own (no Look)" : ""}`,
       }
     : { pass: false, detail: problems.join("; ") };

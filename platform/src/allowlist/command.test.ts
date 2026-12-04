@@ -8,7 +8,8 @@ import { FakeAppTokenStore } from "../../api/app-token/fakes.js";
 import { hashAppToken } from "../../api/app-token/token.js";
 import { appSecretsPk } from "../../api/keys.js";
 import { appSecretFolder, appSecretParameter } from "../../api/settings.js";
-import { deleteAppSecrets, type AppSecretDates, type AppSecretValues } from "../participant/app-secrets.js";
+import type { AppSecretDates, AppSecretValues } from "../participant/app-secrets.js";
+import { deleteAppSecretsAndServer, type AppServerParts } from "../participant/app-server.js";
 import { findRepoRoot, runAllowlist, type CommandDeps } from "./command.js";
 import type { GroupRole } from "./logic.js";
 import type { AllowListInput, AllowListStore, RemoveResult } from "./store.js";
@@ -62,11 +63,20 @@ class FakeStore implements AllowListStore {
     },
   };
 
+  /** Ticket 3.32 try 2: apps' server code parts (function, registry, role, log group); removal runs the shared delete. */
+  readonly servers = new Set<string>();
+  readonly serverParts: AppServerParts = {
+    deleteFunction: async (name) => this.servers.delete(`function ${name}`),
+    deleteRegistry: async (nickname) => this.servers.delete(`registry ${nickname.toLowerCase()}`),
+    deleteRole: async (name) => this.servers.delete(`role ${name}`),
+    deleteLogGroup: async (name) => this.servers.delete(`logs ${name}`),
+  };
+
   async remove(email: string): Promise<RemoveResult> {
     const participantId = this.items.get(email)?.participantId;
     const nickname = participantId === undefined ? undefined : this.nicknames.get(participantId);
     const editLinkDeleted = nickname === undefined ? false : await this.tokens.deleteEditLink(nickname);
-    const secretsDeleted = nickname === undefined ? 0 : (await deleteAppSecrets(nickname, this.secretValues, this.secretDateStore)).size;
+    const secretsDeleted = nickname === undefined ? 0 : await deleteAppSecretsAndServer(nickname, this.secretValues, this.secretDateStore, this.serverParts);
     return { removed: this.items.delete(email), editLinkDeleted, secretsDeleted };
   }
 }
@@ -408,6 +418,9 @@ describe("allowlist remove (ticket 3.1)", () => {
       for (const name of names) store.parameters.set(appSecretParameter(nickname, name), valueOf(`${nickname}${name}`));
       store.secretDates.set(appSecretsPk(nickname), new Set(names.map((name) => `SECRET#${name}`)));
     }
+    for (const who of ["ada", "bob"]) for (const part of ["function", "role"]) store.servers.add(`${part} ssd-workshop-app-server-${who}`);
+    store.servers.add("registry ada");
+    store.servers.add("logs ssd-workshop-app-server-ada");
     // A date whose value is already gone still goes.
     store.secretDates.get(appSecretsPk("Ada"))?.add("SECRET#OLD_KEY");
     // Without --yes nothing is deleted.
@@ -420,6 +433,8 @@ describe("allowlist remove (ticket 3.1)", () => {
     expect([...store.parameters.keys()]).toEqual([appSecretParameter("Bob", "WEATHER_KEY")]);
     expect(store.secretDates.get(appSecretsPk("Ada"))?.size).toBe(0);
     expect([...(store.secretDates.get(appSecretsPk("Bob")) ?? [])]).toEqual(["SECRET#WEATHER_KEY"]);
+    // Ticket 3.32 try 2 (finding E): her app's server code goes too, Bob's stays.
+    expect([...store.servers]).toEqual(["function ssd-workshop-app-server-bob", "role ssd-workshop-app-server-bob"]);
     const text = output();
     for (const secret of ["@", "p-ada-1", valueOf("AdaWEATHER_KEY"), valueOf("AdaMAP_TOKEN"), valueOf("BobWEATHER_KEY")]) expect(text, secret).not.toContain(secret);
   });

@@ -199,6 +199,15 @@ export const appSecretsPk = (nickname: string): string => `APPSECRET#${checkId("
 export const appSecretKey = (nickname: string, name: string): ItemKey => ({ pk: appSecretsPk(nickname), sk: `${APP_SECRET_PREFIX}${checkId("secret name", name)}` });
 
 /**
+ * Ticket 3.32: the apps that have server code, one item each: `APPSERVERS` / `<lower-cased nickname>` (runtime, schedules,
+ * the last schedule slot run). One partition, so the schedule tick lists them with one Query; only the deployer writes
+ * the item and only the tick moves `lastSlot`. `APP#*` and `APPSECRET#*` never match it (no `#` right after `APP`, and
+ * the letter after `APPSE` differs).
+ */
+export const APP_SERVERS_PK = "APPSERVERS";
+export const appServerKey = (nickname: string): ItemKey => ({ pk: APP_SERVERS_PK, sk: checkId("nickname", nickname).toLowerCase() });
+
+/**
  * The workshop's settings (ticket 3.2): one item, `SETTINGS` / `SETTINGS`, holding the admin's caps and the global
  * Stop. Its own partition, so only a role granted `SETTINGS` (the admin function's) may write it.
  */

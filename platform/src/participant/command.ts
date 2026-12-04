@@ -23,6 +23,7 @@ import {
 } from "../conversation/command.js";
 import type { ParticipantResetStore } from "./store.js";
 import { deleteAppSecrets, type AppSecretValues } from "./app-secrets.js";
+import { deleteAppServer, describeAppServer, type AppServerParts } from "./app-server.js";
 
 export const USAGE = `Usage: npm run participant -- reset <nickname> [--yes]
 
@@ -30,13 +31,16 @@ export const USAGE = `Usage: npm run participant -- reset <nickname> [--yes]
   reset <nickname> --yes   start the participant's workshop over: delete their messages, the AI's replies and
                            every spec version, send them back to step 1 (Clarify), end their sign-ins to save
                            in apps (app write tokens), and delete their app's data, its photos and recordings,
-                           its secrets (SSM parameters), its live marker and its GitHub repository
+                           its secrets (SSM parameters), its server code (function, role, log group), its live
+                           marker and its GitHub repository
 
 Kept: the allow-list entry, the nickname, sessions, AI usage totals and build records. The app's published
 files stay online until the next build's deploy replaces them. It refuses while a build is queued, building
 or deploying, or while the AI is answering. A run that stopped part way finishes on the next run.
 
-Runs with your own AWS credentials (AWS_PROFILE); reads the GitHub App's key from the secret ssd-workshop-github.`;
+Runs with your own AWS credentials (AWS_PROFILE): besides the table, SSM, S3 and CloudFront it needs
+lambda:DeleteFunction, iam:ListAttachedRolePolicies, iam:DetachRolePolicy, iam:DeleteRole and logs:DeleteLogGroup
+on ssd-workshop-app-server-<nickname>; reads the GitHub App's key from the secret ssd-workshop-github.`;
 
 /** Ticket 3.18: the app's photos and recordings in the media bucket, and CloudFront's copies of them. */
 export interface AppMediaFiles {
@@ -58,6 +62,8 @@ export interface ParticipantDeps {
   createMediaFiles: () => AppMediaFiles;
   /** Ticket 3.31: SSM Parameter Store; called with createStore. */
   createAppSecrets: () => AppSecretValues;
+  /** Ticket 3.32 try 2: the app's server code (function, registry item, role, log group). */
+  createAppServer: () => AppServerParts;
   /** Reads the GitHub App's secret and mints the administration token; called before anything changes. */
   openGitHub: () => Promise<RepositoryAdmin>;
   now: () => Date;
@@ -106,7 +112,7 @@ function describeSecrets(count: number): string {
   return count === 0 ? "no secrets" : plural(count, "secret", "secrets");
 }
 
-async function reset(command: ResetCommand, deps: ParticipantDeps, store: ParticipantResetStore, media: AppMediaFiles, secrets: AppSecretValues): Promise<number> {
+async function reset(command: ResetCommand, deps: ParticipantDeps, store: ParticipantResetStore, media: AppMediaFiles, secrets: AppSecretValues, server: AppServerParts): Promise<number> {
   const { nickname } = command;
   const participantId = await store.findParticipantId(nickname);
   if (participantId === undefined) {
@@ -206,6 +212,9 @@ async function reset(command: ResetCommand, deps: ParticipantDeps, store: Partic
   const removed = await github.remove(nickname);
   deps.out(removed ? `Repository ${repository} deleted.` : `Repository ${repository} was already gone.`);
   deps.out(KEPT);
+  // Ticket 3.32 try 2 (finding E): the app's server code goes too (function, registry item and with it the server key,
+  // role, log group, which may hold its visitors' data), after its secrets.
+  deps.out(`Deleted ${describeAppServer(await deleteAppServer(nickname, server))}.`);
   deps.out("The app's published files stay online until the next build's deploy replaces them.");
   deps.out(`${nickname} sees step 1 after reloading the page; the next approved spec builds into a new repository.`);
   return 0;
@@ -218,7 +227,7 @@ export async function runParticipant(args: readonly string[], deps: ParticipantD
     return 1;
   }
   try {
-    return await reset(parsed, deps, deps.createStore(), deps.createMediaFiles(), deps.createAppSecrets());
+    return await reset(parsed, deps, deps.createStore(), deps.createMediaFiles(), deps.createAppSecrets(), deps.createAppServer());
   } catch (error) {
     // A GitHubProblem's message is written to be shown (step and status, or what to load in the secret).
     const reason = error instanceof GitHubProblem ? `${errorName(error)}: ${error.message.replace(/\.$/, "")}` : errorName(error);

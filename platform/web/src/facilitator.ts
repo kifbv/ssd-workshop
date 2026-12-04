@@ -27,11 +27,13 @@ import {
 } from "./dashboard-view.js";
 import {
   APP_AI_PATH,
+  APP_SERVERS_PATH,
   CAP_FIELDS,
   RESUME_PATH,
   SETTINGS_PATH,
   STOP_PATH,
   appAiText,
+  appServersText,
   capsBody,
   fieldValue,
   saveResult,
@@ -516,6 +518,7 @@ async function loadAdmin(): Promise<void> {
   fillCaps(result.settings);
   showStopped(result.settings.stopped);
   showAppAi(result.settings.appAiEnabled);
+  showAppServers(result.settings.appServersEnabled);
   adminState = "shown";
   byId("admin").hidden = false;
 }
@@ -556,6 +559,7 @@ async function saveCaps(): Promise<void> {
   fillCaps(result.settings);
   showStopped(result.settings.stopped);
   showAppAi(result.settings.appAiEnabled);
+  showAppServers(result.settings.appServersEnabled);
   say("message-caps", result.message, "info");
 }
 
@@ -603,6 +607,47 @@ async function switchAppAi(): Promise<void> {
   }
 }
 
+// ---- Ticket 3.32 try 2: the switch "Apps may run server code" (same flow as "Apps may use AI"). ----
+
+let knownAppServers = false;
+let switchingAppServers = false;
+
+function showAppServers(enabled: boolean): void {
+  knownAppServers = enabled;
+  byId<HTMLInputElement>("app-servers-switch").checked = enabled;
+  byId("app-servers-state").textContent = appServersText({ appServersEnabled: enabled, stopped: knownStopped ?? false });
+}
+
+async function switchAppServers(): Promise<void> {
+  const box = byId<HTMLInputElement>("app-servers-switch");
+  const wanted = box.checked;
+  if (switchingAppServers) {
+    box.checked = !wanted;
+    return;
+  }
+  switchingAppServers = true;
+  box.disabled = true;
+  byId("message-app-servers").textContent = "";
+  try {
+    const result = switchResult(await call("PUT", APP_SERVERS_PATH, { enabled: wanted }));
+    if (result.kind === "signed-out") return goToSignIn();
+    if (result.kind === "not-admin") return hideAdmin("denied");
+    if (result.kind === "switched") {
+      showStopped(result.settings.stopped);
+      showAppServers(result.settings.appServersEnabled);
+      return;
+    }
+    const reread = settingsResult(await call("GET", SETTINGS_PATH));
+    if (reread.kind === "signed-out") return goToSignIn();
+    if (reread.kind === "not-admin") return hideAdmin("denied");
+    showAppServers(reread.kind === "settings" ? reread.settings.appServersEnabled : knownAppServers);
+    say("message-app-servers", ADMIN_TEXTS.appAiFailed, "error");
+  } finally {
+    box.disabled = false;
+    switchingAppServers = false;
+  }
+}
+
 /** Shows the Stop state: Stop (or its confirmation) while running, Resume while stopped; the banner follows. */
 function showStopped(stopped: boolean): void {
   knownStopped = stopped;
@@ -617,6 +662,7 @@ function showStopped(stopped: boolean): void {
   renderStoppedBanner(stopped);
   // The AI switch's line says when the Stop holds the AI tasks off (ticket 3.21).
   byId("app-ai-state").textContent = appAiText({ appAiEnabled: knownAppAi, stopped });
+  byId("app-servers-state").textContent = appServersText({ appServersEnabled: knownAppServers, stopped });
 }
 
 function askToStop(): void {
@@ -673,6 +719,7 @@ byId("stop-cancel").addEventListener("click", cancelStop);
 byId<HTMLButtonElement>("stop-yes").addEventListener("click", () => void switchWorkshop("stop", byId<HTMLButtonElement>("stop-yes")));
 byId<HTMLButtonElement>("resume-button").addEventListener("click", () => void switchWorkshop("resume", byId<HTMLButtonElement>("resume-button")));
 byId<HTMLInputElement>("app-ai-switch").addEventListener("change", () => void switchAppAi());
+byId<HTMLInputElement>("app-servers-switch").addEventListener("change", () => void switchAppServers());
 byId<HTMLFormElement>("caps-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void saveCaps();

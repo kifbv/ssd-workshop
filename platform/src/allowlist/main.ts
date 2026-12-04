@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { SSMClient } from "@aws-sdk/client-ssm";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
-import { deleteAppSecrets, ssmAppSecrets } from "../participant/app-secrets.js";
+import { CloudWatchLogsClient } from "@aws-sdk/client-cloudwatch-logs";
+import { IAMClient } from "@aws-sdk/client-iam";
+import { LambdaClient } from "@aws-sdk/client-lambda";
+import { ssmAppSecrets } from "../participant/app-secrets.js";
+import { awsAppServerParts, deleteAppSecretsAndServer } from "../participant/app-server.js";
 import { DynamoParticipantResetStore } from "../participant/store.js";
 import { proxyFromEnv } from "../smoke/logic.js";
 import { findRepoRoot, runAllowlist } from "./command.js";
@@ -27,9 +31,15 @@ runAllowlist(process.argv.slice(2), {
   repoRoot: findRepoRoot(dirname(fileURLToPath(import.meta.url))),
   createStore: () => {
     const dynamo = new DynamoDBClient(clientConfig);
-    // Ticket 3.31: removing a person deletes their app's secrets with the code `participant reset` runs.
-    const appSecrets = async (nickname: string) =>
-      (await deleteAppSecrets(nickname, ssmAppSecrets(new SSMClient(clientConfig)), new DynamoParticipantResetStore(dynamo, TABLE_NAME))).size;
+    // Ticket 3.31: removing a person deletes their app's secrets with the code `participant reset` runs; ticket 3.32 try 2:
+    // and its server code (function, registry item, role, log group).
+    const appSecrets = (nickname: string) =>
+      deleteAppSecretsAndServer(
+        nickname,
+        ssmAppSecrets(new SSMClient(clientConfig)),
+        new DynamoParticipantResetStore(dynamo, TABLE_NAME),
+        awsAppServerParts({ lambda: new LambdaClient(clientConfig), table: dynamo, iam: new IAMClient(clientConfig), logs: new CloudWatchLogsClient(clientConfig) }, TABLE_NAME),
+      );
     return new DynamoAllowListStore(dynamo, TABLE_NAME, undefined, undefined, appSecrets);
   },
   out: (line) => console.log(line),

@@ -117,6 +117,12 @@ import {
   PARTICIPANT_FUNCTION_NAME,
   SECRETS_FUNCTION_NAME,
   APP_SECRET_DATE_ATTRIBUTES,
+  APP_SERVERS_ROUTER_FUNCTION_NAME,
+  APP_SCHEDULES_FUNCTION_NAME,
+  APP_SERVER_APP_TAG,
+  APP_SERVER_LIMITS,
+  APP_SERVER_POLICY_ARN,
+  APP_SERVER_ROLE_PREFIX,
   CONVERSATION_FUNCTION_NAME,
   AI_WORKER_FUNCTION_NAME,
   APP_DATA_FUNCTION_NAME,
@@ -1076,6 +1082,7 @@ describe("api stack: HTTP API and health function (ticket 1.1 criteria 1, 2, 3)"
       "POST /api/admin/stop",
       "POST /api/admin/resume",
       "PUT /api/admin/app-ai",
+      "PUT /api/admin/app-servers",
       "POST /api/conversation/messages",
       "GET /api/conversation/messages/{id}",
       "GET /api/conversation",
@@ -1102,13 +1109,16 @@ describe("api stack: HTTP API and health function (ticket 1.1 criteria 1, 2, 3)"
       "GET /api/secrets",
       "PUT /api/secrets/{name}",
       "DELETE /api/secrets/{name}",
+      // Ticket 3.32: apps' server code.
+      "ANY /api/apps/{nickname}/server",
+      "ANY /api/apps/{nickname}/server/{proxy+}",
     ]);
     const health = routes.find(([, , r]) => r.Properties?.RouteKey === "GET /api/health")?.[2];
     const integrationId = (health?.Properties?.Target as { "Fn::Join": [string, unknown[]] })["Fn::Join"][1][1] as {
       Ref: string;
     };
     const integration = apiResources().find(([id]) => id === integrationId.Ref)?.[1];
-    expect(ofType("AWS::ApiGatewayV2::Integration")).toHaveLength(11);
+    expect(ofType("AWS::ApiGatewayV2::Integration")).toHaveLength(12);
     const fnId = apiResources().find(([, r]) => r.Properties?.FunctionName === HEALTH_FUNCTION_NAME)?.[0];
     expect(integration?.Properties).toMatchObject({
       IntegrationType: "AWS_PROXY",
@@ -1168,6 +1178,8 @@ describe("api stack: HTTP API and health function (ticket 1.1 criteria 1, 2, 3)"
       APP_MEDIA_FUNCTION_NAME,
       APP_AI_FUNCTION_NAME,
       SECRETS_FUNCTION_NAME,
+      APP_SERVERS_ROUTER_FUNCTION_NAME,
+      APP_SCHEDULES_FUNCTION_NAME,
     ]);
     expect(fns.find(([, r]) => r.Properties?.FunctionName === HEALTH_FUNCTION_NAME)?.[1].Properties).toMatchObject({
       Runtime: "nodejs22.x",
@@ -1614,7 +1626,8 @@ describe("api stack: secrets function (ticket 3.31)", () => {
   });
 
   it("allows only its logs, the session and spec reads, the dates in APPSECRET#* (pk, sk, setAt, nothing returned) and SSM writes under /ssd-workshop/apps/", () => {
-    expect(APP_SECRET_DATE_ATTRIBUTES).toEqual(["pk", "sk", "setAt"]);
+    // Ticket 3.32: plus the value's fingerprint (never the value) for the deploy check.
+    expect(APP_SECRET_DATE_ATTRIBUTES).toEqual(["pk", "sk", "setAt", "bytes", "window", "salt", "hash"]);
     expect(f.statements()).toEqual([
       { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [f.logGroupId(), "Arn"] } },
       { Effect: "Allow", Action: "dynamodb:GetItem", Resource: f.tableArn(), Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["SESSION#*", "PARTICIPANT#*"] } } },
@@ -1625,7 +1638,7 @@ describe("api stack: secrets function (ticket 3.31)", () => {
         Resource: f.tableArn(),
         Condition: {
           "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
-          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "setAt"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "setAt", "bytes", "window", "salt", "hash"] },
           StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
         },
       },
@@ -1635,7 +1648,7 @@ describe("api stack: secrets function (ticket 3.31)", () => {
         Resource: f.tableArn(),
         Condition: {
           "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
-          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "setAt"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "setAt", "bytes", "window", "salt", "hash"] },
           StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
         },
       },
@@ -1643,8 +1656,8 @@ describe("api stack: secrets function (ticket 3.31)", () => {
     ]);
   });
 
-  it("APPSECRET# never overlaps another partition pattern, and only this role reaches it", () => {
-    for (const pattern of ["APP#*", "APPDATA#*", "APPMEDIA#*", "APPAI#*", "APPTOKEN#*", "APPEDIT#*", "PARTICIPANT#*", "SESSION#*"]) {
+  it("APPSECRET# never overlaps another partition pattern, and only this role (and, ticket 3.32, the deployer's projected Query of fingerprints) reaches it", () => {
+    for (const pattern of ["APP#*", "APPDATA#*", "APPMEDIA#*", "APPAI#*", "APPTOKEN#*", "APPEDIT#*", "PARTICIPANT#*", "SESSION#*", "APPSERVERS"]) {
       expect(actionCovers(pattern, "APPSECRET#ada"), pattern).toBe(false);
     }
     const reachers = new Set<string>();
@@ -1660,7 +1673,8 @@ describe("api stack: secrets function (ticket 3.31)", () => {
         reachers.add(`${st} ${JSON.stringify(policy.Properties?.Roles)}`);
       }
     }
-    expect([...reachers]).toEqual([`${STACK_NAMES.api} ${JSON.stringify([{ Ref: f.roleEntry()?.[0] }])}`]);
+    const deployerRole = ofType("AWS::IAM::Role").find(([, , r]) => r.Properties?.RoleName === DEPLOYER_FUNCTION_NAME)?.[1];
+    expect([...reachers]).toEqual([`${STACK_NAMES.api} ${JSON.stringify([{ Ref: f.roleEntry()?.[0] }])}`, `${STACK_NAMES.apps} ${JSON.stringify([{ Ref: deployerRole }])}`]);
   });
 
   it("ticket 3.31 criterion 1 (CDK output): no role may read an app's secret, and only this one may write or delete one", () => {
@@ -1806,6 +1820,8 @@ describe("api stack: participant function (ticket 1.5)", () => {
         `${APP_DATA_FUNCTION_NAME} dynamodb:GetItem`,
         `${APP_MEDIA_FUNCTION_NAME} dynamodb:GetItem`,
         `${APP_AI_FUNCTION_NAME} dynamodb:GetItem`,
+        // Ticket 3.32: the server router tells the app's code whether the caller holds the edit link.
+        `${APP_SERVERS_ROUTER_FUNCTION_NAME} dynamodb:GetItem`,
         `${CONVERSATION_FUNCTION_NAME} dynamodb:DeleteItem`,
         `${CONVERSATION_FUNCTION_NAME} dynamodb:PutItem`,
       ].sort(),
@@ -1844,7 +1860,7 @@ describe("api stack: admin function (ticket 3.2)", () => {
   });
 
   it("routes GET and PUT /api/admin/settings and (ticket 3.5) POST /api/admin/stop and /api/admin/resume to it, invoked only by this API", () => {
-    expect([...ADMIN_ROUTE_KEYS]).toEqual(["GET /api/admin/settings", "PUT /api/admin/settings", "POST /api/admin/stop", "POST /api/admin/resume", "PUT /api/admin/app-ai"]);
+    expect([...ADMIN_ROUTE_KEYS]).toEqual(["GET /api/admin/settings", "PUT /api/admin/settings", "POST /api/admin/stop", "POST /api/admin/resume", "PUT /api/admin/app-ai", "PUT /api/admin/app-servers"]);
     for (const routeKey of ADMIN_ROUTE_KEYS) {
       expect(f.integrationOf(routeKey), routeKey).toMatchObject({
         IntegrationType: "AWS_PROXY",
@@ -1875,7 +1891,7 @@ describe("api stack: admin function (ticket 3.2)", () => {
         Condition: {
           "ForAllValues:StringEquals": {
             "dynamodb:LeadingKeys": ["SETTINGS"],
-            "dynamodb:Attributes": ["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt"],
+            "dynamodb:Attributes": ["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt", "appServersEnabled", "appServersChangedAt"],
           },
           StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
         },
@@ -1991,6 +2007,19 @@ describe("api stack: facilitator function (ticket 3.10)", () => {
 /** The DynamoDB actions that write items (TransactWriteItems is authorized item by item as these). */
 const DYNAMODB_WRITE_ACTIONS = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete"];
 
+/** Ticket 3.32 try 2: the write check's projected read of an app's server key hash (its `APPSERVERS` registry item). */
+function serverKeyReadStatement(tableArn: unknown) {
+  return {
+    Effect: "Allow",
+    Action: "dynamodb:GetItem",
+    Resource: tableArn,
+    Condition: {
+      "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk", "sk", "serverKeyHash"] },
+      StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+    },
+  };
+}
+
 /** Ticket 3.3: a projected read of the settings' caps and Stop, nothing else of `SETTINGS`. */
 function settingsReadStatement(tableArn: unknown) {
   return {
@@ -2000,7 +2029,7 @@ function settingsReadStatement(tableArn: unknown) {
     Condition: {
       "ForAllValues:StringEquals": {
         "dynamodb:LeadingKeys": ["SETTINGS"],
-        "dynamodb:Attributes": ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled"],
+        "dynamodb:Attributes": ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"],
       },
       StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
     },
@@ -2037,7 +2066,7 @@ function slotReleaseExpected(tableArn: unknown) {
 describe("SETTINGS readers (ticket 3.3)", () => {
   it("WHEN the synthesized stack is inspected THEN the AI worker and the conversation function read SETTINGS only projected to the listed attributes, and the participant function not at all", () => {
     // Ticket 3.21: and the switch "Apps may use AI".
-    expect([...SETTINGS_READ_ATTRIBUTES]).toEqual(["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled"]);
+    expect([...SETTINGS_READ_ATTRIBUTES]).toEqual(["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"]);
     for (const name of [AI_WORKER_FUNCTION_NAME, CONVERSATION_FUNCTION_NAME]) {
       const reads = apiFunction(name).statements().filter((st) => JSON.stringify(st).includes('"SETTINGS"'));
       expect(reads, name).toEqual([settingsReadStatement(apiFunction(name).tableArn())]);
@@ -2070,7 +2099,7 @@ describe("SETTINGS item (ticket 3.2 criterion 5)", () => {
     expect(admin).toBeDefined();
     expect(writers).toEqual([{ roles: JSON.stringify([{ Ref: admin }]), actions: ["dynamodb:UpdateItem"], attributes: [...SETTINGS_UPDATE_ATTRIBUTES] }]);
     // Ticket 3.5: the global Stop is written by the admin function only (its Stop and Resume routes); 3.21: and the switch.
-    expect([...SETTINGS_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt"]);
+    expect([...SETTINGS_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt", "appServersEnabled", "appServersChangedAt"]);
   });
 
   it("counts a partition pattern that matches SETTINGS, wildcards included, as reaching it", () => {
@@ -2308,6 +2337,8 @@ describe("api stack: data API for apps (ticket 2.4)", () => {
           StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
         },
       },
+      // Ticket 3.32 try 2: and the app's server key hash.
+      serverKeyReadStatement(f.tableArn()),
     ]);
     // The live marker lives in `APP#<nickname>` and needs `liveAt`: no write right reaches either.
     const writes = f.statements().filter((s) => JSON.stringify(s.Action).match(/dynamodb:(Put|Update|Delete|BatchWrite)/));
@@ -2365,7 +2396,8 @@ describe("api stack: conversation queue (ticket 1.7)", () => {
   const queue = (name: string) => queues().find(([, r]) => r.Properties?.QueueName === name);
 
   it("creates the queue ssd-workshop-ai-messages and its dead-letter queue, SQS-encrypted and tagged, without a queue policy", () => {
-    expect(queues().map(([, r]) => r.Properties?.QueueName).sort()).toEqual([AI_QUEUE_NAME, AI_DLQ_NAME].sort());
+    // Ticket 3.32 adds the app schedules' tick queue (tested with it below).
+    expect(queues().map(([, r]) => r.Properties?.QueueName).sort()).toEqual([AI_QUEUE_NAME, AI_DLQ_NAME, "ssd-workshop-app-schedules"].sort());
     expect(AI_QUEUE_NAME).toBe("ssd-workshop-ai-messages");
     expect(AI_DLQ_NAME).toBe("ssd-workshop-ai-messages-dlq");
     for (const [id, r] of queues()) {
@@ -2398,9 +2430,9 @@ describe("api stack: conversation queue (ticket 1.7)", () => {
   });
 
   it("feeds the worker one job at a time, at most 5 workers at once, through a tagged event source mapping", () => {
-    const mappings = ofType("AWS::Lambda::EventSourceMapping").filter(([s]) => s === STACK_NAMES.api);
-    expect(mappings).toHaveLength(1);
     const worker = apiFunction(AI_WORKER_FUNCTION_NAME);
+    const mappings = ofType("AWS::Lambda::EventSourceMapping").filter(([s, , r]) => s === STACK_NAMES.api && JSON.stringify(r.Properties?.FunctionName) === JSON.stringify({ Ref: worker.fnEntry()?.[0] }));
+    expect(mappings).toHaveLength(1);
     expect(AI_WORKER_MAX_CONCURRENCY).toBe(5);
     expect(mappings[0]?.[2].Properties).toMatchObject({
       BatchSize: 1,
@@ -3281,11 +3313,21 @@ describe("builds stack: builder task and launcher (ticket 2.9)", () => {
         const actions = [st.Action].flat() as string[];
         if (!actions.some((g) => ["ecs:RunTask", "ecs:StartTask", "ecs:StopTask", "iam:PassRole"].some((a) => actionCovers(g, a)))) continue;
         seen += 1;
+        // Ticket 3.32: the deployer passes app server roles (and only those) to Lambda.
+        if (s === STACK_NAMES.apps) {
+          expect(st).toEqual({
+            Effect: "Allow",
+            Action: "iam:PassRole",
+            Resource: `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/ssd-workshop-app-server-*`,
+            Condition: { StringEquals: { "iam:PassedToService": "lambda.amazonaws.com" } },
+          });
+          continue;
+        }
         expect(s).toBe(STACK_NAMES.builds);
         expect(JSON.stringify(r.Properties?.Roles), `${s}/${id}`).toBe(JSON.stringify([{ Ref: launcherRole }]));
       }
     }
-    expect(seen).toBe(3);
+    expect(seen).toBe(4);
   });
 
   it("the launch and check queues feed the launcher one message at a time; the launch queue's visibility is just above its timeout", () => {
@@ -3591,6 +3633,74 @@ describe("apps stack: bucket, queue and deployer (ticket 2.5)", () => {
           StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE", "UPDATED_OLD", "UPDATED_NEW"] },
         },
       },
+      // Ticket 3.32: the stored secrets' names and fingerprints (projected; never a value, never a date).
+      {
+        Effect: "Allow",
+        Action: "dynamodb:Query",
+        Resource: expect.anything(),
+        Condition: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "bytes", "window", "salt", "hash"] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      },
+      // Ticket 3.32: apps' server code (the registry item, log group, role and function ssd-workshop-app-server-<nick>).
+      {
+        Effect: "Allow",
+        Action: ["dynamodb:UpdateItem", "dynamodb:DeleteItem"],
+        Resource: expect.anything(),
+        Condition: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk", "sk", "runtime", "schedules", "deployedAt", "serverKeyHash"] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      },
+      {
+        Effect: "Allow",
+        Action: "dynamodb:GetItem",
+        Resource: expect.anything(),
+        Condition: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk", "sk", "serverKeyHash"] }, StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" } },
+      },
+      // Ticket 3.32 try 2: the app's server key, written and deleted under its one name (never read).
+      { Effect: "Allow", Action: ["ssm:PutParameter", "ssm:DeleteParameter"], Resource: `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/ssd-workshop/apps/*/workshop-server` },
+      { Effect: "Allow", Action: ["logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:TagResource"], Resource: `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:ssd-workshop-app-server-*` },
+      {
+        Effect: "Allow",
+        Action: ["iam:CreateRole", "iam:AttachRolePolicy"],
+        Resource: `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/ssd-workshop-app-server-*`,
+        Condition: {
+          StringEquals: { "iam:PermissionsBoundary": BOUNDARY_ARN },
+          ArnEqualsIfExists: { "iam:PolicyARN": `arn:aws:iam::${ACCOUNT}:policy/ssd-workshop-app-server` },
+          // Try 2 (finding D): only the project and app tags.
+          "ForAllValues:StringEquals": { "aws:TagKeys": ["project", "ssd-workshop-app"] },
+        },
+      },
+      {
+        Effect: "Allow",
+        Action: "iam:TagRole",
+        Resource: `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/ssd-workshop-app-server-*`,
+        Condition: { "ForAllValues:StringEquals": { "aws:TagKeys": ["project", "ssd-workshop-app"] } },
+      },
+      { Effect: "Allow", Action: "iam:GetRole", Resource: `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/ssd-workshop-app-server-*` },
+      {
+        Effect: "Allow",
+        Action: "iam:PassRole",
+        Resource: `arn:aws:iam::${ACCOUNT}:role/ssd-workshop/ssd-workshop-app-server-*`,
+        Condition: { StringEquals: { "iam:PassedToService": "lambda.amazonaws.com" } },
+      },
+      {
+        Effect: "Allow",
+        Action: [
+          "lambda:CreateFunction",
+          "lambda:UpdateFunctionCode",
+          "lambda:UpdateFunctionConfiguration",
+          "lambda:GetFunctionConfiguration",
+          "lambda:PutFunctionConcurrency",
+          "lambda:PutFunctionEventInvokeConfig",
+          "lambda:DeleteFunction",
+          "lambda:TagResource",
+        ],
+        Resource: `arn:aws:lambda:${REGION}:${ACCOUNT}:function:ssd-workshop-app-server-*`,
+      },
       // Ticket 3.4: a build that goes live or fails frees its slot.
       ...slotReleaseExpected(expect.anything()),
       {
@@ -3607,10 +3717,18 @@ describe("apps stack: bucket, queue and deployer (ticket 2.5)", () => {
     // The live marker needs `liveAt` (the data API requires it); no other role may write it, and the deployer never writes app data.
     expect(DEPLOYER_LIVE_UPDATE_ATTRIBUTES).toContain("liveAt");
     expect(JSON.stringify(statements)).not.toContain("APPDATA#");
-    expect(JSON.stringify(statements)).not.toMatch(/dynamodb:(PutItem|GetItem|Query|Scan|BatchWriteItem)/);
-    // Its only delete is a slot holder's (ticket 3.4), in BUILD_SLOTS.
+    expect(JSON.stringify(statements)).not.toMatch(/dynamodb:(PutItem|Scan|BatchWriteItem)/);
+    // Its only GetItem is its app's server registry key (ticket 3.32: is there a function to remove?).
+    for (const st of statements.filter((st) => JSON.stringify(st.Action).includes("dynamodb:GetItem"))) {
+      expect(st.Condition).toEqual({ "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk", "sk", "serverKeyHash"] }, StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" } });
+    }
+    // Its only Query is of secrets' fingerprints (ticket 3.32); its deletes are a slot holder's (ticket 3.4, BUILD_SLOTS)
+    // and its app's server registry item (ticket 3.32, APPSERVERS).
+    for (const st of statements.filter((st) => JSON.stringify(st.Action).includes("dynamodb:Query"))) {
+      expect(st.Condition).toMatchObject({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPSECRET#*"] }, StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" } });
+    }
     for (const st of statements.filter((st) => JSON.stringify(st.Action).includes("dynamodb:DeleteItem"))) {
-      expect(st.Condition).toMatchObject({ "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["BUILD_SLOTS"] } });
+      expect([["BUILD_SLOTS"], ["APPSERVERS"]]).toContainEqual((st.Condition as Record<string, Record<string, unknown>>)["ForAllValues:StringEquals"]?.["dynamodb:LeadingKeys"]);
     }
   });
 
@@ -3854,7 +3972,7 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
     expect(resource.Properties?.Description).toMatch(/^[a-zA-Z0-9=:#@/\-,.][a-zA-Z0-9+=:#@/\-,.\s]+[a-zA-Z0-9+=:#@/\-,.]{1,256}$/);
   });
 
-  it("has exactly six rules: per address, at most the limit of requests to /api/* (3.18: and apart, to /app-media/*) in 5 minutes, then blocked (429); 3.18 try 2: media writes without a Bearer token answered 401; try 3: at most 150 uploads and deletes per address in 5 minutes; after its access review: at most 300 media preflights per address in 5 minutes; 3.21: at most 150 AI requests per address in 5 minutes", () => {
+  it("has exactly seven rules (3.32: plus 300 server-code calls per address in 5 minutes): per address, at most the limit of requests to /api/* (3.18: and apart, to /app-media/*) in 5 minutes, then blocked (429); 3.18 try 2: media writes without a Bearer token answered 401; try 3: at most 150 uploads and deletes per address in 5 minutes; after its access review: at most 300 media preflights per address in 5 minutes; 3.21: at most 150 AI requests per address in 5 minutes", () => {
     const rules = acl()[2].Properties?.Rules as Record<string, unknown>[];
     expect(rules).toEqual([
       {
@@ -4043,6 +4161,36 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
         },
         VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: WAF_AI_RATE_RULE_NAME, SampledRequestsEnabled: true },
       },
+      // Ticket 3.32: apps' server code, 300 calls per 5 minutes per address (Franck's approved limit), any method.
+      {
+        Name: "ssd-workshop-server-rate",
+        Priority: 6,
+        Action: {
+          Block: {
+            CustomResponse: { ResponseCode: 429, CustomResponseBodyKey: "too-many-server-requests", ResponseHeaders: [{ Name: "access-control-allow-origin", Value: "*" }] },
+          },
+        },
+        Statement: {
+          RateBasedStatement: {
+            Limit: 300,
+            EvaluationWindowSec: 300,
+            AggregateKeyType: "IP",
+            ScopeDownStatement: {
+              AndStatement: {
+                Statements: [
+                  {
+                    ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "STARTS_WITH", SearchString: "/api/apps/", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+                  },
+                  {
+                    ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "CONTAINS", SearchString: "/server", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: "ssd-workshop-server-rate", SampledRequestsEnabled: true },
+      },
     ]);
     // Ticket 3.21: the AI route's shared throttles (POST 2/s, OPTIONS 10/s since try 3) take at least 3 addresses to fill (4 and 20).
     expect(WAF_AI_RATE_RULE_NAME).toBe("ssd-workshop-ai-rate");
@@ -4104,6 +4252,8 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
       [WAF_MEDIA_AUTH_BODY_KEY]: { ContentType: "APPLICATION_JSON", Content: WAF_MEDIA_AUTH_BODY },
       [WAF_MEDIA_WRITE_RATE_BODY_KEY]: { ContentType: "APPLICATION_JSON", Content: WAF_MEDIA_WRITE_RATE_BODY },
       [WAF_AI_RATE_BODY_KEY]: { ContentType: "APPLICATION_JSON", Content: WAF_AI_RATE_BODY },
+      // Ticket 3.32.
+      "too-many-server-requests": { ContentType: "APPLICATION_JSON", Content: JSON.stringify({ message: "Too many requests to this app's server from this address. Please wait a few minutes and try again." }) },
     });
     expect(JSON.parse(WAF_BLOCK_BODY)).toEqual({ message: "Too Many Requests" });
     // A room behind one venue address must never reach it: ~45 people polling every 2 s (150 requests per 5 minutes
@@ -4381,6 +4531,7 @@ describe("ticket 3.18: the media bucket, the media function and /app-media/*", (
       { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [f.logGroupId(), "Arn"] } },
       projected("APP#*", APP_LIVE_READ_ATTRIBUTES),
       projected("APPTOKEN#*", APP_TOKEN_READ_ATTRIBUTES),
+      serverKeyReadStatement(f.tableArn()),
       projected("APPMEDIA#*", APP_MEDIA_READ_ATTRIBUTES),
       {
         Effect: "Allow",
@@ -4507,6 +4658,7 @@ describe("ticket 3.21: the AI tasks for apps (function, role, routes, transcript
           StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
         },
       },
+      serverKeyReadStatement(table),
       settingsReadStatement(table),
       {
         Effect: "Allow",
@@ -4622,5 +4774,143 @@ describe("ticket 3.21: the AI tasks for apps (function, role, routes, transcript
     const answer = await quietly(() => bundle.handler({ routeKey: `OPTIONS ${APP_AI_PATH}` }));
     expect(answer.statusCode).toBe(204);
     expect(answer.headers).toEqual({ ...AI_PREFLIGHT_HEADERS });
+  });
+});
+
+describe("ticket 3.32: apps' server code (criterion 1, synth: each app's role reaches only its own app)", () => {
+  const router = apiFunction(APP_SERVERS_ROUTER_FUNCTION_NAME);
+  const tick = apiFunction(APP_SCHEDULES_FUNCTION_NAME);
+  const APP_SERVER_FUNCTIONS = `arn:aws:lambda:${REGION}:${ACCOUNT}:function:ssd-workshop-app-server-*`;
+  const policies = () => [...ofType("AWS::IAM::Policy"), ...ofType("AWS::IAM::ManagedPolicy")];
+  const allows = (action: string) =>
+    policies().flatMap(([s, id, p]) =>
+      (p.Properties?.PolicyDocument as { Statement: Record<string, unknown>[] }).Statement.filter(
+        (st) => st.Effect === "Allow" && ([] as unknown[]).concat(st.Action ?? []).some((a) => actionCovers(String(a), action)),
+      ).map(() => `${s}/${id} ${JSON.stringify(p.Properties?.Roles)}`),
+    );
+
+  it("keeps Franck's approved limits in one place (config = platform)", async () => {
+    const limits = await import("../../platform/api/app-server/limits.js");
+    expect(APP_SERVER_LIMITS).toEqual({
+      timeoutSeconds: limits.SERVER_TIMEOUT_SECONDS,
+      memoryMb: limits.SERVER_MEMORY_MB,
+      reservedConcurrency: limits.SERVER_RESERVED_CONCURRENCY,
+      maxSchedules: limits.MAX_SCHEDULES,
+      tickMinutes: limits.SCHEDULE_TICK_MINUTES,
+      logRetentionDays: limits.SERVER_LOG_RETENTION_DAYS,
+    });
+    expect(APP_SERVER_LIMITS).toEqual({ timeoutSeconds: 10, memoryMb: 256, reservedConcurrency: 2, maxSchedules: 3, tickMinutes: 15, logRetentionDays: 3 });
+    expect(limits.APP_SERVER_NAME_PREFIX).toBe(APP_SERVER_ROLE_PREFIX);
+  });
+
+  it("routes any method of /api/apps/{nickname}/server[/...] to the router, which waits longer than an app may run", () => {
+    for (const routeKey of ["ANY /api/apps/{nickname}/server", "ANY /api/apps/{nickname}/server/{proxy+}"]) {
+      expect(router.integrationOf(routeKey), routeKey).toMatchObject({ IntegrationType: "AWS_PROXY", IntegrationUri: { "Fn::GetAtt": [router.fnEntry()?.[0], "Arn"] } });
+    }
+    expect(router.fnEntry()?.[1].Properties?.Timeout).toBeGreaterThan(APP_SERVER_LIMITS.timeoutSeconds + 2);
+    expect(router.roleEntry()?.[1].Properties).toMatchObject({ Path: IAM_PATH, PermissionsBoundary: BOUNDARY_ARN });
+  });
+
+  it("the router may only invoke app server functions and read edit links' lookup items (projected): no SSM, no app data", () => {
+    const logGroupId = router.logGroupId();
+    expect(router.statements()).toEqual([
+      { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [logGroupId, "Arn"] } },
+      { Effect: "Allow", Action: "lambda:InvokeFunction", Resource: APP_SERVER_FUNCTIONS },
+      {
+        Effect: "Allow",
+        Action: "dynamodb:GetItem",
+        Resource: router.tableArn(),
+        Condition: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPTOKEN#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_TOKEN_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      },
+      // Try 2: the app's server key hash (editor for its own server key), and the admin's switch.
+      serverKeyReadStatement(router.tableArn()),
+      settingsReadStatement(router.tableArn()),
+    ]);
+  });
+
+  it("criterion 3: the tick runs every 15 minutes from a schedule through its own queue, and may only list APPSERVERS, move lastSlot and invoke app server functions", () => {
+    const schedule = ofType("AWS::Scheduler::Schedule").find(([, , r]) => r.Properties?.Name === "ssd-workshop-app-schedules-tick")?.[2];
+    expect(schedule?.Properties).toMatchObject({ ScheduleExpression: "cron(0/15 * * * ? *)", State: "ENABLED", FlexibleTimeWindow: { Mode: "OFF" } });
+    expect((schedule?.Properties?.Target as { Input?: string }).Input).toBe('{"tick":"<aws.scheduler.scheduled-time>"}');
+    const logGroupId = tick.logGroupId();
+    expect(tick.statements().filter((st) => !JSON.stringify(st.Action).includes("sqs:"))).toEqual([
+      { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [logGroupId, "Arn"] } },
+      { Effect: "Allow", Action: "lambda:InvokeFunction", Resource: APP_SERVER_FUNCTIONS },
+      {
+        Effect: "Allow",
+        Action: "dynamodb:Query",
+        Resource: tick.tableArn(),
+        Condition: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk", "sk", "schedules"] }, StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" } },
+      },
+      {
+        Effect: "Allow",
+        Action: "dynamodb:UpdateItem",
+        Resource: tick.tableArn(),
+        Condition: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["APPSERVERS"], "dynamodb:Attributes": ["pk", "sk", "lastSlot"] }, StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] } },
+      },
+      // Try 2: the admin's switch "Apps may run server code".
+      settingsReadStatement(tick.tableArn()),
+    ]);
+    const schedulerRole = ofType("AWS::IAM::Role").find(([, , r]) => r.Properties?.RoleName === "ssd-workshop-app-schedules-scheduler");
+    expect(JSON.stringify(schedulerRole?.[2].Properties?.AssumeRolePolicyDocument)).toContain("schedule-group/default");
+  });
+
+  it("only the router and the tick may invoke a function; only the deployer may create, change or pass app server roles and functions", () => {
+    expect(allows("lambda:InvokeFunction").sort()).toEqual(
+      [
+        ...policies()
+          .filter(([, , p]) => [router.roleEntry()?.[0], tick.roleEntry()?.[0]].some((id) => JSON.stringify(p.Properties?.Roles).includes(`"${id ?? "?"}"`)))
+          .filter(([, , p]) => JSON.stringify(p.Properties?.PolicyDocument).includes("lambda:InvokeFunction"))
+          .map(([s, id, p]) => `${s}/${id} ${JSON.stringify(p.Properties?.Roles)}`),
+      ].sort(),
+    );
+    const deployer = ofType("AWS::IAM::Role").find(([, , r]) => r.Properties?.RoleName === DEPLOYER_FUNCTION_NAME)?.[1];
+    for (const action of ["iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy", "lambda:CreateFunction", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration"]) {
+      const holders = allows(action);
+      expect(holders.every((h) => h.includes(STACK_NAMES.apps) && h.includes(`"${deployer ?? "?"}"`)), `${action}: ${holders.join(", ")}`).toBe(true);
+    }
+    expect(allows("iam:PutRolePolicy")).toEqual([]);
+  });
+
+  it("no role made by CDK is an app server role, and none reads an app's secret (the app server roles are made by the deployer, reading under the access stack's policy)", () => {
+    for (const [s, id, r] of allResources()) {
+      for (const key of ["RoleName", "FunctionName", "LogGroupName", "QueueName", "Name"]) {
+        const value = r.Properties?.[key];
+        if (typeof value === "string") expect(value.startsWith(APP_SERVER_ROLE_PREFIX), `${s}/${id} ${key}`).toBe(false);
+      }
+    }
+    for (const action of ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]) expect(allows(action), action).toEqual([]);
+    expect(APP_SERVER_POLICY_ARN).toBe(`arn:aws:iam::${ACCOUNT}:policy/ssd-workshop-app-server`);
+    expect(APP_SERVER_APP_TAG).toBe("ssd-workshop-app");
+  });
+
+  it("try 2 (finding D): only the deployer holds iam:TagRole, iam:CreateRole or iam:GetRole on app server roles, and no CDK resource carries the ssd-workshop-app tag", () => {
+    const deployer = ofType("AWS::IAM::Role").find(([, , r]) => r.Properties?.RoleName === DEPLOYER_FUNCTION_NAME)?.[1];
+    for (const action of ["iam:TagRole", "iam:CreateRole", "iam:TagUser"]) {
+      const holders = allows(action);
+      expect(holders.every((h) => h.includes(STACK_NAMES.apps) && h.includes(`"${deployer ?? "?"}"`)), `${action}: ${holders.join(", ")}`).toBe(true);
+    }
+    expect(allows("iam:TagRole")).toHaveLength(1);
+    // Tags as CloudFormation writes them: a list of { Key, Value } or (Lambda, SSM, ...) a map.
+    for (const [s, id, r] of allResources()) {
+      expect(JSON.stringify(r.Properties?.["Tags"] ?? null), `${s}/${id}`).not.toContain(APP_SERVER_APP_TAG);
+    }
+  });
+
+  it("try 2 (finding B): the data, media and AI functions and the router read only the server key's hash of the registry item; no other role reads APPSERVERS but the tick and the deployer", () => {
+    const readers = policies()
+      .filter(([, , p]) => JSON.stringify(p.Properties?.PolicyDocument).includes('"APPSERVERS"'))
+      .flatMap(([, , p]) => (p.Properties?.Roles as { Ref: string }[] | undefined)?.map((r) => r.Ref) ?? []);
+    const named = (name: string) => apiFunction(name).roleEntry()?.[0];
+    const expected = [APP_DATA_FUNCTION_NAME, APP_MEDIA_FUNCTION_NAME, APP_AI_FUNCTION_NAME, APP_SERVERS_ROUTER_FUNCTION_NAME, APP_SCHEDULES_FUNCTION_NAME].map(named);
+    expect(readers.filter((r) => !expected.includes(r)).length).toBe(1); // the deployer, in the apps stack
+    for (const name of [APP_DATA_FUNCTION_NAME, APP_MEDIA_FUNCTION_NAME, APP_AI_FUNCTION_NAME]) {
+      const f = apiFunction(name);
+      expect(f.statements().filter((st) => JSON.stringify(st).includes('"APPSERVERS"')), name).toEqual([serverKeyReadStatement(f.tableArn())]);
+    }
   });
 });

@@ -33,6 +33,10 @@
 //   const text = await workshopData.ask("Write a two-line summary of: " + notes); // any request of up to 4,000
 //                                                         // characters; answers the AI's plain text
 //   const seen = await workshopData.ask("What is in these photos?", { photos: [address] }); // up to 3 photos of this app
+// The app's own server code (ticket 3.32; server/index.mjs or server/main.py, see AGENTS.md rule 17):
+//   const weather = await workshopData.server("weather", { query: { city: "Lyon" } }); // GET /server/weather?city=Lyon:
+//                                                         // the parsed JSON answer, or the text of any other answer
+//   await workshopData.server("notes", { method: "POST", body: { text: "Hi" } });      // a body: an object (JSON) or text
 // Keys use letters, digits, dashes and underscores. Every visitor of the app shares the same data.
 // Anyone with the app's address can read. Saving, uploading, deleting and AI need the app's edit link: the address its
 // builder gets on the workshop page (link or QR code), which ends with #edit= and a secret. This file keeps that part
@@ -49,6 +53,7 @@
   const replaceState = history.replaceState.bind(history);
   const replaceLocation = location.replace.bind(location);
   const createObject = Object.create;
+  const SearchParams = window.URLSearchParams;
   const randomValues = crypto.getRandomValues.bind(crypto);
   const startPath = location.pathname;
   const startSearch = location.search;
@@ -108,6 +113,11 @@
   const AI_PROMPT_PROBLEM = "Give the AI a request of 1 to 4,000 characters.";
   const AI_PHOTOS_PROBLEM = "Give the AI at most 3 photos of this app: { photos: [address, ...] }.";
   const STILL_TRANSCRIBING = "The recording is still being turned into text. Please try again in a minute.";
+  const SERVER_METHODS = ["GET", "POST", "PUT", "DELETE"];
+  const SERVER_PATH = /^(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*)?$/;
+  const SERVER_PATH_PROBLEM = "Give the server code a path of letters, digits, dashes, dots and slashes, such as \"weather\" or \"notes/today\".";
+  const SERVER_OPTIONS_PROBLEM = "Give the server code options like { method: \"POST\", body: { ... }, query: { ... } }: method GET, POST, PUT or DELETE.";
+  const SERVER_BODY_PROBLEM = "A GET or DELETE call to the server code sends no body.";
 
   // The app lives at /apps/<nickname>/; its data at /api/apps/<nickname>/data/<key> on the same server.
   const appMatch = /^\/apps\/([^/]+)\//.exec(startPath);
@@ -655,6 +665,48 @@
     return text;
   }
 
+  // Ticket 3.32: calls the app's own server code at /api/apps/<nickname>/server/<path> on the workshop. The edit link
+  // goes along when the page has one, so the code knows the caller may edit (request.editor); the code never sees it.
+  // Answers the parsed JSON, or the text of any other answer; a refusal or an error answer throws with its message.
+  async function callServer(path, options) {
+    const given = options === undefined || options === null ? createObject(null) : options;
+    if (typeof given !== "object" || Array.isArray(given)) throw new Error(SERVER_OPTIONS_PROBLEM);
+    const method = given.method === undefined ? "GET" : String(given.method).toUpperCase();
+    if (!SERVER_METHODS.includes(method)) throw new Error(SERVER_OPTIONS_PROBLEM);
+    const sub = path === undefined || path === null ? "" : String(path).replace(/^\/+/, "");
+    if (!SERVER_PATH.test(sub) || sub.split("/").some((part) => part === "." || part === "..")) throw new Error(SERVER_PATH_PROBLEM);
+    let search = "";
+    if (given.query !== undefined && given.query !== null) {
+      if (typeof given.query !== "object" || Array.isArray(given.query)) throw new Error(SERVER_OPTIONS_PROBLEM);
+      const params = new SearchParams();
+      for (const name of Object.keys(given.query)) params.append(name, String(given.query[name]));
+      search = params.toString() === "" ? "" : "?" + params.toString();
+    }
+    const request = requestOptions(method, true);
+    if (given.body !== undefined && given.body !== null) {
+      if (method === "GET" || method === "DELETE") throw new Error(SERVER_BODY_PROBLEM);
+      const text = typeof given.body === "string";
+      request.headers["content-type"] = text ? "text/plain; charset=utf-8" : "application/json";
+      request.body = text ? given.body : JSON.stringify(given.body);
+    }
+    const response = await reach(startServer + "/api/apps/" + appName() + "/server/" + sub + search, request);
+    const type = response.headers.get("content-type") || "";
+    const raw = await response.text();
+    let parsed = raw;
+    if (/^application\/(?:[a-z0-9.+-]*\+)?json/i.test(type)) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        if (response.ok) throw new Error(ODD_ANSWER);
+      }
+    }
+    if (!response.ok) {
+      const message = parsed !== null && typeof parsed === "object" && typeof parsed.message === "string" ? parsed.message : "The app's server code answered with an error (" + response.status + ").";
+      throw new Error(message);
+    }
+    return parsed;
+  }
+
   // Asks the data service whose edit link this is (`?whoami=1`: the app builder's nickname), once, when the page opens
   // with one. Until it answers, and when it cannot, whoAmI() gives null; saving still works with the secret.
   async function confirmNickname() {
@@ -706,6 +758,7 @@
     recordVoice: recordVoice,
     deleteMedia: deleteMedia,
     ask: ask,
+    server: callServer,
     ai: Object.freeze({
       tagPhoto: tagPhoto,
       readPhoto: readPhoto,

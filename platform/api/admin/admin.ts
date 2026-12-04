@@ -22,7 +22,9 @@ export const STOP_ROUTE = "POST /api/admin/stop";
 export const RESUME_ROUTE = "POST /api/admin/resume";
 /** Ticket 3.21: the switch "Apps may use AI" (`{"enabled": true|false}`). */
 export const APP_AI_ROUTE = "PUT /api/admin/app-ai";
-export const ADMIN_ROUTES = [SETTINGS_GET_ROUTE, SETTINGS_PUT_ROUTE, STOP_ROUTE, RESUME_ROUTE, APP_AI_ROUTE] as const;
+/** Ticket 3.32 try 2: the switch "Apps may run server code" (`{"enabled": true|false}`), off by default. */
+export const APP_SERVERS_ROUTE = "PUT /api/admin/app-servers";
+export const ADMIN_ROUTES = [SETTINGS_GET_ROUTE, SETTINGS_PUT_ROUTE, STOP_ROUTE, RESUME_ROUTE, APP_AI_ROUTE, APP_SERVERS_ROUTE] as const;
 
 /** Ticket 3.21: the 400 answer of the switch route. */
 export const BAD_APP_AI_MESSAGE = "Send enabled: true or false, as JSON.";
@@ -33,8 +35,8 @@ export const BAD_SETTINGS_MESSAGE =
   `changeRequestsPerPerson (${CAP_RANGES.changeRequestsPerPerson.min} to ${CAP_RANGES.changeRequestsPerPerson.max}, ${NO_CHANGE_LIMIT} for no limit) and ` +
   `buildsAtOnce (${CAP_RANGES.buildsAtOnce.min} to ${CAP_RANGES.buildsAtOnce.max}), as numbers.`;
 
-export type AdminRoute = "settings-get" | "settings-put" | "stop" | "resume" | "app-ai" | "unknown";
-export type AdminOutcome = "ok" | "saved" | "stopped" | "resumed" | "app-ai-on" | "app-ai-off" | "unauthorized" | "removed" | "not-found" | "invalid-request" | "unsupported-media-type" | "failed";
+export type AdminRoute = "settings-get" | "settings-put" | "stop" | "resume" | "app-ai" | "app-servers" | "unknown";
+export type AdminOutcome = "ok" | "saved" | "stopped" | "resumed" | "app-ai-on" | "app-ai-off" | "app-servers-on" | "app-servers-off" | "unauthorized" | "removed" | "not-found" | "invalid-request" | "unsupported-media-type" | "failed";
 
 /** The only things ever logged: route and outcome (no id, no values, no body). */
 export interface AdminLogEntry {
@@ -59,6 +61,7 @@ export function settingsBody(settings: WorkshopSettings): Record<string, unknown
     buildsAtOnce: settings.buildsAtOnce,
     stopped: settings.stopped,
     appAiEnabled: settings.appAiEnabled,
+    appServersEnabled: settings.appServersEnabled,
   };
 }
 
@@ -68,6 +71,7 @@ function routeOf(request: HttpRequest): AdminRoute {
   if (request.routeKey === STOP_ROUTE) return "stop";
   if (request.routeKey === RESUME_ROUTE) return "resume";
   if (request.routeKey === APP_AI_ROUTE) return "app-ai";
+  if (request.routeKey === APP_SERVERS_ROUTE) return "app-servers";
   return "unknown";
 }
 
@@ -84,11 +88,13 @@ async function route(request: HttpRequest, deps: AdminDeps, which: AdminRoute): 
     await deps.settings.setStopped(which === "stop", deps.now().toISOString());
     return { outcome: which === "stop" ? "stopped" : "resumed", response: jsonResponse(200, settingsBody(await deps.settings.getSettings())) };
   }
-  if (which === "app-ai") {
+  if (which === "app-ai" || which === "app-servers") {
     const enabled = readJsonObject(request)?.["enabled"];
     if (typeof enabled !== "boolean") return { outcome: "invalid-request", response: jsonResponse(400, { message: BAD_APP_AI_MESSAGE }) };
-    await deps.settings.setAppAi(enabled, deps.now().toISOString());
-    return { outcome: enabled ? "app-ai-on" : "app-ai-off", response: jsonResponse(200, settingsBody(await deps.settings.getSettings())) };
+    if (which === "app-ai") await deps.settings.setAppAi(enabled, deps.now().toISOString());
+    else await deps.settings.setAppServers(enabled, deps.now().toISOString());
+    const outcome: AdminOutcome = which === "app-ai" ? (enabled ? "app-ai-on" : "app-ai-off") : enabled ? "app-servers-on" : "app-servers-off";
+    return { outcome, response: jsonResponse(200, settingsBody(await deps.settings.getSettings())) };
   }
   const body = readJsonObject(request);
   const parsed = body === undefined ? undefined : parseCaps(body);

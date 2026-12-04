@@ -13,6 +13,14 @@
 //
 // This module is the one write check every app route uses: data (2.4/3.24), media (3.18), AI tasks (3.21).
 // Never log a secret or its hash.
+//
+// Ticket 3.32 try 2: an app's server code holds a second secret of the same form, its SERVER key, made by the deployer
+// when it first deploys the app's server code: the value only in SSM (`/ssd-workshop/apps/<nick>/workshop-server`, which
+// only that app's server role reads), its SHA-256 on the app's registry item (`APPSERVERS` / `<nick>`, `serverKeyHash`).
+// A request whose secret is no edit link but whose hash equals THIS app's `serverKeyHash` writes as the app (writer:
+// the lower-cased nickname): the same routes, limits and budgets as the edit link, for this app only (decision "(3.32)
+// Server code reaches its own data and media").
+import { timingSafeEqual } from "node:crypto";
 import type { HttpRequest } from "../http.js";
 import { hashToken, newSessionToken } from "../session/session.js";
 import { appAddress } from "../settings.js";
@@ -38,6 +46,8 @@ export interface StoredAppToken {
 export interface AppTokenReader {
   /** The lookup item stored under this hash (consistent read), or undefined. */
   getAppToken(tokenHash: string): Promise<StoredAppToken | undefined>;
+  /** Ticket 3.32 try 2: the SHA-256 (hex) of the app's server key, from its registry item (consistent read), or undefined. */
+  getServerKeyHash(app: string): Promise<string | undefined>;
 }
 
 /** An app's edit link as its per-app item keeps it. */
@@ -137,6 +147,12 @@ export function readBearerToken(request: HttpRequest): string | undefined {
 export type AppWriteRefusal = "no-token" | "unknown" | "not-edit" | "other-app";
 export type AppWriteCheck = { ok: true; writer: string } | { ok: false; reason: AppWriteRefusal };
 
+/** Two SHA-256 hex digests compared in constant time (a malformed stored value never matches). */
+function sameHash(stored: string, hash: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(stored)) return false;
+  return timingSafeEqual(Buffer.from(stored, "hex"), Buffer.from(hash, "hex"));
+}
+
 /**
  * The one write check of every app route: the request carries the edit secret of this app (`app` compared
  * lower-cased), whose lookup item is an edit link's (`kind` = "edit"). Gives the writer: the app's builder's nickname.
@@ -146,8 +162,14 @@ export type AppWriteCheck = { ok: true; writer: string } | { ok: false; reason: 
 export async function checkAppWrite(request: HttpRequest, app: string, tokens: AppTokenReader): Promise<AppWriteCheck> {
   const token = readBearerToken(request);
   if (token === undefined) return { ok: false, reason: "no-token" };
-  const stored = await tokens.getAppToken(hashAppToken(token));
-  if (stored === undefined) return { ok: false, reason: "unknown" };
+  const hash = hashAppToken(token);
+  const stored = await tokens.getAppToken(hash);
+  if (stored === undefined) {
+    // Ticket 3.32 try 2: this app's server key (only an unknown secret costs this second read).
+    const serverHash = await tokens.getServerKeyHash(app.toLowerCase());
+    if (serverHash !== undefined && sameHash(serverHash, hash)) return { ok: true, writer: app.toLowerCase() };
+    return { ok: false, reason: "unknown" };
+  }
   if (stored.kind !== EDIT_KIND) return { ok: false, reason: "not-edit" };
   if (stored.app !== app.toLowerCase()) return { ok: false, reason: "other-app" };
   return { ok: true, writer: stored.nickname };

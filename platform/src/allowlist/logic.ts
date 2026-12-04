@@ -20,14 +20,17 @@ Commands:
   import </absolute/path/file.csv>   add or update the people in the file (header: email,group,role)
   list                               print how many people are allow-listed, per group and role
   remove <email> [--yes]             say whether this address has an entry; with --yes, remove it and delete the
-                                     edit link and the secrets (SSM values and dates) of the person's app
+                                     edit link, the secrets (SSM values and dates) and the server code
+                                     (function, role, log group) of the person's app
                                      (the person is signed out at their next call)
 
 Give the CSV file as an absolute path, outside this repository and any other git work tree.
 The command prints counts, never addresses.
 Run it with your own AWS credentials (dynamodb:UpdateItem, dynamodb:Scan, dynamodb:GetItem and
 dynamodb:DeleteItem on ${TABLE_NAME}; for remove also dynamodb:Query, dynamodb:BatchWriteItem,
-ssm:DescribeParameters and ssm:DeleteParameters on /ssd-workshop/apps/*).`;
+ssm:DescribeParameters and ssm:DeleteParameters on /ssd-workshop/apps/*, lambda:DeleteFunction,
+iam:ListAttachedRolePolicies, iam:DetachRolePolicy, iam:DeleteRole and logs:DeleteLogGroup on
+ssd-workshop-app-server-*).`;
 
 export type AllowlistCommand =
   | { command: "import"; file: string }
