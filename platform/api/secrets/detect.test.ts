@@ -125,6 +125,28 @@ describe("secretValueIn (ticket 3.31)", () => {
     expect(texts.filter((text) => !text.includes(standIn) && secretValueIn(text) !== undefined)).toEqual([]);
   });
 
+  // Fix after 3.34: the spec format names a secret as "- NAME (what it is for)"; the detector itself is unchanged.
+  it("WHEN a spec lists secrets in the current form THEN it passes, a name ending in API_KEY or ACCESS_TOKEN included", () => {
+    for (const line of [
+      "- NASA_API_KEY (the key for NASA's imagery service)",
+      "- OPENWEATHER_API_KEY (the key of your OpenWeather account, to read the forecast)",
+      "- WEATHER_KEY (the key of your OpenWeather account, to read the forecast)",
+      "- GITHUB_ACCESS_TOKEN (a token from your GitHub settings, to list your repositories)",
+    ]) {
+      expect(secretValueIn(`## Secrets\n${line}`), line).toBeUndefined();
+    }
+  });
+
+  it("WHEN a Secrets entry holds a value THEN it is refused as on main", () => {
+    const short = ["abc123", "def456", "ghi789"].join("");
+    expect(secretValueIn(`## Secrets\n- NASA_API_KEY: ${short}`)).toBe("code-key");
+    expect(secretValueIn(`## Secrets\n- NASA_API_KEY = ${short}`)).toBe("code-key");
+    expect(secretValueIn(`## Secrets\n- NASA_API_KEY (${HEX32})`)).toBe("token");
+    expect(secretValueIn(`## Secrets\n- NASA_API_KEY (${RANDOMISH})`)).toBe("token");
+    // Not asserted, as it is a gap, not a rule (decisions.md, fix after 3.34): a short value after a name that does not
+    // end in API_KEY was never refused on main ("- WEATHER_KEY: <18 characters>"), nor is it in parentheses.
+  });
+
   it("names the kind, never the value", () => {
     expect(secretValueIn(`key ${HEX32}`)).toBe("token");
     expect(secretValueIn(OPENAI_LIKE)).toBe("known-prefix");

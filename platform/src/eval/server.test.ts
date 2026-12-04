@@ -102,7 +102,7 @@ describe("the eval's local app server (ticket 3.32 criterion 2)", () => {
     const example = parsed.find((e) => anyIdeaKindOf(e.category) === "server-weather");
     expect(example?.expected).toBe("ready");
     expect(example?.spec).toMatch(/## Server\n- Read the current weather from OpenWeather/);
-    expect(example?.spec).toMatch(/## Secrets\n- WEATHER_KEY: /);
+    expect(example?.spec).toMatch(/## Secrets\n- WEATHER_KEY \(the key /);
     expect(screenNames(example?.spec ?? "")).toEqual(["Weather", "Towns"]);
     expect(parsed.indexOf(example as never)).toBe(parsed.length - 1);
   });

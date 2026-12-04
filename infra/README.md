@@ -489,7 +489,7 @@ drops `xray:PutTraceSegments`; `-deploy-read` denies the deploy role and the Cla
 
 ### Live check (after the deploy and the access stack)
 
-1. As a test participant whose spec has `## Secrets` with `- TEST_KEY: a test value`, open step 2 (or step 4): the
+1. As a test participant whose spec has `## Secrets` with `- TEST_KEY (a test value)`, open step 2 (or step 4): the
    Secrets card shows `TEST_KEY`, "Not set yet". Type a made-up value, Save: "Set on <today>", the field is empty.
 2. As Franck (`AWS_PROFILE=franck`), check the parameter's type without its value:
    `aws ssm describe-parameters --region eu-central-1 --parameter-filters Key=Name,Values=/ssd-workshop/apps/<nick>/TEST_KEY --query 'Parameters[].[Name,Type,Tier]'`

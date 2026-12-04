@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ALLOWED_EXTENSIONS, DATA_CLIENT_FIRST_REASON, KEY_VALUE_MIN_CHARS, MAX_APP_BYTES, MAX_PROBLEMS, checkApp, keysIn, outsideAddresses, readAppFolder, unpinnedScripts, type AppFile } from "./check.js";
+import { secretValueIn } from "../secrets/detect.js";
+import { ALLOWED_EXTENSIONS, DATA_CLIENT_FIRST_REASON, KEY_VALUE_MIN_CHARS, MAX_APP_BYTES, MAX_PROBLEMS, checkApp, keysIn, outsideAddresses, quotedKeyName, readAppFolder, unpinnedScripts, type AppFile } from "./check.js";
 
 /** Fake key values, built at run time so secret scanners do not take the test file for a leak (ticket 2.14). */
 const FAKE_KEY = ["FAKE", "test", "KEY", "0123456789", "not", "REAL"].join("");
@@ -556,54 +557,56 @@ describe("ticket 3.30 criterion 7: CDN libraries, fonts, tiles and pictures writ
 
 describe("API keys and tokens (ticket 2.14)", () => {
   const LONG = "a".repeat(KEY_VALUE_MIN_CHARS);
-  it.each([
-    ['fetch("https://api.example.com/x?api_key=abc123")', "app.js", "api_key="],
-    ['fetch("https://api.example.com/x?apikey=abc123")', "app.js", "apikey="],
-    ['fetch("https://api.example.com/x?APIKEY=abc123")', "app.js", "APIKEY="],
-    ['fetch("https://api.example.com/x?access_token=abc123")', "app.js", "access_token="],
-    ['const API_KEY = "abc123";', "app.js", "API_KEY ="],
-    ['const apiKey = "abc123";', "app.js", "apiKey ="],
-    ["const config = { apiKey: 'abc123' };", "app.js", "apiKey:"],
-    ['{ "api_key": "abc123" }', "data.json", 'api_key":'],
-    ['{ "accessToken": "abc123" }', "data.json", 'accessToken":'],
-    ['fetch(url, { headers: { "x-api-key": "abc123" } })', "app.js", 'api-key":'],
-    ['fetch(url, { headers: { Authorization: "Bearer abc123" } })', "app.js", "Authorization:"],
-    ['fetch(url, { headers: { "authorization": token } })', "app.js", 'authorization":'],
-    ['headers.set("Authorization", "Bearer abc123");', "app.js", 'Authorization",'],
-    [`fetch("https://maps.example.com/api?key=${LONG}")`, "app.js", "key="],
-    [`fetch("https://api.example.com/x?q=paris&appid=${LONG}")`, "app.js", "appid="],
-    [`fetch("https://api.example.com/x?q=1&token=${LONG}")`, "app.js", "token="],
-    ['<img src="https://api.example.com/x?api&#95;key=abc123">', "index.html", "api_key="],
-    ['fetch("https://api.example.com/x?api\\u005fkey=abc123")', "app.js", "api_key="],
-    ["See the api_key=abc123 example.", "notes.md", "api_key="],
+  // The name each reason quotes: since the fix after 3.34, without its quotes, ":", "=" or "," (was `api_key=`).
+  const FAILING: [string, string, string][] = [
+    ['fetch("https://api.example.com/x?api_key=abc123")', "app.js", "api_key"],
+    ['fetch("https://api.example.com/x?apikey=abc123")', "app.js", "apikey"],
+    ['fetch("https://api.example.com/x?APIKEY=abc123")', "app.js", "APIKEY"],
+    ['fetch("https://api.example.com/x?access_token=abc123")', "app.js", "access_token"],
+    ['const API_KEY = "abc123";', "app.js", "API_KEY"],
+    ['const apiKey = "abc123";', "app.js", "apiKey"],
+    ["const config = { apiKey: 'abc123' };", "app.js", "apiKey"],
+    ['{ "api_key": "abc123" }', "data.json", "api_key"],
+    ['{ "accessToken": "abc123" }', "data.json", "accessToken"],
+    ['fetch(url, { headers: { "x-api-key": "abc123" } })', "app.js", "api-key"],
+    ['fetch(url, { headers: { Authorization: "Bearer abc123" } })', "app.js", "Authorization"],
+    ['fetch(url, { headers: { "authorization": token } })', "app.js", "authorization"],
+    ['headers.set("Authorization", "Bearer abc123");', "app.js", "Authorization"],
+    [`fetch("https://maps.example.com/api?key=${LONG}")`, "app.js", "key"],
+    [`fetch("https://api.example.com/x?q=paris&appid=${LONG}")`, "app.js", "appid"],
+    [`fetch("https://api.example.com/x?q=1&token=${LONG}")`, "app.js", "token"],
+    ['<img src="https://api.example.com/x?api&#95;key=abc123">', "index.html", "api_key"],
+    ['fetch("https://api.example.com/x?api\\u005fkey=abc123")', "app.js", "api_key"],
+    ["See the api_key=abc123 example.", "notes.md", "api_key"],
     // Ticket 2.14 try 2: camelCase and run-together names, and a property named key, token or appid with a long value.
-    [`const weatherApiKey = "${FAKE_KEY}";`, "app.js", "ApiKey ="],
-    ['const config = { myAccessToken: "abc123" };', "app.js", "AccessToken:"],
-    ["const myApiKey = 'abc123';", "app.js", "ApiKey ="],
-    ['const WEATHERAPI_KEY = "abc123";', "app.js", "API_KEY ="],
-    ['{ "openWeatherApiKey": "abc123" }', "data.json", 'ApiKey":'],
-    ['headers.set("myAccessToken", "abc123");', "app.js", 'AccessToken",'],
-    [`{ "key": "${GOOGLE_LIKE}" }`, "data.json", "key:"],
-    [`const settings = { key: "${FAKE_KEY}" };`, "app.js", "key:"],
-    ['const token = "abc123def456ghi789";', "app.js", "token="],
-    [`config.appid = '${FAKE_KEY}';`, "app.js", "appid="],
-    ['{ "token" : "abcdef0123456789" }', "data.json", "token:"],
+    [`const weatherApiKey = "${FAKE_KEY}";`, "app.js", "ApiKey"],
+    ['const config = { myAccessToken: "abc123" };', "app.js", "AccessToken"],
+    ["const myApiKey = 'abc123';", "app.js", "ApiKey"],
+    ['const WEATHERAPI_KEY = "abc123";', "app.js", "API_KEY"],
+    ['{ "openWeatherApiKey": "abc123" }', "data.json", "ApiKey"],
+    ['headers.set("myAccessToken", "abc123");', "app.js", "AccessToken"],
+    [`{ "key": "${GOOGLE_LIKE}" }`, "data.json", "key"],
+    [`const settings = { key: "${FAKE_KEY}" };`, "app.js", "key"],
+    ['const token = "abc123def456ghi789";', "app.js", "token"],
+    [`config.appid = '${FAKE_KEY}';`, "app.js", "appid"],
+    ['{ "token" : "abcdef0123456789" }', "data.json", "token"],
     // Ticket 2.14 try 3: any name ending in key, token or appid, set() calls and query values joined with +.
-    [`const OPENWEATHER_KEY = "${FAKE_KEY}";`, "app.js", "KEY="],
-    [`const myKey = "${FAKE_KEY}";`, "app.js", "Key="],
-    [`const apiToken = "${FAKE_KEY}";`, "app.js", "Token="],
-    [`const WeatherApikey = "${FAKE_KEY}";`, "app.js", "Apikey="],
-    [`const weatherAppId = "${FAKE_KEY}";`, "app.js", "AppId="],
-    [`const my_token = "${FAKE_KEY}";`, "app.js", "token="],
-    [`url.searchParams.set("appid", "${FAKE_KEY}");`, "app.js", '"appid",'],
-    [`params.append('key', '${GOOGLE_LIKE}');`, "app.js", "'key',"],
-    [`const url = "https://x.y/?appid=" + "${FAKE_KEY}";`, "app.js", "appid="],
-    [`const url = "https://x.y/?q=paris&key=" + "${FAKE_KEY}";`, "app.js", "key="],
+    [`const OPENWEATHER_KEY = "${FAKE_KEY}";`, "app.js", "KEY"],
+    [`const myKey = "${FAKE_KEY}";`, "app.js", "Key"],
+    [`const apiToken = "${FAKE_KEY}";`, "app.js", "Token"],
+    [`const WeatherApikey = "${FAKE_KEY}";`, "app.js", "Apikey"],
+    [`const weatherAppId = "${FAKE_KEY}";`, "app.js", "AppId"],
+    [`const my_token = "${FAKE_KEY}";`, "app.js", "token"],
+    [`url.searchParams.set("appid", "${FAKE_KEY}");`, "app.js", "appid"],
+    [`params.append('key', '${GOOGLE_LIKE}');`, "app.js", "key"],
+    [`const url = "https://x.y/?appid=" + "${FAKE_KEY}";`, "app.js", "appid"],
+    [`const url = "https://x.y/?q=paris&key=" + "${FAKE_KEY}";`, "app.js", "key"],
     // A key with dashes or underscores still counts when one part mixes letters and digits.
-    [`const MAPS_KEY = "${GOOGLE_LIKE_DASHED}";`, "app.js", "KEY="],
-    [`const GITHUB_TOKEN = "${GITHUB_LIKE}";`, "app.js", "TOKEN="],
-    ['const STORAGE_KEY = "movieWatchlist2024";', "app.js", "KEY="],
-  ])("fails %s and names the file, the line and what looks like a key, not its value", (line, file, shown) => {
+    [`const MAPS_KEY = "${GOOGLE_LIKE_DASHED}";`, "app.js", "KEY"],
+    [`const GITHUB_TOKEN = "${GITHUB_LIKE}";`, "app.js", "TOKEN"],
+    ['const STORAGE_KEY = "movieWatchlist2024";', "app.js", "KEY"],
+  ];
+  it.each(FAILING)("fails %s and names the file, the line and what looks like a key, not its value", (line, file, shown) => {
     const result = check(text(file, `first line\n\n${line}\nlast line`));
     expect(result.ok).toBe(false);
     expect(result.problems).toEqual([
@@ -654,8 +657,75 @@ describe("API keys and tokens (ticket 2.14)", () => {
     expect(check(text("app.js", line), text("notes.md", line)).problems).toEqual([]);
   });
 
+  // Fix after 3.34: participants paste a failed build's reason into the chat; the reason must pass the chat's own filter.
+  it("WHEN any key reason checkApp gives is pasted in the chat or the spec editor THEN secretValueIn lets it through", () => {
+    for (const [line, file] of FAILING) {
+      for (const problem of check(text(file, `first line\n\n${line}\nlast line`)).problems) {
+        const pasted = `${problem.file ?? ""}, line ${problem.line ?? 0}: ${problem.reason}`;
+        expect(secretValueIn(pasted), pasted).toBeUndefined();
+      }
+    }
+    // The report of the bug, as the old reason quoted it, was refused; the reason now quotes the bare name.
+    const reported = check(text("SPEC.md", "## Secrets\n- NASA_API_KEY: the key for NASA's imagery service")).problems[0]?.reason ?? "";
+    expect(reported).toContain("(API_KEY)");
+    expect(secretValueIn(`SPEC.md, line 2: ${reported}`)).toBeUndefined();
+    expect(secretValueIn("SPEC.md, line 2: It holds what looks like a key or password for another service (API_KEY:).")).toBe("code-key");
+  });
+
+  it("quotes a found name without the quotes, spaces and separators around it", () => {
+    expect(["api_key=", 'api-key":', "API_KEY =", "'key',", '"appid",', "Authorization:", "KEY="].map(quotedKeyName)).toEqual(["api_key", "api-key", "API_KEY", "key", "appid", "Authorization", "KEY"]);
+    // A name padded with a long run of spaces stays quick to clean and is cut short in the reason.
+    const started = performance.now();
+    expect(quotedKeyName(`api_key${" ".repeat(256 * 1024)}=`)).toBe("api_key");
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("sets the long-value threshold for key= at 16 characters", () => {
     expect(KEY_VALUE_MIN_CHARS).toBe(16);
+  });
+});
+
+describe("fix after 3.34: secret names in SPEC.md", () => {
+  // francky's SPEC.md, with its secret named in the current form (spec-v7).
+  const FRANCKY_SPEC = [
+    "# Flooded globe",
+    "",
+    "```mermaid",
+    "flowchart TD",
+    "  globe[Globe] -->|slider| step[Temperature step]",
+    "  globe -->|reads| nasa[NASA imagery]",
+    "```",
+    "",
+    "## What it does",
+    "A globe that shows land flooded at each temperature step, with NASA's picture of the day.",
+    "",
+    "## Screens",
+    "- Globe: the globe, a slider from 0 to 4 degrees and the picture of the day.",
+    "",
+    "## Data it keeps",
+    "- Nothing.",
+    "",
+    "## Server",
+    "- Reads NASA's picture of the day with the participant's key.",
+    "",
+    "## Secrets",
+    "- NASA_API_KEY (the key for NASA's imagery service)",
+    "- OPENWEATHER_API_KEY (the key of your OpenWeather account, to read the forecast)",
+  ].join("\n");
+
+  it("WHEN SPEC.md names a secret ending in API_KEY in the current form THEN the deploy check passes it", () => {
+    expect(check(text("SPEC.md", FRANCKY_SPEC)).problems).toEqual([]);
+  });
+
+  it("WHEN SPEC.md writes a value after the name THEN the deploy check still fails it, as before", () => {
+    const value = ["abc123", "def456", "ghi789"].join("");
+    for (const line of [`- NASA_API_KEY: ${value}`, `- NASA_API_KEY = ${value}`]) {
+      const result = check(text("SPEC.md", FRANCKY_SPEC.replace("- NASA_API_KEY (the key for NASA's imagery service)", line)));
+      expect(result.ok, line).toBe(false);
+      expect(JSON.stringify(result.problems)).not.toContain(value);
+    }
+    // The 3.31 form keeps failing for such a name (the change AI rewrites it, decisions.md); the detector is not relaxed.
+    expect(check(text("SPEC.md", FRANCKY_SPEC.replace("- NASA_API_KEY (", "- NASA_API_KEY: ("))).ok).toBe(false);
   });
 });
 

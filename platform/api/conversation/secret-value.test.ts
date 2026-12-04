@@ -2,6 +2,7 @@
 // in step 4's edited spec is refused by the route before anything is read, stored or queued for the AI worker (so no
 // model call can see it), and only the outcome is logged. Ordinary messages pass. Run on the in-memory table and queue.
 import { describe, expect, it } from "vitest";
+import { checkApp } from "../build/check.js";
 import type { HttpRequest, HttpResponse } from "../http.js";
 import { SESSION_COOKIE } from "../session/session.js";
 import { SECRET_TEXTS } from "../workshop/texts.js";
@@ -161,6 +162,29 @@ describe("a key typed in the conversation (ticket 3.31, criterion 1)", () => {
     const answer = await s.call(message(t, text));
     expect(answer.statusCode).toBe(202);
     expect(s.queue.sent).toHaveLength(1);
+  });
+
+  // Fix after 3.34: a secret named in the current form, its name ending in API_KEY, passes the spec editor and the chat.
+  it("WHEN the edited spec names a secret ending in API_KEY in the current form THEN it goes on, and a value after it is still refused", async () => {
+    const named = SPEC.replace("- WEATHER_KEY: the key of your OpenWeather account.", "- NASA_API_KEY (the key for NASA's imagery service)");
+    const s = setup();
+    expect((await s.call(edit(named))).statusCode).toBe(202);
+    const t = setup();
+    expect((await t.call(message(LIVE, `Please keep this line:\n${named.split("\n").at(-1) ?? ""}`))).statusCode).toBe(202);
+    // The deploy check's reason for the old form, pasted in the chat as francky did, passes too.
+    const failed = checkApp([{ path: "SPEC.md", kind: "file", bytes: new TextEncoder().encode("## Secrets\n- NASA_API_KEY: the key for NASA's imagery service") }]);
+    const problem = failed.problems.find((p) => p.file === "SPEC.md");
+    expect(problem?.reason).toContain("(API_KEY)");
+    const v = setup();
+    expect((await v.call(message(LIVE, `The build failed: SPEC.md, line ${problem?.line ?? 0}: ${problem?.reason ?? ""} What should I do?`))).statusCode).toBe(202);
+    for (const line of [`- NASA_API_KEY: ${KEY}`, `- NASA_API_KEY (${KEY})`, "- NASA_API_KEY: " + ["abc123", "def456", "ghi789"].join("")]) {
+      const u = setup();
+      const before = u.stored();
+      const answer = await u.call(edit(SPEC.replace("- WEATHER_KEY: the key of your OpenWeather account.", line)));
+      expect(answer.statusCode, line).toBe(422);
+      expect(u.stored()).toBe(before);
+      expect(u.queue.sent).toEqual([]);
+    }
   });
 
   it("WHEN the edited spec only names its secrets THEN it goes on as before", async () => {

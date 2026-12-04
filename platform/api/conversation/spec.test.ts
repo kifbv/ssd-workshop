@@ -137,7 +137,7 @@ describe("the spec format (criterion 1)", () => {
   });
 
   it("asks for the format, the diagram and question-versus-change in the prompt, with the current spec", () => {
-    expect(SPEC_PROMPT_VERSION).toBe("spec-v6");
+    expect(SPEC_PROMPT_VERSION).toBe("spec-v7");
     // Ticket 2.14: an outside source is named in plain words, never with an address or a key.
     expect(SPEC_SYSTEM_PROMPT).toContain('name the information and its source in plain words where the app uses it (for example "movie posters and summaries from Wikipedia")');
     expect(SPEC_SYSTEM_PROMPT).toContain("Never write web addresses, keys or technical words about it.");
@@ -159,7 +159,11 @@ describe("the spec format (criterion 1)", () => {
     expect(SPEC_FORMAT_AND_RULES).toContain("AI: the app may use AI for anything (a chat, writing or rewriting texts, answering questions, reading photos");
     expect(SPEC_FORMAT_AND_RULES).not.toContain("four tasks only");
     expect(SPEC_FORMAT_AND_RULES).toContain("the app may use any outside service or website, free or paid, with or without a key or an account");
-    expect(SPEC_FORMAT_AND_RULES).toContain('List each one in "## Secrets" as "- NAME_IN_CAPITALS_WITH_UNDERSCORES: what it is for');
+    // Fix after 3.34 (spec-v7): the name is followed by the words in parentheses, never ":" or "=" (was "- NAME: ...").
+    expect(SPEC_FORMAT_AND_RULES).toContain('List each one in "## Secrets" as "- NAME_IN_CAPITALS_WITH_UNDERSCORES (what it is for and where the participant finds it)", for example "- WEATHER_KEY (the key of your OpenWeather account, to read the forecast)"');
+    expect(SPEC_FORMAT_AND_RULES).toContain("never a colon or an equals sign after the name");
+    expect(SPEC_FORMAT_AND_RULES).toContain("## Secrets\n- NAME_OF_THE_SECRET (what it is for and where the participant finds it)\n</spec>");
+    expect(SPEC_FORMAT_AND_RULES).not.toMatch(/[A-Z_]{3,}: what it is for|WEATHER_KEY: /);
     expect(SPEC_FORMAT_AND_RULES).toContain("Never write a secret's value in the spec, even when the participant gave it: the participant types each value in the Secrets form on the workshop page");
     expect(SPEC_SYSTEM_PROMPT).toContain("never repeat it, not even in part, and never write it in the spec");
     expect(SPEC_FORMAT_AND_RULES).toContain('say what in "## Server"');
@@ -215,7 +219,7 @@ describe("the spec format (criterion 1)", () => {
   it("sends the spec prompt with the current spec and a larger token limit", async () => {
     const model = new FakeModel([{ text: "Screens are views.", inputTokens: 5, outputTokens: 5 }]);
     const answer = await answerMessage(model, "spec", [{ question: "a run log", answer: "Who for?" }], "What is a screen?", undefined, SPEC_V1);
-    expect(answer).toMatchObject({ text: "Screens are views.", promptVersion: "spec-v6", offersSpec: false, historyCount: 2 });
+    expect(answer).toMatchObject({ text: "Screens are views.", promptVersion: "spec-v7", offersSpec: false, historyCount: 2 });
     expect(answer.spec).toBeUndefined();
     expect(model.requests[0]).toMatchObject({ maxTokens: SPEC_MAX_TOKENS, system: specSystemPrompt(SPEC_V1) });
   });
@@ -315,7 +319,7 @@ describe("criterion 1 and 2: the spec is written, explained and changed", () => 
     expect(request.messages.map((m) => m.text)).toEqual(["a run log for me", "Who is it for?", WRITE_SPEC_REQUEST]);
     expect(s.model.requests).toHaveLength(5);
     expect(s.table.specs.get("me-1")).toEqual([{ version: 1, text: SPEC_V1, messageId: id, createdAt: expect.any(String) as unknown }]);
-    expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ text: "Here is your spec.", specVersion: 1, promptVersion: "spec-v6" });
+    expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ text: "Here is your spec.", specVersion: 1, promptVersion: "spec-v7" });
     // The spec is never kept in the reply's text, so it never goes back to the model as history.
     expect(s.table.replies.get("me-1")?.get(id)?.text).not.toContain("flowchart");
 
@@ -522,6 +526,22 @@ describe("specSecrets (ticket 3.31)", () => {
       { name: "MAP_TOKEN", purpose: "the map" },
       { name: "MAIL_PASSWORD", purpose: "emails" },
       { name: "JUST_A_NAME", purpose: "" },
+    ]);
+  });
+
+  // Fix after 3.34: the form the AI writes since spec-v7; the 3.31 form above stays readable for live specs.
+  it("reads the current form, \"- NAME (what it is for)\", a final full stop allowed, beside the old one", () => {
+    expect(
+      specSecrets(
+        withSecrets(
+          "- NASA_API_KEY (the key for NASA's imagery service)\n- OPENWEATHER_API_KEY (the key of your OpenWeather account, to read the forecast).\n* `MAP_TOKEN` (the map (tiles))\n- WEATHER_KEY: the forecast\n- NASA_API_KEY (again)",
+        ),
+      ),
+    ).toEqual([
+      { name: "NASA_API_KEY", purpose: "the key for NASA's imagery service" },
+      { name: "OPENWEATHER_API_KEY", purpose: "the key of your OpenWeather account, to read the forecast" },
+      { name: "MAP_TOKEN", purpose: "the map (tiles)" },
+      { name: "WEATHER_KEY", purpose: "the forecast" },
     ]);
   });
 
