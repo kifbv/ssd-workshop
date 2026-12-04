@@ -45,7 +45,8 @@ const itemConditionFailed = (error: unknown): boolean => error instanceof Error 
 /** What each type's Query projects (all in BY_TYPE_INDEX_ATTRIBUTES, plus the keys). */
 export const ROSTER_PROJECTIONS = {
   participant: ["id", "nickname", "role", "group", "step", "stepSince", "createdAt", "paused", "extraBudget", "changeRequestsUsed"],
-  conversation: ["pk", "buildId", "state", "pendingId"],
+  // Ticket 3.41: the build id only; `state` and `pendingId` went with the facilitator holds (3.40).
+  conversation: ["pk", "buildId"],
   usage: ["participantId", "costUsd"],
   build: ["buildId", "participantId", "status", "launchedAt", "kind", "changeNumber"],
   // Ticket 3.33: the apps' running-cost figures (one item per app and day, and all apps'), read from their keys.
@@ -155,8 +156,6 @@ export class DynamoFacilitatorStore extends DynamoConversationStore implements F
       if (pk === undefined || !pk.startsWith(PARTICIPANT_PREFIX)) continue;
       roster.conversations.set(pk.slice(PARTICIPANT_PREFIX.length), {
         ...(item.buildId?.S === undefined ? {} : { buildId: item.buildId.S }),
-        ...(item.state?.S === undefined ? {} : { state: item.state.S }),
-        ...(item.pendingId?.S === undefined ? {} : { pendingId: item.pendingId.S }),
       });
     }
     for (const item of usage) {

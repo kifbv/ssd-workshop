@@ -1051,6 +1051,13 @@ describe("api stack: the index by type (ticket 3.10)", () => {
         StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
       },
     });
+    // Ticket 3.41: the dashboard reads no conversation state or message in flight since 3.40 (least privilege); the index
+    // still projects them (a projection cannot change in place).
+    for (const name of ["state", "pendingId"]) {
+      expect(FACILITATOR_INDEX_READ_ATTRIBUTES, name).not.toContain(name);
+      expect(BY_TYPE_INDEX_ATTRIBUTES as readonly string[], name).toContain(name);
+    }
+    expect(FACILITATOR_INDEX_READ_ATTRIBUTES).toEqual(["pk", "sk", BY_TYPE_INDEX_KEY, ...BY_TYPE_INDEX_ATTRIBUTES.filter((name) => name !== "state" && name !== "pendingId")]);
     expect(FACILITATOR_INDEX_TYPES as readonly string[]).not.toContain("allow");
     expect(FACILITATOR_INDEX_TYPES as readonly string[]).not.toContain("session");
   });

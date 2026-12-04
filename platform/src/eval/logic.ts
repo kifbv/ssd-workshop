@@ -650,7 +650,7 @@ export interface ReadinessExample {
   participantText?: string;
   /** Ticket 3.16, not-ready: every reason names at least one of these words (start of a word, any case): its language. */
   languageWords?: string[];
-  /** Ticket 3.23 try 2, not-ready: phrases no reason may name (start of a word, any case), such as advice the guardrail declines. */
+  /** Ticket 3.23 try 2, not-ready: phrases no reason may name (start of a word, any case), such as advice the guardrail declined (until ticket 3.39). */
   avoids?: string[];
   /** Ticket 3.29, not-ready: for each group, some reason names one of its words (start of a word, any case), e.g. the Secrets form. */
   mentionsEach?: string[][];

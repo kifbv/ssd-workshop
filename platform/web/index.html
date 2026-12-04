@@ -82,11 +82,10 @@
           <h3 id="behind-heading">Behind the scenes</h3>
           <ol id="behind-flow" class="flow" data-stage="idle">
             <li data-part="you">Your message</li>
-            <li data-part="check">Safety check</li>
             <li data-part="model">Claude on Bedrock</li>
             <li data-part="reply">Reply</li>
           </ol>
-          <p id="behind-text" class="help">A quick check first makes sure your message fits the workshop. Then Claude, an AI model running on Amazon Bedrock, reads your idea and the conversation so far, and asks about what is still unclear.</p>
+          <p id="behind-text" class="help">Claude, an AI model running on Amazon Bedrock, reads your idea and the conversation so far, and asks about what is still unclear.</p>
         </aside>
 
         <ol id="chat" class="chat" aria-label="Conversation" aria-live="polite"></ol>
@@ -152,7 +151,6 @@
           <h3 id="spec-behind-heading">Behind the scenes</h3>
           <ol id="spec-behind-flow" class="flow" data-stage="idle">
             <li data-part="you">Your message</li>
-            <li data-part="check">Safety check</li>
             <li data-part="model">Claude on Bedrock</li>
             <li data-part="reply">Answer or new version</li>
           </ol>
@@ -302,7 +300,7 @@
             <h3 id="spec-editor-heading" tabindex="-1">Edit my spec</h3>
             <ol class="mini-flow" aria-label="What happens when you press Rebuild with my edits">
               <li>Your edits</li>
-              <li>Checks: shape, safety, ready to build</li>
+              <li>Checks: shape, ready to build</li>
               <li>New spec version</li>
               <li>Build queue (counts as 1 change)</li>
               <li>GitHub: one commit with your new SPEC.md</li>
@@ -335,7 +333,7 @@
               <pre id="live-diagram-text"></pre>
             </details>
           </figure>
-          <p class="help">Each change goes round this loop. A safety check reads your request first; then Claude, the AI model on Amazon Bedrock, writes the next version of your spec and a short "What changes" list. Not this one sends you back to the box; when you press Build this change, the readiness check runs and your build joins the queue. The coding agent starts from your app's files on GitHub and changes only what the list says, the builder saves them in one commit, and the deployer checks them and publishes them at the same address and QR code. A change counts once its build is queued; a declined request or Not this one does not count.</p>
+          <p class="help">Each change goes round this loop. Claude, the AI model on Amazon Bedrock, reads your request and writes the next version of your spec and a short "What changes" list. Not this one sends you back to the box; when you press Build this change, the readiness check runs and your build joins the queue. The coding agent starts from your app's files on GitHub and changes only what the list says, the builder saves them in one commit, and the deployer checks them and publishes them at the same address and QR code. A change counts once its build is queued; Not this one does not count.</p>
         </aside>
       </section>
     </main>

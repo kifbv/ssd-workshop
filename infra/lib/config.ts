@@ -329,8 +329,8 @@ export const SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "aiBudgetUsd", "changeReque
 
 /**
  * Ticket 3.10: Lambda function, role and log group of the facilitator routes (`/api/facilitator/...`: the dashboard's
- * list and its actions), for facilitators and the admin. Its own function, so its writes (pause, extra budget, flag
- * decisions, retry requests) are on a role no participant route runs as.
+ * list and its actions), for facilitators and the admin. Its own function, so its writes (pause, extra budget, retry
+ * requests; flag decisions until ticket 3.40) are on a role no participant route runs as.
  */
 export const FACILITATOR_FUNCTION_NAME = `${PREFIX}-api-facilitator`;
 /**
@@ -351,6 +351,9 @@ export const FACILITATOR_INDEX_TYPES = ["participant", "conversation", "usage", 
  * (`id`, `nickname`, `role`, `group`, `step`, `stepSince`, `createdAt`, `paused`, `extraBudget`, `changeRequestsUsed`),
  * a conversation (`buildId`, `state`, `pendingId`), a usage total (`participantId`, `costUsd`) and a build (`buildId`,
  * `participantId`, `status`, `launchedAt`, `kind`, `changeNumber`). Never `email`, a message's `text` or a spec.
+ * Ticket 3.41: the dashboard no longer reads a conversation's `state` and `pendingId` (unused since 3.40's removal of
+ * the facilitator holds); they stay projected because DynamoDB cannot change an index's projection in place (a new
+ * index would be needed), but FACILITATOR_INDEX_READ_ATTRIBUTES no longer names them.
  */
 export const BY_TYPE_INDEX_ATTRIBUTES = [
   "id",
@@ -373,8 +376,18 @@ export const BY_TYPE_INDEX_ATTRIBUTES = [
   "kind",
   "changeNumber",
 ] as const;
-/** Ticket 3.10: what the facilitator role may name in a Query of BY_TYPE_INDEX_NAME (projected, `SPECIFIC_ATTRIBUTES`). */
-export const FACILITATOR_INDEX_READ_ATTRIBUTES = ["pk", "sk", BY_TYPE_INDEX_KEY, ...BY_TYPE_INDEX_ATTRIBUTES] as const;
+/** Ticket 3.41: projected names the facilitator role may no longer name in a Query (unused since ticket 3.40). */
+export const FACILITATOR_INDEX_UNREAD_ATTRIBUTES = ["state", "pendingId"] as const;
+/**
+ * Ticket 3.10: what the facilitator role may name in a Query of BY_TYPE_INDEX_NAME (projected, `SPECIFIC_ATTRIBUTES`).
+ * Ticket 3.41: every projected name but FACILITATOR_INDEX_UNREAD_ATTRIBUTES (least privilege).
+ */
+export const FACILITATOR_INDEX_READ_ATTRIBUTES: readonly string[] = [
+  "pk",
+  "sk",
+  BY_TYPE_INDEX_KEY,
+  ...BY_TYPE_INDEX_ATTRIBUTES.filter((name) => !(FACILITATOR_INDEX_UNREAD_ATTRIBUTES as readonly string[]).includes(name)),
+];
 /**
  * Ticket 3.10: the names the facilitator role may name in `PARTICIPANT#*` (UpdateItem): Pause and Resume (`paused`), Add
  * budget (`extraBudget`, the server's $2 step) and Retry's note on the conversation (`updatedAt`), each conditional on
@@ -598,8 +611,8 @@ export const AI_WORKER_FUNCTION_NAME = `${PREFIX}-api-ai-worker`;
 /**
  * The attribute names the AI worker may update in `PARTICIPANT#*` (UpdateItem only): a message's
  * status (ticket 3.39: no guardrail result any more), the reply with its prompt, tokens, cost and `offersSpec` (ticket 1.8), the conversation's state
- * and the usage totals. Never `step`, `role`, `group`, `nickname`, `id` or `approvedTextHash` (only a
- * facilitator's approval of a message flagged before ticket 3.39 sets it). Ticket 1.9: a
+ * and the usage totals. Never `step`, `role`, `group`, `nickname`, `id` or `approvedTextHash` (no role writes it
+ * since ticket 3.40, which removed the facilitator's approval of a flagged message). Ticket 1.9: a
  * new spec version (`specVersion`, `messageId`) and the conversation's `latestSpecVersion`; never
  * `approvedSpecVersion` or `approvedAt` (only the participant's Approve spec sets them).
  * Ticket 2.7: the readiness check's outcome moves the profile's `step` (approved to building, or back to spec),

@@ -275,6 +275,21 @@ describe("ticket 3.40 criterion 1: a conversation left waiting by a flag before 
     expect(s.model.requests.at(-1)?.messages).toEqual([{ role: "user", text: "a medication reminder list then" }]);
     expect(s.logs.some((l) => (l.outcome as string) === "waiting")).toBe(false);
   });
+
+  it("ticket 3.41 (3.40 access review): WHEN two messages are sent back to back on a conversation stored waiting THEN the first is accepted (202) and the second is busy (409)", async () => {
+    const s = setup();
+    const flagged = await flaggedBefore(s, "An app that tells people which medicine to take");
+    expect(s.table.conversations.get("me-1")).toMatchObject({ state: "waiting", pendingId: flagged });
+    const first = await handleConversationRequest(send("a medication reminder list then"), s.deps);
+    expect(first.statusCode).toBe(202);
+    const id = json(first)["id"] as string;
+    // The first send rewrote the state to open with its message in flight, so `waiting` lets only one message through.
+    const second = await handleConversationRequest(send("and a weekly summary"), s.deps);
+    expect(second.statusCode).toBe(409);
+    expect(json(second)).toEqual({ message: MESSAGES.busy, reason: "busy" });
+    expect(s.table.conversations.get("me-1")).toMatchObject({ state: "open", pendingId: id });
+    expect(s.queue.sent).toHaveLength(1);
+  });
 });
 
 describe("criterion 5: prompt, reply, tokens and cost are stored per participant", () => {
