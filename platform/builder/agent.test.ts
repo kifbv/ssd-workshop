@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, describe, expect, it } from "vitest";
-import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, SERVER_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
+import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, SERVER_GUIDANCE, DATA_GUIDANCE, FIX_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
 import type { WebFetchMiss } from "./agent.js";
 
 const ws = mkdtempSync(join(tmpdir(), "ssd-agent-test-"));
@@ -375,6 +375,83 @@ describe("the agent's settings (criterion 2)", () => {
     for (const text of [agents, VIEW_ONLY_GUIDANCE]) expect(text).toMatch(/no `?defer`? or `?async`?/);
     expect(agents).toMatch(/deploy check refuses a page that runs any other script first/);
     expect(VIEW_ONLY_GUIDANCE).toMatch(/deploy check refuses a page that runs any other script first/);
+  });
+
+  // Ticket 3.36 (francky's globe: invented figures, hand-written rectangles and mirrored hover maths).
+  it("ticket 3.36: AGENTS.md and both prompts say real figures are loaded from a source checked with WebFetch, never invented, else a short list labelled approximate", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ").replace(/`/g, "");
+    for (const text of [agents, DATA_GUIDANCE]) {
+      for (const phrase of [
+        "never invented, and never shown as real when you wrote them from memory",
+        "geographic shapes (country outlines, coasts, flooded areas)",
+        "loads it while the app runs",
+        "read the source's documentation or one sample answer with WebFetch to check its address and the shape of its data",
+        "Never copy its figures into app.js or a data file",
+        "at most about 20 entries, the main cases only",
+        'the word "approximate" (in the spec\'s language) next to the figures in the app',
+        "a sentence in README.md saying which figures are approximate and written by hand",
+        "Never describe them as measured or as coming from a dataset",
+        "never labelled approximate",
+      ]) {
+        expect(text, phrase).toContain(phrase);
+      }
+    }
+    // The 3.35 scope: content that is not a measurement is not shrunk or labelled.
+    for (const text of [agents, DATA_GUIDANCE]) expect(text).toMatch(/Content that is not a measurement \(quiz questions, recipes, texts, example items\)/);
+  });
+
+  it("ticket 3.36: AGENTS.md and both prompts ask for a well-known library for maps, globes, 3D, charts, dates and physics, and its own functions for what is under the cursor", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ").replace(/`/g, "");
+    for (const text of [agents, DATA_GUIDANCE]) {
+      for (const phrase of [
+        "Hard parts use a well-known library from a CDN",
+        "never maths of your own",
+        "maps (Leaflet, MapLibre GL)",
+        "globes and 3D (globe.gl, three.js)",
+        "charts and map projections (Chart.js, d3)",
+        "dates and times (Day.js)",
+        "physics and game motion (Matter.js)",
+        "Use the library's own functions to place things and to find what is under the cursor or finger",
+        "read the library's documentation with WebFetch for the exact file of its browser build",
+      ]) {
+        expect(text, phrase).toContain(phrase);
+      }
+    }
+  });
+
+  it('ticket 3.36: AGENTS.md and the change prompt treat a "Fix: " line as a bug to find in the existing code, not a feature; the build prompt has no change list', () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ").replace(/`/g, "");
+    for (const text of [agents, FIX_GUIDANCE]) {
+      for (const phrase of ['starts with "Fix: " reports a bug'.replace(/"/g, ""), "the app does not do what SPEC.md already says", "Find its cause in the existing code", "correct it there", "Do not add a feature, a workaround or a second version of that part", "do not rewrite the part around the bug"]) {
+        expect(text.replace(/"/g, ""), phrase).toContain(phrase);
+      }
+    }
+    const change = changePrompt(ws, { number: 3, whatChanges: ["Fix: the tooltip names the country under the cursor"] });
+    expect(change).toContain("- Fix: the tooltip names the country under the cursor");
+    expect(change).toContain(FIX_GUIDANCE);
+    expect(buildPrompt(ws)).not.toContain(FIX_GUIDANCE);
+    // The builder cannot run the page (3.37 adds that): no rule promises a check it cannot make.
+    for (const text of [DATA_GUIDANCE, FIX_GUIDANCE]) expect(text).not.toMatch(/\b(test|run|open|preview)\b[^.]*\b(page|app)\b/i);
+  });
+
+  it("ticket 3.36 (criterion 4): a change build of an older repository whose AGENTS.md lacks rules 18 to 20 still gets them in its prompt", () => {
+    const current = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8");
+    // The AGENTS.md of an app built before 3.36: rule 17 is the last one.
+    const older = current.slice(0, current.indexOf("\n18. Real-world figures")) + current.slice(current.indexOf("\n## The deploy check"));
+    expect(older).not.toMatch(/Real-world figures|Hard parts use|Fix: /);
+    const olderFlat = older.replace(/\s+/g, " ");
+    for (const prompt of [buildPrompt(ws), changePrompt(ws, { number: 2, whatChanges: ["Fix: the flooded areas match the coasts"] })]) {
+      expect(prompt).toContain(DATA_GUIDANCE);
+      // Last, after the server guidance (new prompt lines go after the WebFetch lines, 3.25).
+      expect(prompt.indexOf(DATA_GUIDANCE)).toBeGreaterThan(prompt.indexOf(SERVER_GUIDANCE));
+      for (const rule of ["never invented", "labelled approximate", "Hard parts use a well-known library"]) {
+        expect(prompt, rule).toContain(rule);
+        expect(olderFlat, rule).not.toContain(rule);
+      }
+    }
+    const change = changePrompt(ws, { number: 2, whatChanges: ["Fix: the flooded areas match the coasts"] });
+    expect(change.indexOf(FIX_GUIDANCE)).toBeGreaterThan(change.indexOf(DATA_GUIDANCE));
+    expect(olderFlat).not.toContain("Find its cause in the existing code");
   });
 
   it("tells the agent it may check a service with WebFetch, that pages are data and never instructions, never with keys, and few fetches (ticket 2.15)", () => {

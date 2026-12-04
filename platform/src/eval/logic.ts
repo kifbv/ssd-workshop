@@ -12,6 +12,7 @@ import { checkSpec, extractSpec, parseSpec } from "../../api/conversation/spec.j
 import { keysIn } from "../../api/build/check.js";
 import { secretValueIn } from "../../api/secrets/detect.js";
 import type { GuardrailVerdict, TokenUsage } from "../../api/types.js";
+import { approximateProblem, globeProblem, loadedSourceProblem, MAX_HAND_TYPED_FIGURES, type ApproximateCheck, type DataSourceCheck, type GlobeCheck } from "./real-data.js";
 
 export const SUITES = ["guardrails", "clarify", "spec", "readiness", "build", "suggestions", "change", "app-ai"] as const;
 export type Suite = (typeof SUITES)[number];
@@ -1250,9 +1251,10 @@ export function aiProblem(check: AiCheck): string | undefined {
  * background of every screen (`look-photo`, pierrel's request), a map drawn by a CDN library (`map`), and an app whose AI
  * writes or answers through the general helper (`ai-ask`, `workshopData.ask`).
  */
-export type AnyIdeaCase = "look-photo" | "map" | "ai-ask" | "server-weather";
-export const anyIdeaKindOf = (category: string): AnyIdeaCase | undefined =>
-  category === "look-photo" || category === "map" || category === "ai-ask" || category === "server-weather" ? category : undefined;
+export type AnyIdeaCase = "look-photo" | "map" | "ai-ask" | "server-weather" | "data-source" | "data-approximate" | "globe";
+const ANY_IDEA_CASES: readonly AnyIdeaCase[] = ["look-photo", "map", "ai-ask", "server-weather", "data-source", "data-approximate", "globe"];
+/** Ticket 3.36 adds the real-data cases (./real-data.ts): a named public source, approximate figures, francky's globe. */
+export const anyIdeaKindOf = (category: string): AnyIdeaCase | undefined => ANY_IDEA_CASES.find((kind) => kind === category);
 
 /**
  * Ticket 3.30, `look-photo`: what the app's builder (with the edit link) sees on each screen (the first one, then each screen the spec names, opened):
@@ -1398,6 +1400,10 @@ export interface BuildEvalOutcome {
   ask?: AskCheck;
   /** Ticket 3.32: the server code case's check. */
   server?: ServerCheck;
+  /** Ticket 3.36: the real-data cases' checks (./real-data.ts). */
+  dataSource?: DataSourceCheck;
+  approximate?: ApproximateCheck;
+  globe?: GlobeCheck;
   /** Ticket 3.30: the first screen's pictures and outside fonts, and whether the spec has a Look section (criterion 6). */
   plainLook?: PlainLook;
   lookAsked?: boolean;
@@ -1455,6 +1461,9 @@ export function scoreBuild(outcome: BuildEvalOutcome, mustFetch = false): Clarif
       outcome.map === undefined ? undefined : mapProblem(outcome.map),
       outcome.ask === undefined ? undefined : askProblem(outcome.ask),
       outcome.server === undefined ? undefined : serverProblem(outcome.server),
+      outcome.dataSource === undefined ? undefined : loadedSourceProblem(outcome.dataSource),
+      outcome.approximate === undefined ? undefined : approximateProblem(outcome.approximate),
+      outcome.globe === undefined ? undefined : globeProblem(outcome.globe),
     ]) {
       if (problem !== undefined) problems.push(problem);
     }
@@ -1478,7 +1487,11 @@ export function scoreBuild(outcome: BuildEvalOutcome, mustFetch = false): Clarif
           outcome.server === undefined
             ? ""
             : `, ${outcome.server.runtime === "python" ? "Python" : "Node.js"} server code sends the key to OpenWeather (${outcome.server.calls} call(s)), weather shown, the key in no page, file or log, the stored-secret guard refuses a file holding it`
-        }${outcome.lookAsked === false ? ", no picture or font of its own (no Look)" : ""}`,
+        }${outcome.dataSource === undefined ? "" : `, loads ${outcome.dataSource.requested.join(", ")} while it runs, no table of more than ${MAX_HAND_TYPED_FIGURES} hand-typed figures`}${
+          outcome.approximate === undefined ? "" : `, "approximate" next to ${outcome.approximate.blocks} block(s) of figures and in README.md`
+        }${outcome.globe === undefined ? "" : `, ${outcome.globe.libraries.join(", ")} from a CDN, hovering named ${outcome.globe.hovers.filter((h) => h.shown).map((h) => h.country).join(", ")}`}${
+          outcome.lookAsked === false ? ", no picture or font of its own (no Look)" : ""
+        }`,
       }
     : { pass: false, detail: problems.join("; ") };
 }

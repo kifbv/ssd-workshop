@@ -92,6 +92,64 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   instead of try 1's "a free public map file". Try 3 kept it: the old wording is still (rightly) flagged as unnamed when
   the change AI keeps it, and a live spec that names its source is the more realistic starting point after 3.35.
 
+### 3.36 Builder: real data, proven libraries, honest notes
+
+- **Where the rules live:** AGENTS.md gains rules 18 (real-world figures and shapes), 19 (hard parts use a library) and
+  20 (`Fix: ` lines), after rule 17 so no earlier rule's number changes. Both prompts carry rules 18 and 19 as
+  `DATA_GUIDANCE`, last (after `SERVER_GUIDANCE`, as new prompt lines go after the WebFetch lines since 3.25); only the
+  change prompt carries rule 20 as `FIX_GUIDANCE`, after it (a first build has no change list).
+- **Data rule, same words as 3.35:** figures and geographic shapes are loaded from a public source while the app runs,
+  checked first with WebFetch (address and data shape), never copied into `app.js` or a data file; else a short list,
+  "at most about 20 entries, the main cases only", with "approximate" (in the spec's language) next to the figures and a
+  README.md sentence. Content that is not a measurement (quiz questions, recipes) keeps 3.35's scope: never labelled.
+- **Libraries named in the rule:** Leaflet and MapLibre GL (maps), globe.gl and three.js (globes, 3D), Chart.js and d3
+  (charts, map projections), Day.js (dates), Matter.js (physics): each has a UMD build that loads with a classic script
+  tag and needs no `eval`. The rule asks for the library's own functions for placing things and for what is under the
+  cursor (francky's bug was hand-written hover maths).
+- **No promised checks:** the rules say "read the library's documentation with WebFetch" and "follow what the code does
+  ... step by step"; nothing asks the builder to run or open the page (3.37 adds that).
+- **Fix rule wording:** "find its cause in the existing code and correct it there; do not add a feature, a workaround or
+  a second version of that part, and do not rewrite the part around the bug".
+- **Build eval cases 13 to 15** (`platform/api/eval/build.json`, also run by the readiness suite as ready specs):
+  `data-source` "World Population" (World Bank, `api.worldbank.org`, indicator SP.POP.TOTL); `data-approximate`
+  "Caffeine Guide" (about 15 drinks, figures written by hand); `globe` "Flooded Earth" (francky's idea written the 3.35
+  way: rough hand-made flood outlines and about 20 countries' figures, labelled approximate; Natural Earth outlines from
+  the world-atlas package on jsDelivr; the spec names no globe library). Each spec also saves something small (a
+  followed country, a cup, a note) so the edit-link check's save step applies unchanged.
+- **World Bank as the named source:** the brief's own example ("population of every country since 1960"). Not verified
+  from this session: the session's network refuses `api.worldbank.org`, and whether it answers browsers (CORS) is
+  unchecked; REST Countries, the other candidate, now redirects `v3.1` to `files-03.restcountries.com` (also refused here).
+  A CORS refusal shows as a console error and fails the case, which is the right signal; switch the source if so.
+- **Globe view in the spec:** "the globe faces Africa, centred on Chad (about 15° north, 20° east), on a plain dark
+  background, and it turns only when the visitor drags it". The eval hovers Chad (the centre), Sudan (east), Niger (west)
+  and Libya (north), each 10 to 11 degrees from the centre with about 3 degrees or more to its borders; 3 of 4 must
+  show their name (criterion: "three known countries"). A globe mirrored east-west names 2 of 4 (Niger for Sudan, Sudan
+  for Niger) and fails.
+- **Where a country shows on screen:** a screenshot of the largest canvas or svg (cursor away), its disc = the box
+  around the rows and columns with 4 or more pixels unlike the corners' colour (a globe without a picture shows only its
+  land and its glow), then a perspective camera whose distance comes from the disc's size and three.js's 50 degree view
+  (`cameraDistanceOf`). Checked against real globe.gl 2.46.2 with world-atlas 2.0.2 in this session's Chromium (through
+  the CDN stand-in, npm registry only): 4 of 4 at altitudes 1.4, 2.5 and 4. An orthographic d3 globe lands about 3
+  degrees off at the targets, within their margins (the unit test's canvas globe is orthographic and passes 4 of 4).
+- **A name "shown"** = it appears more often in `document.body.innerText` after the hover than before (a tooltip, a
+  panel); "South Sudan" / "S. Sudan" do not count as Sudan, "Nigeria" not as Niger.
+- **Hand-typed table:** an array or object literal (outermost, nested ones counted in it) holding more than 20 numeric
+  literals, in the app's `.js` and `.json` files (not `workshop-data.js`, not `server/`). Numbers in strings, comments,
+  templates, regular expressions, calls, indexes and blocks do not count. Applied to `data-source` only: an approximate
+  list may hold about 20 entries of two figures each, and hand-made flood outlines are coordinates.
+- **"Loads that source at run time":** the app's code names a host the spec names, and the page asked that host as a
+  visitor (any answer: the session's network may refuse it).
+- **"Next to the figures":** a block of figures (the deepest visible element holding 3 or more numbers of 2+ digits) is
+  labelled when "approximate" is in it, in its parent (not `body`) or in the element just before or after it, on every
+  screen. The globe shows its figures one country at a time, so for it the word must show on a screen or in a hover.
+  Words in other languages: approximat-, aproximad-, approssimativ-, ungefähr, geschätzt, näherungsweise.
+- **A WebFetch is required** for `data-source` and `globe` (rules 18 and 19 ask the builder to check the source or the
+  library's documentation).
+- **The globe check runs at 1280 x 800** (a cursor hovers on a desktop); the other checks stay at 375 px.
+- **CDN stand-in, larger packages (bug found here):** `cdn.ts` unpacked npm tarballs with the deployer's 30 MB limit;
+  globe.gl's package is larger, so the stand-in threw, the route was never answered and the page timed out. It now
+  allows 300 MB (`MAX_PACKAGE_BYTES`) and answers 404 for any package it cannot read.
+
 ### Fix: secret names in specs (after 3.34)
 
 - **Approach chosen by Franck (decision card, 2026-12-04 12:28 UTC):** change the spec format, relax no detector. Three

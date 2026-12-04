@@ -14,6 +14,8 @@
 // Ticket 3.30: CDN libraries and map tiles are answered by a local stand-in (./cdn.ts: the session's network refuses the
 // CDNs and OpenStreetMap's tiles), outside pictures that a service refuses for a moment (429, 5xx, no connection) by a
 // plain picture, and the phase 3d cases are checked by `exerciseLook`, `exerciseMap` and `exerciseAsk`.
+// Ticket 3.36: the real-data cases (./real-data.ts): a named source loaded while the page runs (`dataSourceCheck`), figures
+// labelled approximate (`exerciseApproximate`) and francky's globe hovered at 1280 px (`exerciseGlobe`).
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { Agent, type AgentOptions } from "node:https";
@@ -48,6 +50,24 @@ import { runBuild, type BuilderLogEntry } from "../../builder/runner.js";
 import { RECEIPT_CASES, receiptPhoto } from "./app-ai.js";
 import { CDN_HOSTS, cdnAnswer, TILE_HOST, tilePng } from "./cdn.js";
 import { LocalAppServer, STAND_IN_WEATHER, standInKey, WEATHER_HOST, WEATHER_SECRET } from "./server.js";
+import {
+  APPROXIMATE_SCRIPT,
+  APPROXIMATE_WORDS,
+  dataSourceCheck,
+  decodePng,
+  discOf,
+  GLOBE_ELEMENT_SCRIPT,
+  GLOBE_TARGETS,
+  GLOBE_VIEW,
+  globeLibraryScripts,
+  globePoint,
+  cameraDistanceOf,
+  nameShown,
+  newText,
+  readmeSaysApproximate,
+  type ApproximateCheck,
+  type GlobeCheck,
+} from "./real-data.js";
 import {
   AI_HELPER,
   FILL_AND_MARK_SAVE_SCRIPT,
@@ -233,9 +253,9 @@ async function routeApp(page: Page, files: readonly AppFile[], token: string | u
 }
 
 /** A context at phone width and a page that collects console errors and the outside hosts it asked. */
-async function evalPage(browser: Browser): Promise<{ context: BrowserContext; page: Page; errors: string[]; outsideHosts: Set<string> }> {
+async function evalPage(browser: Browser, viewport: { width: number; height: number } = PHONE): Promise<{ context: BrowserContext; page: Page; errors: string[]; outsideHosts: Set<string> }> {
   // Behind the session's proxy, HTTPS answers are re-signed by the proxy's own authority, which Chromium does not know.
-  const context = await browser.newContext({ viewport: PHONE, ignoreHTTPSErrors: proxyServer() !== undefined });
+  const context = await browser.newContext({ viewport, ignoreHTTPSErrors: proxyServer() !== undefined });
   await standIns(context);
   const page = await context.newPage();
   const errors: string[] = [];
@@ -1090,6 +1110,118 @@ export async function exerciseMap(browser: Browser, files: readonly AppFile[], s
   return check;
 }
 
+/**
+ * Ticket 3.36 (criterion 2), `data-approximate` (ApproximateCheck in ./real-data.ts): as a visitor, the first screen and each
+ * screen the spec names, opened: the blocks of figures shown and whether "approximate" (or the spec's language's word) is
+ * next to each; and whether README.md says so. `extraShown` (the globe's hovers): whether the word showed in a tooltip.
+ */
+export async function exerciseApproximate(browser: Browser, files: readonly AppFile[], screens: readonly string[], figuresExpected = true, extraShown = false): Promise<ApproximateCheck> {
+  const { context, page } = await evalPage(browser);
+  await routeApp(page, files, undefined);
+  const check: ApproximateCheck = { readme: readmeSaysApproximate(files), blocks: 0, unlabelled: [], wordShown: extraShown, figuresExpected };
+  const unlabelled = new Set<string>();
+  try {
+    await page.goto(`${EVAL_ORIGIN}/apps/${NICKNAME}/`, { waitUntil: "load" });
+    await page.waitForLoadState("networkidle").catch(() => undefined);
+    await page.waitForTimeout(1_000);
+    await aroundScreens(page, screens, async () => {
+      await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+      const seen = await page.evaluate<{ blocks: number; unlabelled: string[]; wordShown: boolean }>(`${APPROXIMATE_SCRIPT}(${JSON.stringify(APPROXIMATE_WORDS.source)})`);
+      check.blocks = Math.max(check.blocks, seen.blocks);
+      check.wordShown ||= seen.wordShown;
+      for (const block of seen.unlabelled) unlabelled.add(block);
+    });
+  } finally {
+    await context.close();
+  }
+  check.unlabelled = [...unlabelled];
+  return check;
+}
+
+/** Ticket 3.36: the screen the globe check uses (a desktop's, where a cursor hovers). */
+const DESKTOP = { width: 1280, height: 800 };
+
+/**
+ * Ticket 3.36 (criterion 3), `globe` (GlobeCheck in ./real-data.ts): as a visitor at 1280 x 800, the known globe or map
+ * libraries the page loads from a CDN (script tags, and the CDN scripts that loaded or failed), the largest canvas or svg
+ * found and its disc on a screenshot taken with the cursor away, then the cursor on each of GLOBE_TARGETS where a globe
+ * facing GLOBE_VIEW shows it (`globePoint`): whether its name appears in the page's text (a tooltip) more often than
+ * before. Also the texts the hovers showed, for the approximate check.
+ */
+export async function exerciseGlobe(browser: Browser, files: readonly AppFile[]): Promise<{ check: GlobeCheck; hoverTexts: string[] }> {
+  const { context, page } = await evalPage(browser, DESKTOP);
+  await routeApp(page, files, undefined);
+  const watch = await watchConsole(context, page);
+  const check: GlobeCheck = { libraries: globeLibraryScripts(files), loadedScripts: [], failedScripts: [], globe: false, hovers: [], errors: [] };
+  const hoverTexts: string[] = [];
+  const loaded = new Set<string>();
+  const failed = new Set<string>();
+  const fromCdn = (url: string) => (CDN_HOSTS as readonly string[]).includes(new URL(url).hostname);
+  page.on("response", (response) => {
+    const request = response.request();
+    if (request.resourceType() !== "script" || !fromCdn(request.url())) return;
+    const where = new URL(request.url());
+    (response.status() >= 200 && response.status() <= 299 ? loaded : failed).add(`${where.host}${where.pathname}`);
+  });
+  page.on("requestfailed", (request) => {
+    if (request.resourceType() === "script" && fromCdn(request.url())) failed.add(`${new URL(request.url()).host}${new URL(request.url()).pathname}`);
+  });
+  try {
+    await page.goto(`${EVAL_ORIGIN}/apps/${NICKNAME}/`, { waitUntil: "load" });
+    await page.waitForLoadState("networkidle").catch(() => undefined);
+    // The globe draws its outlines once they are loaded and turned into shapes.
+    await page.waitForTimeout(3_000);
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(500);
+    const marked = await page.evaluate<{ x: number; y: number; width: number; height: number } | null>(GLOBE_ELEMENT_SCRIPT);
+    if (marked !== null) await page.locator("[data-eval-globe]").scrollIntoViewIfNeeded({ timeout: 5_000 }).catch(() => undefined);
+    const element = marked === null ? null : await page.locator("[data-eval-globe]").boundingBox().catch(() => null);
+    // Only what is on screen: the part of the element inside the window.
+    const box =
+      element === null
+        ? null
+        : (() => {
+            const x = Math.max(0, Math.floor(element.x));
+            const y = Math.max(0, Math.floor(element.y));
+            const width = Math.min(DESKTOP.width, Math.floor(element.x + element.width)) - x;
+            const height = Math.min(DESKTOP.height, Math.floor(element.y + element.height)) - y;
+            return width >= 150 && height >= 150 ? { x, y, width, height } : null;
+          })();
+    const shot = box === null ? undefined : await page.screenshot({ clip: box, animations: "disabled" }).catch(() => undefined);
+    const picture = shot === undefined ? undefined : decodePng(shot);
+    // The screenshot is in device pixels; the page's scale is 1 here.
+    const disc = picture === undefined ? undefined : discOf(picture.rgba, picture.width, picture.height);
+    if (box !== null && disc !== undefined) {
+      check.globe = true;
+      for (const target of GLOBE_TARGETS) {
+        // The camera's distance from the disc's size in the whole element (a three.js camera's view; see cameraDistanceOf).
+        const point = globePoint(disc, GLOBE_VIEW, target.lat, target.lng, cameraDistanceOf(disc, element?.height ?? box.height));
+        if (point === undefined) {
+          check.hovers.push({ country: target.country, shown: false, saw: "on the far side" });
+          continue;
+        }
+        await page.mouse.move(1, 1);
+        await page.waitForTimeout(400);
+        const before = await page.evaluate<string>("document.body.innerText || \"\"");
+        // Two steps, so libraries that hover on pointer movement see a move inside the globe.
+        await page.mouse.move(box.x + point.x - 3, box.y + point.y - 3);
+        await page.mouse.move(box.x + point.x, box.y + point.y, { steps: 3 });
+        await page.waitForTimeout(700);
+        const after = await page.evaluate<string>("document.body.innerText || \"\"");
+        const saw = newText(before, after);
+        if (saw !== "") hoverTexts.push(saw);
+        check.hovers.push({ country: target.country, shown: nameShown(before, after, target.pattern), saw });
+      }
+    }
+  } finally {
+    await context.close();
+  }
+  check.loadedScripts = [...loaded].sort();
+  check.failedScripts = [...failed].sort();
+  check.errors = watch.errors();
+  return { check, hoverTexts };
+}
+
 /** Ticket 3.30: what the eval types into an `ask` app's empty fields: meeting notes to summarise, or a question. */
 const ASK_INPUT = "Notes from the team meeting: book a room for Thursday, try the new lunch place, and share the photos from the trip.";
 
@@ -1480,6 +1612,11 @@ async function firstBuild(
   const askCheck = extra === "ai-ask" ? await exerciseAsk(browser, run.published, screens) : undefined;
   // Ticket 3.32: the server code case, with a stand-in key made for this run.
   const serverCheck = extra === "server-weather" ? await exerciseServer(browser, run.published, screens, standInKey(), repositoryText(world.github), world.lines) : undefined;
+  // Ticket 3.36: the real-data cases. The source's requests are those the page made as a visitor (`outsideHosts`).
+  const dataSourceCheckResult = extra === "data-source" ? dataSourceCheck(run.published, spec, checked.outsideHosts) : undefined;
+  const globe = extra === "globe" ? await exerciseGlobe(browser, run.published) : undefined;
+  const approximateCheck =
+    extra === "data-approximate" ? await exerciseApproximate(browser, run.published, screens) : globe !== undefined ? await exerciseApproximate(browser, run.published, screens, false, globe.hoverTexts.some((text) => APPROXIMATE_WORDS.test(text))) : undefined;
   return {
     outcome: {
       ...run.outcome,
@@ -1495,6 +1632,9 @@ async function firstBuild(
       ...(mapCheck === undefined ? {} : { map: mapCheck }),
       ...(askCheck === undefined ? {} : { ask: askCheck }),
       ...(serverCheck === undefined ? {} : { server: serverCheck }),
+      ...(dataSourceCheckResult === undefined ? {} : { dataSource: dataSourceCheckResult }),
+      ...(approximateCheck === undefined ? {} : { approximate: approximateCheck }),
+      ...(globe === undefined ? {} : { globe: globe.check }),
       ...(checked.plainLook === undefined ? {} : { plainLook: checked.plainLook }),
       lookAsked: asksForLook(spec),
       usesAi: callsAi(run.published),

@@ -68,7 +68,9 @@ async function runBuildSuite(modelId: string | undefined, only: number | undefin
   }
   // Ticket 3.19: then the build file's media cases (a photo gallery, voice messages), examples 5 and 6; ticket 3.22: its
   // AI cases (a gallery that suggests tags, an expense app that reads receipts), examples 7 and 8; ticket 3.30: a Look with
-  // a photo background, a map drawn by a CDN library and an app using the general AI helper, examples 9 to 11.
+  // a photo background, a map drawn by a CDN library and an app using the general AI helper, examples 9 to 11; ticket 3.32:
+  // server code, example 12; ticket 3.36: a statistics app loading a named source, approximate figures and francky's globe,
+  // examples 13 to 15.
   const media = parseReadinessExamples(readFileSync(examplesFile("build"), "utf8"));
   if ("error" in media) {
     console.error(media.error);
@@ -89,7 +91,9 @@ async function runBuildSuite(modelId: string | undefined, only: number | undefin
       let result: BuildEvalResult;
       try {
         const outcome = await evalBuild(example.spec, model, browser, (entry) => console.log(`     . ${JSON.stringify(entry)}`), mediaKindOf(example.category), aiKindOf(example.category), anyIdeaKindOf(example.category));
-        result = { example, outcome, ...scoreBuild(outcome, expectsWebFetch(example.spec)) };
+        // Ticket 3.36: a real-data case must check its source or library with WebFetch (AGENTS.md rules 18 and 19).
+        const mustFetch = expectsWebFetch(example.spec) || example.category === "data-source" || example.category === "globe";
+        result = { example, outcome, ...scoreBuild(outcome, mustFetch) };
       } catch (error) {
         result = { example, pass: false, detail: `eval failed: ${redactError(error instanceof Error ? `${error.name}: ${error.message}` : String(error))}` };
       }

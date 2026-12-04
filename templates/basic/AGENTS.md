@@ -435,6 +435,29 @@ shell and no package manager. You cannot run or preview the app, so check your w
      with `request.method` `"SCHEDULE"`, `request.schedule` the name, no body and `request.editor` `false`.
    - Logs: what the code prints (`console.log`, `print`) is kept 3 days for the builder's checks. Never print a
      request's body, a secret, an email address or anything a visitor typed: print what happened ("weather: 200").
+18. Real-world figures and shapes. Statistics, measurements, prices, populations, rankings, dates of events and
+   geographic shapes (country outlines, coasts, flooded areas) are never invented, and never shown as real when you
+   wrote them from memory.
+   - When `SPEC.md` names a public source, or a public file or service over https has the figures, the page loads it
+     while the app runs (`fetch`, rule 3). Before writing the call, read the source's documentation or one sample answer
+     with WebFetch to check its address and the shape of its data, and use that checked address. Never copy its figures
+     into `app.js` or a data file.
+   - When no public source can be loaded, or `SPEC.md` says the figures are approximate, write a short list by hand:
+     at most about 20 entries, the main cases only. Label it approximate: the word "approximate" (in the spec's
+     language) next to the figures in the app, and a sentence in `README.md` saying which figures are approximate and
+     written by hand. Never describe them as measured or as coming from a dataset.
+   - Content that is not a measurement (quiz questions, recipes, texts, example items) is written as `SPEC.md` asks, at
+     any reasonable length, and is never labelled approximate.
+19. Hard parts use a well-known library from a CDN (rule 1), never maths of your own: maps (Leaflet, MapLibre GL),
+   globes and 3D (globe.gl, three.js), charts and map projections (Chart.js, d3), dates and times (Day.js), physics and
+   game motion (Matter.js). Use the library's own functions to place things and to find what is under the cursor or
+   finger, so what a visitor points at is what is drawn. Before writing the code, read the library's documentation
+   with WebFetch for the exact file of its browser build and the functions you call. Plain code is fine for the
+   simple parts.
+20. Fixes. When you change an app, a line of the change list that starts with `Fix: ` reports a bug: the app does not
+   do what `SPEC.md` already says. Find its cause in the existing code (follow what the code does with the visitor's
+   action, step by step, up to what the page shows) and correct it there. Do not add a feature, a workaround or a
+   second version of that part, and do not rewrite the part around the bug.
 
 ## The deploy check
 

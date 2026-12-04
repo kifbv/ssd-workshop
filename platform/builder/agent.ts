@@ -122,6 +122,24 @@ export const SERVER_GUIDANCE = [
   'Emails, only when SPEC.md asks the app to send one: in the server code, await workshop.email.send({ to, subject, text }) (Python: workshop.email.send(to=..., subject=..., text=...)), never from the page or another mail service; to is one address or a list of at most 10, subject one line, text plain text (no HTML or attachments). The workshop sends from its own address with a line naming the app, only to colleagues on its list or at the company\'s email domain (others are left out silently: answer "Sent.", never that a named person got it), at most 50 a day per app; it throws with a message when refused, which the page shows. Server calls are public: an email whose recipients or text come from a visitor is for only the app\'s editor: send it only when request.editor is true (else answer 401); a scheduled or automatic email uses fixed recipients from the app\'s own data, never an address a visitor typed.',
 ].join("\n");
 
+/**
+ * Ticket 3.36: real data and proven libraries (AGENTS.md rules 18 and 19), in both prompts for the same reason as the other
+ * guidance: a change build may work on an app whose AGENTS.md predates them (francky's globe: 56 countries' figures made
+ * up, countries and floods drawn as hand-written latitude and longitude rectangles, the hover maths mirrored).
+ */
+export const DATA_GUIDANCE = [
+  "Real-world figures and shapes (AGENTS.md rule 18): statistics, measurements, prices, populations, rankings, dates of events and geographic shapes (country outlines, coasts, flooded areas) are never invented, and never shown as real when you wrote them from memory. When SPEC.md names a public source, or a public file or service over https has them, the page loads it while the app runs (fetch): before writing the call, read the source's documentation or one sample answer with WebFetch to check its address and the shape of its data, and use that checked address. Never copy its figures into app.js or a data file.",
+  'When no public source can be loaded, or SPEC.md says the figures are approximate, write a short list by hand: at most about 20 entries, the main cases only, labelled approximate: the word "approximate" (in the spec\'s language) next to the figures in the app, and a sentence in README.md saying which figures are approximate and written by hand. Never describe them as measured or as coming from a dataset. Content that is not a measurement (quiz questions, recipes, texts, example items) is written as SPEC.md asks and never labelled approximate.',
+  "Hard parts use a well-known library from a CDN (AGENTS.md rules 1 and 19), never maths of your own: maps (Leaflet, MapLibre GL), globes and 3D (globe.gl, three.js), charts and map projections (Chart.js, d3), dates and times (Day.js), physics and game motion (Matter.js). Use the library's own functions to place things and to find what is under the cursor or finger, so what a visitor points at is what is drawn. Before writing the code, read the library's documentation with WebFetch for the exact file of its browser build and the functions you call.",
+].join("\n");
+
+/**
+ * Ticket 3.36: a change-list line starting with `Fix: ` (written by the change conversation since 3.35, change-v6) reports a
+ * bug (AGENTS.md rule 20). The marker stays English whatever the participant's language.
+ */
+export const FIX_GUIDANCE =
+  'A line of the what_changes list that starts with "Fix: " reports a bug: the app does not do what SPEC.md already says (AGENTS.md rule 20). Find its cause in the existing code (follow what the code does with the visitor\'s action, step by step, up to what the page shows) and correct it there. Do not add a feature, a workaround or a second version of that part, and do not rewrite the part around the bug.';
+
 /** What the agent is asked: the instructions live in AGENTS.md and the app in SPEC.md, both in the workspace. */
 export function buildPrompt(workspace: string): string {
   return [
@@ -135,6 +153,7 @@ export function buildPrompt(workspace: string): string {
     AI_GUIDANCE,
     LOOK_GUIDANCE,
     SERVER_GUIDANCE,
+    DATA_GUIDANCE,
   ].join("\n");
 }
 
@@ -172,6 +191,8 @@ export function changePrompt(workspace: string, change: { number: number; whatCh
     AI_GUIDANCE,
     LOOK_GUIDANCE,
     SERVER_GUIDANCE,
+    DATA_GUIDANCE,
+    FIX_GUIDANCE,
   ].join("\n");
 }
 
