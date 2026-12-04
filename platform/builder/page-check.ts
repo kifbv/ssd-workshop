@@ -734,6 +734,14 @@ export class PageChecks {
     private readonly maxChecks: number = MAX_PAGE_CHECKS,
   ) {}
 
+  /**
+   * Ticket 3.38 try 2: resolves once no check of this run is in progress (its browser closed, or CLOSE_WAIT_MS after its
+   * answer). ClaudeAgent waits for it before its run ends, so a run stopped mid-check leaves no Chromium behind.
+   */
+  idle(): Promise<void> {
+    return this.running;
+  }
+
   async call(input: unknown): Promise<ToolAnswer> {
     const parsed = parsePageCheckInput(input);
     if (!parsed.ok) return textAnswer(parsed.reason, true);

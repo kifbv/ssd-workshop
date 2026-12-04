@@ -238,15 +238,33 @@ const PAGE_ERRORS_TAG = "page_errors";
 const MAX_FIX_LINE = 400;
 
 /**
+ * Ticket 3.38 try 2: the error list with nothing that can open or close a block: on the whole text (so a tag split over
+ * lines is caught), every `page_errors` tag, also one without its `>` or with spaces, newlines or `_` variations inside,
+ * is removed until none is left, and then every `<` and `>` left becomes `‹` and `›` (a message such as "Unexpected
+ * token '<'" stays readable). This runs BEFORE email addresses are removed (by the caller, per line), so removing a tag
+ * can never join an address (`bob@<page_errors>example.com`) that is then kept.
+ */
+export function fixListText(errorList: string): string {
+  const loose = /<[\s/]*page[\s_-]*errors\b[^<>\n]*>?/giu;
+  let current = errorList;
+  for (;;) {
+    const next = withoutTags(current, [PAGE_ERRORS_TAG]).replace(loose, "");
+    if (next === current) break;
+    current = next;
+  }
+  return current.replace(/</gu, "\u2039").replace(/>/gu, "\u203a");
+}
+
+/**
  * Ticket 3.38: what the agent is asked in the fix turn. The runner opened the finished app itself (no actions, at 375 and
  * 1280 px, with the edit link) and found errors; `errorList` is that check's list (page-derived text: messages, file
  * names and addresses), each line cleaned (no control or format characters, no email address, no tag that would close
  * the block) and cut. A short prompt: the rules are in AGENTS.md, which the agent reads again.
  */
 export function fixPrompt(workspace: string, errorList: string): string {
-  const lines = errorList
+  const lines = fixListText(errorList)
     .split("\n")
-    .map((line) => Array.from(withoutTags(plainLineWithoutEmails(line), [PAGE_ERRORS_TAG])).slice(0, MAX_FIX_LINE).join("").trim())
+    .map((line) => Array.from(plainLineWithoutEmails(line)).slice(0, MAX_FIX_LINE).join("").trim())
     .filter((line) => line !== "");
   return [
     `Your working folder is ${workspace}. It holds a small web app you have just built or changed.`,
@@ -564,6 +582,7 @@ export class ClaudeAgent implements CodingAgent {
     run.signal.addEventListener("abort", stop, { once: true });
     let outcome: AgentResult["outcome"] = "error";
     let proxy: Awaited<ReturnType<typeof startBedrockProxy>> | undefined;
+    let pageChecks: PageChecks | undefined;
     try {
       proxy = await startBedrockProxy({
         modelId: run.modelId,
@@ -574,7 +593,7 @@ export class ClaudeAgent implements CodingAgent {
       const env = this.environment(run.modelId, await this.makeHome(), proxy.url);
       // The page check refuses the Bedrock proxy's port on any host (loopback is refused anyway), and goes through the
       // session's proxy in local runs only (the builder task passes none).
-      const pageChecks = new PageChecks(
+      pageChecks = new PageChecks(
         run.workspace,
         run.onPageCheck,
         {
@@ -591,6 +610,9 @@ export class ClaudeAgent implements CodingAgent {
       outcome = "error";
     } finally {
       run.signal.removeEventListener("abort", stop);
+      // Ticket 3.38 try 2: a run stopped mid-check ends only once that check's browser is closed (bounded by the check's
+      // own limit and CLOSE_WAIT_MS), so the runner's next check never runs beside it.
+      await pageChecks?.idle();
       await proxy?.close();
     }
     return { outcome: run.signal.aborted ? "error" : outcome, tokens: tracker.total };

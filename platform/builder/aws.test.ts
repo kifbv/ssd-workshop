@@ -159,6 +159,11 @@ describe("DynamoBuildRecords (ticket 2.8)", () => {
     expect(feed?.ExpressionAttributeValues?.[":events"]).toEqual({ L: [{ M: { kind: { S: "commit" }, at: { S: NOW }, sha: { S: COMMIT }, message: { S: "Build" } } }] });
     expect(handOver?.ConditionExpression).toBe("attribute_exists(pk) AND #status = :building AND #attemptId = :attemptId AND attribute_not_exists(#pushedCommit)");
     expect(handOver?.ExpressionAttributeValues?.[":commit"]).toEqual({ S: COMMIT });
+    // Ticket 3.38 try 2: a hand-over without a count names no pageErrors anywhere (expression, names or values).
+    expect(handOver?.UpdateExpression).not.toContain("pageErrors");
+    expect(Object.values(handOver?.ExpressionAttributeNames ?? {})).not.toContain("pageErrors");
+    expect(Object.keys(handOver?.ExpressionAttributeNames ?? {})).not.toContain("#pageErrors");
+    expect(Object.keys(handOver?.ExpressionAttributeValues ?? {})).not.toContain(":pageErrors");
     expect(failed?.ConditionExpression).toBe("attribute_exists(pk) AND #status = :building AND #attemptId = :attemptId");
     expect(failed?.ExpressionAttributeValues?.[":failed"]).toEqual({ S: "failed" });
     // The builder never sets the deployer's statuses or attributes.

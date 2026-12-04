@@ -333,6 +333,34 @@ describe("check_page in Chromium (ticket 3.37)", () => {
     expect(logs).toEqual([{ outcome: "done", errors: 1 }]);
   }, 30_000);
 
+  it("ticket 3.38 try 2: idle() waits for a check in progress and its browser's close, then resolves at once", async () => {
+    let closed = false;
+    const checks = new PageChecks(app({}), () => undefined, {
+      fence: PUBLIC_DNS,
+      timeoutMs: 400,
+      closeWaitMs: 5_000,
+      launch: async (options) => {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        const browser = await chromium.launch(options);
+        const close = browser.close.bind(browser);
+        browser.close = async () => {
+          await close();
+          closed = true;
+        };
+        return browser;
+      },
+    });
+    await expect(checks.idle()).resolves.toBeUndefined();
+    const call = checks.call({});
+    let idle = false;
+    void checks.idle().then(() => (idle = true));
+    // The check answers at 400 ms (out of time) while its launch is still going: not idle until that browser is closed.
+    await call;
+    expect(idle).toBe(false);
+    await checks.idle();
+    expect(closed).toBe(true);
+  }, 30_000);
+
   it("refuses an input it does not understand without starting a check", async () => {
     const logs: PageCheckLog[] = [];
     const checks = new PageChecks(app({}), (entry) => logs.push(entry));

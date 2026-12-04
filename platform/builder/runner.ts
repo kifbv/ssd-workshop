@@ -58,6 +58,12 @@ export const MAX_LOGGED_FETCH_CODES = 10;
 export const FINAL_PAGE_CHECKS = 2;
 /** Ticket 3.38: time kept before the writing limit for the check after the fix turn (one check and its browser's close). */
 export const FINAL_CHECK_RESERVE_MS = PAGE_CHECK_TIMEOUT_MS + CLOSE_WAIT_MS;
+/**
+ * Ticket 3.38 try 2: after the fix turn was stopped at its limit, the runner waits at most this long for the stopped run
+ * to end (a check_page call in flight may still have Chromium open: up to its 30 s and its browser's close), so the
+ * second check never runs beside it. Kept before the writing limit too, with FINAL_CHECK_RESERVE_MS.
+ */
+export const FIX_STOP_WAIT_MS = PAGE_CHECK_TIMEOUT_MS + CLOSE_WAIT_MS;
 /** Ticket 3.38: the fix turn runs only when at least this much of the writing limit is left after the final check. */
 export const FIX_TURN_MIN_MS = 3 * 60 * 1000;
 /** Ticket 3.38: the fix turn runs at most this long (and stops earlier when the writing limit less the reserve comes first). */
@@ -131,7 +137,7 @@ export interface RunnerDeps {
   log: (entry: BuilderLogEntry) => void;
   /**
    * Default BUILD_AGENT_TIMEOUT_MS, from the start of the writing step. Ticket 3.38: the fix turn and the check after it
-   * also end before it (the fix turn stops FINAL_CHECK_RESERVE_MS before it); only the first final check, after an agent
+   * also end before it (the fix turn stops FIX_STOP_WAIT_MS + FINAL_CHECK_RESERVE_MS before it); only the first final check, after an agent
    * that stopped just before the limit, may end up to FINAL_CHECK_RESERVE_MS after it.
    */
   agentTimeoutMs?: number;
@@ -396,7 +402,7 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
      * Ticket 3.38: the runner's final check (`deps.pageCheck`: no actions, both widths), outside the agent's check_page
      * budget (at most FINAL_PAGE_CHECKS per build). No error, or no check: nothing more. Errors: one fix turn (a new
      * agent run with the error list, at most MAX_FIX_TURNS turns, the check_page calls the first run left of the build's
-     * MAX_PAGE_CHECKS, FIX_TURN_MAX_MS and never past the writing limit less FINAL_CHECK_RESERVE_MS; skipped when less
+     * MAX_PAGE_CHECKS, FIX_TURN_MAX_MS and never past the writing limit less FIX_STOP_WAIT_MS and FINAL_CHECK_RESERVE_MS; skipped when less
      * than FIX_TURN_MIN_MS of the limit is left), then the check once more. Answers the errors left (the second check's
      * count; the first one's when the fix turn was skipped or the second check could not run), or undefined when none
      * are left or the first check could not run.
@@ -427,38 +433,48 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
               fixTimedOut = true;
               fixController.abort();
               resolve("timeout");
-            }, Math.min(FIX_TURN_MAX_MS, timeLeft - FINAL_CHECK_RESERVE_MS));
+            }, Math.min(FIX_TURN_MAX_MS, timeLeft - FIX_STOP_WAIT_MS - FINAL_CHECK_RESERVE_MS));
           });
           // The agent's check_page budget is per build: the fix turn gets what the first run left of it.
           const usedChecks = firstCounts.pageCheckErrors.length + firstCounts.pageChecksStopped;
           let fixResult: Awaited<ReturnType<CodingAgent["run"]>> | "timeout" | "gone";
+          // The fix run itself, kept: after a stop, the runner waits for it (bounded) before the second check.
+          const fixRun = deps.agent
+            .run({
+              workspace: ws,
+              prompt: fixPrompt(ws, first.list),
+              modelId: deps.model.modelId,
+              signal: fixController.signal,
+              maxTurns: MAX_FIX_TURNS,
+              maxPageChecks: Math.max(0, MAX_PAGE_CHECKS - usedChecks),
+              ...runCallbacks(fixController.signal, fixCounts),
+              onTokens: (total) => {
+                fixTokens = total;
+              },
+            })
+            .then(
+              (outcome) => outcome,
+              () => ({ outcome: "error" as const, tokens: fixTokens }),
+            );
           try {
-            fixResult = await Promise.race([
-              deps.agent
-                .run({
-                  workspace: ws,
-                  prompt: fixPrompt(ws, first.list),
-                  modelId: deps.model.modelId,
-                  signal: fixController.signal,
-                  maxTurns: MAX_FIX_TURNS,
-                  maxPageChecks: Math.max(0, MAX_PAGE_CHECKS - usedChecks),
-                  ...runCallbacks(fixController.signal, fixCounts),
-                  onTokens: (total) => {
-                    fixTokens = total;
-                  },
-                })
-                .then(
-                  (outcome) => outcome,
-                  () => ({ outcome: "error" as const, tokens: fixTokens }),
-                ),
-              fixTimeUp,
-              goneNow,
-            ]);
+            fixResult = await Promise.race([fixRun, fixTimeUp, goneNow]);
           } finally {
             clearTimeout(fixTimer);
           }
           if (fixResult !== "timeout" && fixResult !== "gone") fixTokens = fixResult.tokens;
           fixTurn = fixTimedOut ? "timeout" : fixResult === "timeout" || fixResult === "gone" || fixResult.outcome !== "done" ? "error" : "ran";
+          // Try 2 (checker 2): a stopped run may still hold a check_page browser; it ends once its checks are closed
+          // (ClaudeAgent waits for them), and the second check waits for that, at most FIX_STOP_WAIT_MS.
+          if (fixTimedOut) {
+            let stopTimer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              fixRun,
+              new Promise<void>((resolve) => {
+                stopTimer = setTimeout(resolve, FIX_STOP_WAIT_MS);
+              }),
+            ]);
+            clearTimeout(stopTimer);
+          }
           await Promise.all(fileWrites);
           // Whatever the fix turn's outcome, the app is checked again and published (Franck's answer 3).
           if (!gone) {
