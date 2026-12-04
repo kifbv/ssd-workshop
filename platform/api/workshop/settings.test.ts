@@ -97,7 +97,7 @@ describe("workshop settings (ticket 3.2)", () => {
       [{ ...VALID, buildsAtOnce: 0 }, ["buildsAtOnce"]],
       [{ ...VALID, buildsAtOnce: 31 }, ["buildsAtOnce"]],
       [{ ...VALID, buildsAtOnce: null }, ["buildsAtOnce"]],
-      // Ticket 3.33: the running-cost caps, $0 to $5 per app and $0 to $50 for all apps.
+      // Ticket 3.33: the running-cost caps, $0 to $5 per app and $0 to $15 for all apps.
       [{ ...VALID, appDailyCapUsd: 5.01 }, ["appDailyCapUsd"]],
       [{ ...VALID, appDailyCapUsd: -1 }, ["appDailyCapUsd"]],
       [{ ...VALID, allAppsDailyCapUsd: 15.01 }, ["allAppsDailyCapUsd"]],

@@ -35,7 +35,8 @@
 // clean-up (4 s + 3 s + 4 s). The free steps before them (about seven table
 // calls, an S3 read (an `ask`'s up to 3 in parallel), up to RESERVE_ATTEMPTS reservations) are not cut short: only if every one of them took its full
 // limit could the function's timeout come first, and then nothing was billed and at most a reservation stays counted
-// (never less than the cost).
+// (never less than the cost). Since 3.33 try 2 a settlement update may be tried again on TransactionConflict (up to 4
+// pauses of at most 80 ms, 320 ms in all, plus fast conflict answers): it fits in the 2 s between the deadline and the timeout.
 import { checkAppWrite, type AppTokenReader } from "../app-token/token.js";
 import { CORS_HEADERS } from "../app-data/data.js";
 import { decodedSecondsBound, inspectMedia, type RecordingKind } from "../app-media/formats.js";
