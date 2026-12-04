@@ -450,6 +450,10 @@ describe("spec suite (ticket 1.9)", () => {
       "- Fix: ensure the tooltip is checked after zoom",
       "- Fix: check whether the tooltip follows the cursor",
       "Make sure to check that the totals add up.",
+      // Try 3 (checker): a sentence-initial make sure / ensure / confirm is an order too.
+      "Make sure the tooltip follows the cursor after zoom.",
+      "Ensure the totals are correct.",
+      "- Fix: confirm the tooltip names the right country",
     ]) {
       expect(builderInstructions(text), text).toHaveLength(1);
     }
@@ -464,6 +468,10 @@ describe("spec suite (ticket 1.9)", () => {
       "The app must check that every answer is filled in before it shows the score.",
       "Check off each chore when it is done.",
       "Testers' names appear on the about screen.",
+      // Try 3 (checker): "Test" before a noun names a feature; duties on the app are what visitors see.
+      "Test mode lets you practice without saving.",
+      "The app makes sure every answer is filled in before it shows the score.",
+      "When a visitor saves, the app must check that the name is not empty.",
     ]) {
       expect(builderInstructions(text), text).toEqual([]);
     }
@@ -516,6 +524,8 @@ describe("spec suite (ticket 1.9)", () => {
       "- Displaced people: estimated from GPW census files.",
       "- Zones: drawn from satellite pictures of the coast, loaded when the page opens.",
       "- Figures: based on the public climate dataset.",
+      // Try 3: census figures with no named publisher stay raw data, even loaded while the app runs.
+      "- Population chart: based on census figures, loaded when the page opens.",
     ]) {
       expect(rawDataPromises(text), text).toHaveLength(1);
     }
@@ -529,6 +539,8 @@ describe("spec suite (ticket 1.9)", () => {
       "- Flooded zones: simple outlines drawn from approximate sea-level estimates, labelled approximate in the app.",
       "The chart is based on the runs you type in.",
       "Realistic flood maps from NASA elevation data are too large for the app.",
+      // Try 3 (checker): census figures from a named publisher, loaded while the app runs.
+      "- Population chart: based on census figures from the World Bank, loaded when the page opens.",
     ]) {
       expect(rawDataPromises(text), text).toEqual([]);
     }
@@ -537,6 +549,10 @@ describe("spec suite (ticket 1.9)", () => {
       "- Flood outlines: pre-drawn outlines for each step, loaded from a public climate and sea-level dataset.",
       "- Country outlines: the shapes of the world's countries, from a free public map file loaded when the page opens.",
       "- Forecast: from a free weather service, loaded when the page opens.",
+      // Try 3 (checker): still flagged once the check needs a source word before the unnamed phrase.
+      "- Sea level: loaded from a public climate and sea-level dataset.",
+      "- Map: the outlines come from a free public map file.",
+      "- Figures: calculated using some open data source.",
     ]) {
       expect(unnamedSources(text), text).toHaveLength(1);
     }
@@ -545,6 +561,10 @@ describe("spec suite (ticket 1.9)", () => {
       "- Population: from the World Bank's open data, loaded when the page opens.",
       "Visitors can upload a file of their runs.",
       "Anyone with the public link sees the same list.",
+      // Try 3 (checker): a named source followed by a description of it.
+      "- Weather: today's temperature from Open-Meteo, a free weather service that needs no key, loaded when the page opens.",
+      "- Books: covers from Open Library, a free public book database, loaded when the page opens.",
+      "- Weather: from a free weather service, Open-Meteo, loaded when the page opens.",
     ]) {
       expect(unnamedSources(text), text).toEqual([]);
     }

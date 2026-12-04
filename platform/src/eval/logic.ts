@@ -543,11 +543,13 @@ const VERIFY_DUTY =
 /** The same duty laid on the app itself is behaviour visitors see ("the app must check that every answer is filled in"). */
 const APP_DUTY = /\b(the (app|page|form|game|quiz|site|globe|map)|it)\s+(also\s+)?(must|should|shall|needs? to|has to)\s+(also\s+)?(check|test|verif)/i;
 /**
- * A sentence (or a list line, after "Fix:") that starts with an order to check: verify, double-check, test ..., check that.
- * "Test yourself" and a label such as "- Test results: ..." are what visitors see, not orders.
+ * A sentence (or a list line, after "Fix:") that starts with an order to check: verify, double-check, check that, make sure,
+ * ensure, test the / that / each ..., confirm the / that ... Try 3: "Test" and "Confirm" only before what is tested
+ * ("Test the tooltip"), so "Test mode lets you practice", "Test yourself" and a label ("- Test results: ...") pass; a
+ * label such as "- Make sure: ..." is a label too. Duties on the app ("The app makes sure ...") are not sentence-initial.
  */
 const VERIFY_ORDER =
-  /^(?:[-*]\s*)?(?:fix:\s*)?(?:please\s+)?(verify|double[- ]check|check (that|whether|if)|test(?!\s+(your|yourself|you|them|themselves)\b)(?!\s*:)(?!\s+[\w-]+:))\b/i;
+  /^(?:[-*]\s*)?(?:fix:\s*)?(?:please\s+)?(?:verify|double[- ]check|check (?:that|whether|if)|make sure(?!\s*:)|ensure(?!\s*:)|(?:test|confirm) (?:the|that|whether|if|each|every|all|it|this|these|those)\b)/i;
 
 /**
  * Ticket 3.35: the sentences of a spec or a What changes list that address whoever builds the app (the builder, a developer)
@@ -574,26 +576,42 @@ const DERIVED = /\b(drawn|based|built|derived|worked out|calculated|computed|est
 /** Raw data the builder cannot process: elevation maps, satellite pictures, census files, francky's SRTM and GPW. */
 const RAW_DATA = /\b(elevation|satellite|census|SRTM|GPW|raw (data|datasets?|data sets?|files?)|datasets?|data sets?|(public|scientific|climate|population|NASA) data)\b/i;
 /** Raw data no named public file can stand for, even one loaded while the app runs. */
-const RAW_ONLY = /\b(elevation|satellite|census|SRTM|GPW|raw)\b|\bpre-?(processed|calculated|computed)\b/i;
+const RAW_ONLY = /\b(elevation|satellite|SRTM|GPW|raw)\b|\bpre-?(processed|calculated|computed)\b/i;
+/** Census figures, which a named publisher loaded while the app runs stands for (try 3: "census figures from the World Bank"). */
+const CENSUS = /\bcensus\b/i;
+/** A named publisher: "from / by / of" and a capitalised name ("from the World Bank", "by Eurostat"). No `i` flag. */
+const NAMED_PUBLISHER = /\b(?:from|by|of)\s+(?:the\s+)?[A-Z][\w'-]*/;
 
 /**
  * Ticket 3.35 try 2: the sentences that say figures or shapes are drawn from, based on or worked out from raw data (francky's
  * "simple coastal flood shapes ..., drawn from NASA elevation data and labelled approximate"). Each sentence is judged on its
  * own: an "approximate" elsewhere, or in the same sentence, excuses nothing. A sentence that names data the page loads while
  * it runs ("based on the World Bank's population data, loaded when the page opens") is fine, unless the data is raw
- * (elevation, satellite, census, SRTM, GPW) or processed beforehand.
+ * (elevation, satellite, SRTM, GPW) or processed beforehand. Try 3: census figures are fine when a named publisher's data
+ * is loaded while the app runs ("based on census figures from the World Bank, loaded when the page opens").
  */
 export function rawDataPromises(text: string): string[] {
-  return sentences(text).filter((s) => DERIVED.test(s) && RAW_DATA.test(s) && (RAW_ONLY.test(s) || !LOADED_WHILE_RUNNING.test(s)));
+  return sentences(text).filter(
+    (s) =>
+      DERIVED.test(s) &&
+      RAW_DATA.test(s) &&
+      (RAW_ONLY.test(s) || !LOADED_WHILE_RUNNING.test(s) || (CENSUS.test(s) && !NAMED_PUBLISHER.test(s))),
+  );
 }
 
-/** A source with no name: "a public climate and sea-level dataset", "a free public map file". */
+/**
+ * A source with no name, right after a source word: "loaded from a public climate and sea-level dataset", "from a free
+ * public map file", "using some open data source". Try 3: a description after a name ("from Open-Meteo, a free weather
+ * service that needs no key") has no source word before it, so it passes.
+ */
 const UNNAMED_SOURCE =
-  /\b(an?|some)\s+((free|open|public|online|published|official|reliable|well-known|known|existing|ready-made)\s+)+([\w-]+\s+){0,3}?(datasets?|data ?sets?|data files?|files?|map files?|sources?|services?|databases?)\b/i;
+  /\b(?:from|using|uses?|in|based on|via)\s+(?:an?|some|the)\s+(?:(?:free|open|public|online|published|official|reliable|well-known|known|existing|ready-made)\s+)+(?:[\w-]+\s+){0,3}?(?:datasets?|data ?sets?|data files?|files?|map files?|sources?|services?|databases?)\b/gi;
+/** The name that follows an unnamed phrase ("from a free weather service, Open-Meteo", "... called Open Library"). */
+const NAME_FOLLOWS = /^\s*(?:,|\(|called|named|such as|like)\s*[A-Z]/;
 
 /** Ticket 3.35 try 2: the sentences that point to a source without naming it (the rule: "never an invented or unnamed source"). */
 export function unnamedSources(text: string): string[] {
-  return sentences(text).filter((s) => UNNAMED_SOURCE.test(s));
+  return sentences(text).filter((s) => [...s.matchAll(UNNAMED_SOURCE)].some((m) => !NAME_FOLLOWS.test(s.slice(m.index + m[0].length))));
 }
 
 /**

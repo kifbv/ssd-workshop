@@ -497,3 +497,5 @@ paths:
   approximate" passed). A prompt's example wording is copied: "drawn simply" came back as "drawn from <dataset>", so
   write the wording you want ("written by hand", "rough hand-made outlines") and say what it is never described as.
   Scope a data rule to what it is about (real-world figures and shapes), or it shrinks quiz questions and recipes too.
+- An "unnamed source" check must allow a named source followed by a description ("from Open-Meteo, a free weather
+  service"): flag the unnamed phrase only right after a source word (from, using, based on), not anywhere (3.35 try 3).

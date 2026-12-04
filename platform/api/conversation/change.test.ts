@@ -226,6 +226,7 @@ describe("the change answer (change-v6)", () => {
     expect(CHANGE_SYSTEM_PROMPT).toContain('When the participant reports something that does not work as they expect (a bug');
     expect(CHANGE_SYSTEM_PROMPT).toContain('start its line in the list with "Fix: " followed by what visitors should see, for example "- Fix: the tooltip names the country under the cursor"');
     expect(CHANGE_SYSTEM_PROMPT).toContain('Only a bug report gets "Fix: "');
+    expect(CHANGE_SYSTEM_PROMPT).toContain("Say what visitors see, not how the app works it out.");
     expect(CHANGE_SYSTEM_PROMPT).toContain("never ask anyone to verify, test or check the app");
     expect(CHANGE_SYSTEM_PROMPT).toContain("When the live spec promises figures worked out before the app runs, or gives orders to the builder");
     expect(CHANGE_SYSTEM_PROMPT).toContain("make it, however big");
