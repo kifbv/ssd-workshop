@@ -1,5 +1,4 @@
-// The AI model behind the conversation (ticket 1.7): a small interface, so the worker, the guardrail
-// check and the eval run against an in-memory fake in tests and against Claude on Bedrock for real.
+// The AI model behind the conversation (ticket 1.7): a small interface, so the worker and the eval run against an in-memory fake in tests and against Claude on Bedrock for real.
 import { ConverseCommand, type ConverseCommandOutput } from "@aws-sdk/client-bedrock-runtime";
 import { PRICE_PER_MILLION_TOKENS } from "../settings.js";
 import type { TokenUsage } from "../types.js";
@@ -38,7 +37,7 @@ export function usageOf(reply: Pick<ModelReply, "inputTokens" | "outputTokens">)
   return { inputTokens: reply.inputTokens, outputTokens: reply.outputTokens, costUsd: costOf(reply.inputTokens, reply.outputTokens) };
 }
 
-/** Sum of usages (the guardrail call and the answer call). */
+/** Sum of usages (several calls' tokens and cost). */
 export function addUsage(...usages: (TokenUsage | undefined)[]): TokenUsage {
   let inputTokens = 0;
   let outputTokens = 0;

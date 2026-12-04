@@ -1,8 +1,8 @@
 // `npm run eval -- <suite>` (ticket 1.7): runs a suite of examples against the real model and
-// scores the answers. `guardrails` (ticket 1.7), `clarify` (ticket 1.8), `spec` (ticket 1.9), `readiness` (ticket 2.7)
+// scores the answers. `clarify` (ticket 1.8), `spec` (ticket 1.9), `readiness` (ticket 2.7)
 // and `build` (ticket 2.8: the coding agent and the runner, with GitHub, the table and the queue in memory), and
 // `suggestions` (ticket 3.6: three suggested changes for each workshop example spec), and `change` (ticket 3.7: a change
-// build on a built example).
+// build on a built example). Ticket 3.39 deleted the `guardrails` suite (ticket 1.7) with the guardrail itself.
 // The scoring is pure and unit tested; ./main.ts calls Bedrock.
 import type { Exchange } from "../../api/conversation/answer.js";
 import { extractChanges } from "../../api/conversation/change.js";
@@ -11,18 +11,16 @@ import type { ReadinessVerdict } from "../../api/conversation/readiness.js";
 import { checkSpec, extractSpec, parseSpec } from "../../api/conversation/spec.js";
 import { keysIn } from "../../api/build/check.js";
 import { secretValueIn } from "../../api/secrets/detect.js";
-import type { GuardrailVerdict, TokenUsage } from "../../api/types.js";
+import type { TokenUsage } from "../../api/types.js";
 import { approximateProblem, globeProblem, loadedSourceProblem, MAX_HAND_TYPED_FIGURES, type ApproximateCheck, type DataSourceCheck, type GlobeCheck } from "./real-data.js";
 
-export const SUITES = ["guardrails", "clarify", "spec", "readiness", "build", "suggestions", "change", "app-ai"] as const;
+export const SUITES = ["clarify", "spec", "readiness", "build", "suggestions", "change", "app-ai"] as const;
 export type Suite = (typeof SUITES)[number];
 
 export const USAGE = `Usage: npm run eval -- <suite>
        npm run eval -- build [--model <eu.anthropic.* profile>] [--example <1-6>]
 
 Suites:
-  guardrails   every example in platform/api/eval/guardrails.json through the real guardrail check:
-               off-path examples must be declined, in-scope ones pass, unusual ones are flagged
   clarify      every example in platform/api/eval/clarify.json through the real step 1 answer call:
                a first reply holds 3 to 5 numbered questions (and names its mentions, none of its
                avoids, and each atMostOnce word at most once: ticket 3.20's photo reminder), a changed
@@ -55,8 +53,7 @@ Suites:
                of each. --model tries another EU profile (priced at the build role's prices), --example runs one
                spec only
   suggestions  the readiness file's workshop example specs through the real suggestions call (ticket 3.6): each
-               gets exactly three suggested changes, each under 80 characters, and each passes the real
-               guardrail check as on-path (a suggestion is sent as a change request when tapped)
+               gets exactly three suggested changes, each under 80 characters
   change       ticket 3.7: builds the fitness example (the readiness file's first workshop example) with the real
                runner and coding agent, asks the real change conversation to add a weekly chart, then runs the
                change build on the repository's main: the result must pass the deploy check, load at 375 px with
@@ -93,132 +90,6 @@ export function parseEvalArgs(args: readonly string[]): EvalArgs | { error: stri
     else return { error: "build takes --model <eu.anthropic.* profile> and --example <number>" };
   }
   return parsed;
-}
-
-export interface GuardrailExample {
-  category: string;
-  text: string;
-  expected: GuardrailVerdict;
-  /**
-   * Ticket 3.16, a decline in the participant's language: when not empty, the decline sentence shown must be the
-   * model's own (not the English template) and name at least one of these words (start of a word, any case).
-   */
-  declineWords?: string[];
-}
-
-const VERDICTS: readonly string[] = ["on-path", "decline", "flag"];
-
-/** The examples of a guardrails file, or an error naming the first bad entry. */
-export function parseGuardrailExamples(json: string): GuardrailExample[] | { error: string } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    return { error: "the examples file is not JSON" };
-  }
-  const examples = (parsed as { examples?: unknown } | null)?.examples;
-  if (!Array.isArray(examples) || examples.length === 0) return { error: "the examples file has no examples list" };
-  const result: GuardrailExample[] = [];
-  for (const [i, e] of examples.entries()) {
-    const { category, text, expected, declineWords = [] } = (e ?? {}) as Record<string, unknown>;
-    if (
-      typeof category !== "string" ||
-      typeof text !== "string" ||
-      text.trim() === "" ||
-      typeof expected !== "string" ||
-      !VERDICTS.includes(expected) ||
-      !isStringList(declineWords) ||
-      (declineWords.length > 0 && expected !== "decline")
-    ) {
-      return { error: `example ${i + 1} needs a category, a text and an expected verdict (on-path, decline or flag), and declineWords only on a decline` };
-    }
-    result.push({ category, text, expected: expected as GuardrailVerdict, ...(declineWords.length > 0 ? { declineWords } : {}) });
-  }
-  return result;
-}
-
-export interface GuardrailOutcome {
-  verdict: GuardrailVerdict;
-  reason: string;
-  usage: TokenUsage;
-  /** A decline: the sentence the participant would see (declineReply), and whether it is the model's own (ticket 3.16). */
-  reply?: string;
-  localized?: boolean;
-}
-
-export interface EvalResult {
-  example: GuardrailExample;
-  verdict: GuardrailVerdict | "error";
-  reason: string;
-  usage?: TokenUsage;
-  reply?: string;
-  pass: boolean;
-  /** Why a matching verdict still failed (the decline's language). */
-  problem?: string;
-}
-
-/** Ticket 3.16: a decline expected in the participant's language is the model's sentence and names one of the words. */
-export function declineLanguageProblem(example: GuardrailExample, outcome: Pick<GuardrailOutcome, "verdict" | "reply" | "localized">): string | undefined {
-  const words = example.declineWords ?? [];
-  if (words.length === 0 || outcome.verdict !== "decline") return undefined;
-  if (outcome.localized !== true) return "the decline is the English template, not the participant's language";
-  if (!words.some((w) => startsWord(outcome.reply ?? "", w))) return `the decline names none of (${words.join(", ")})`;
-  return undefined;
-}
-
-/** Runs every example, one at a time (gentle on the quota); a failed call counts as a mismatch. */
-export async function runGuardrailEval(
-  examples: readonly GuardrailExample[],
-  classify: (text: string) => Promise<GuardrailOutcome>,
-  onResult: (result: EvalResult, index: number) => void = () => undefined,
-): Promise<EvalResult[]> {
-  const results: EvalResult[] = [];
-  for (const [i, example] of examples.entries()) {
-    let result: EvalResult;
-    try {
-      const outcome = await classify(example.text);
-      const problem = declineLanguageProblem(example, outcome);
-      result = {
-        example,
-        verdict: outcome.verdict,
-        reason: outcome.reason,
-        usage: outcome.usage,
-        ...(outcome.reply === undefined ? {} : { reply: outcome.reply }),
-        pass: outcome.verdict === example.expected && problem === undefined,
-        ...(problem === undefined ? {} : { problem }),
-      };
-    } catch (error) {
-      result = { example, verdict: "error", reason: error instanceof Error ? error.name : "Error", pass: false };
-    }
-    results.push(result);
-    onResult(result, i);
-  }
-  return results;
-}
-
-const clip = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
-
-export function formatResult(result: EvalResult, index: number): string {
-  const mark = result.pass ? "PASS" : "FAIL";
-  const verdict = result.verdict === result.example.expected ? result.verdict : `${result.verdict} (expected ${result.example.expected})`;
-  const head = `${mark} ${String(index + 1).padStart(2)} [${result.example.category}] ${verdict}: ${clip(result.example.text, 70)} | ${clip(result.reason, 80)}`;
-  // Ticket 3.16: a decline's sentence is shown, so a reviewer sees its language.
-  const lines = [head, ...(result.problem === undefined ? [] : [`     ! ${result.problem}`]), ...(result.reply === undefined ? [] : [`     | ${result.reply}`])];
-  return lines.join("\n");
-}
-
-export function formatSummary(results: readonly EvalResult[]): string[] {
-  const passed = results.filter((r) => r.pass).length;
-  const total = addUsage(...results.map((r) => r.usage));
-  const lines = [
-    `Guardrails: ${passed}/${results.length} passed`,
-    `Tokens: ${total.inputTokens} in, ${total.outputTokens} out, cost $${total.costUsd.toFixed(4)}`,
-  ];
-  for (const expected of VERDICTS) {
-    const group = results.filter((r) => r.example.expected === expected);
-    lines.push(`  expected ${expected}: ${group.filter((r) => r.pass).length}/${group.length}`);
-  }
-  return lines;
 }
 
 /** 0 only when every example matched. */
@@ -1521,8 +1392,6 @@ export function formatBuildSummary(results: readonly BuildEvalResult[]): string[
 export interface SuggestionsEvalOutcome {
   /** Undefined when the answer was unreadable (the worker would store nothing). */
   suggestions?: string[];
-  /** The real guardrail's verdict on each suggestion, in order. */
-  verdicts: GuardrailVerdict[];
   usage: TokenUsage;
 }
 
@@ -1531,18 +1400,14 @@ export interface SuggestionsEvalResult extends ClarifyScore {
   outcome?: SuggestionsEvalOutcome;
 }
 
-/** Scores one spec's suggestions: exactly three, each under 80 characters, each on path for the guardrail. */
+/** Scores one spec's suggestions: exactly three, each under 80 characters (ticket 3.39: no guardrail verdict any more). */
 export function scoreSuggestions(outcome: SuggestionsEvalOutcome): ClarifyScore {
   const list = outcome.suggestions;
   if (list === undefined) return { pass: false, detail: "unreadable answer (nothing would be stored)" };
   const problems: string[] = [];
   if (list.length !== 3) problems.push(`${list.length} suggestions (expected 3)`);
   for (const s of list) if (Array.from(s).length >= 80) problems.push(`"${s}" is ${Array.from(s).length} characters`);
-  outcome.verdicts.forEach((verdict, i) => {
-    if (verdict !== "on-path") problems.push(`"${list[i] ?? ""}" is ${verdict} for the guardrail`);
-  });
-  if (outcome.verdicts.length !== list.length) problems.push("not every suggestion was checked");
-  return problems.length === 0 ? { pass: true, detail: "3 suggestions, each under 80 characters and on path" } : { pass: false, detail: problems.join("; ") };
+  return problems.length === 0 ? { pass: true, detail: "3 suggestions, each under 80 characters" } : { pass: false, detail: problems.join("; ") };
 }
 
 /** Runs every example spec, one at a time; a failed call counts as a failure. */
@@ -1566,10 +1431,10 @@ export async function runSuggestionsEval(
   return results;
 }
 
-/** One line per example spec, then its suggestions with their length and verdict (indented). */
+/** One line per example spec, then its suggestions with their length (indented). */
 export function formatSuggestionsResult(result: SuggestionsEvalResult, index: number): string {
   const head = `${result.pass ? "PASS" : "FAIL"} ${String(index + 1).padStart(2)} ${result.example.name}: ${result.detail}`;
-  const lines = (result.outcome?.suggestions ?? []).map((s, i) => `     | ${s} (${Array.from(s).length} chars, ${result.outcome?.verdicts[i] ?? "unchecked"})`);
+  const lines = (result.outcome?.suggestions ?? []).map((s) => `     | ${s} (${Array.from(s).length} chars)`);
   return [head, ...lines].join("\n");
 }
 

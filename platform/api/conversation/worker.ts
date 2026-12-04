@@ -1,18 +1,17 @@
-// The AI worker (ticket 1.7): takes one job from the queue (participant id and message id), runs
-// the guardrail check, then asks Claude for the answer, and stores the outcome with its tokens and
-// cost in one transaction. SQS delivers at least once: a message that is no longer pending (already
+// The AI worker (ticket 1.7): takes one job from the queue (participant id and message id), asks
+// Claude for the answer, and stores the outcome with its tokens and cost in one transaction. SQS delivers at least once: a message that is no longer pending (already
 // handled, or left behind and stale) is skipped, and the final write is conditional on it still
 // being pending, so a job delivered twice is answered and counted once. The final write is tried
 // FINISH_ATTEMPTS times; when it still fails, the tokens already spent are added to the usage on
 // their own before the error is thrown (SQS then delivers the job again).
 //
 // Ticket 2.7: the readiness request that Approve spec stores (READINESS_REQUEST at step approved) gets the
-// readiness check instead of the guardrail and answer calls. Its outcome is stored the same way (one
+// readiness check instead of the answer call. Its outcome is stored the same way (one
 // conditional transaction, tokens counted), and when it passed, the build id goes to the launch queue after
 // that transaction. A send that fails is thrown, so SQS delivers the job again: the message is then done and
 // the conversation holds that build, so the job only sends the build id again (no second check, no second build).
 //
-// Ticket 3.3: before each AI call (the guardrail, the answer, the readiness check) and before a build is queued, the
+// Ticket 3.3: before each AI call (the answer, the readiness check) and before a build is queued, the
 // participant's spend (read once per job, plus what this job's earlier calls cost) is compared with their budget. At or
 // over it, the call is not made: the message ends `failed` with the budget text (they send again once a facilitator
 // added budget), and a readiness request goes back to step 2 like a failed check, with no build. A build already
@@ -29,7 +28,7 @@
 // participant's jobs the same way, until Resume.
 //
 // Ticket 3.6, change requests: a participant message at step `building` (step 4, sent once the app is live) goes
-// through the same Stop hold, budget check and guardrail, and is refused without an AI call when every change request is
+// through the same Stop hold and budget check, and is refused without an AI call when every change request is
 // used; on path, the change prompt writes the next spec version and its "What changes" list, stored as the proposal.
 // Build this change stores CHANGE_BUILD_REQUEST marked `change-build`: the worker runs the readiness check on the
 // proposed version and, when it passes and budget and changes are left, queues a build of kind `change` and counts the
@@ -37,8 +36,13 @@
 // (no message) asks for three suggested changes once the app is live, under the same Stop hold and budget check.
 //
 // Ticket 3.9: Rebuild from my repository stores REBUILD_REQUEST marked `rebuild-from-repo`; ./rebuild.ts runs it (the
-// launcher reads SPEC.md in between, then the guardrail, the readiness check and the same change-build transaction).
+// launcher reads SPEC.md in between, then the readiness check and the same change-build transaction).
 // Ticket 3.15: Rebuild with my edits stores EDIT_REQUEST marked `edit-spec` with the edited text; ./rebuild.ts runs it too.
+//
+// Ticket 3.39 (phase 3f, no content guardrails): the guardrail call that ran before each answer since ticket 1.7 is gone.
+// After the Stop hold, the budget check and (step 4) the change limit, every message goes straight to its answer call:
+// one model call per message, and the worker never ends a message `declined` or `flagged` (messages stored so before
+// still show in the history). A key-like value is still refused before it is stored (ticket 3.31, the send route).
 import { errorName } from "../sign-in/code-request.js";
 import { BUDGET_REPLY, budgetOf, mustHold, overBudget } from "../workshop/budget.js";
 import { changesUsedText, EDIT_REQUEST, REBUILD_REQUEST } from "../workshop/texts.js";
@@ -47,8 +51,7 @@ import { answerMessage } from "./answer.js";
 import { answerChange, CHANGE_BUILD_REQUEST, CHANGE_FAILURE_REPLY, CHANGE_READY_REPLY, changeNotReadyReply } from "./change.js";
 import { suggestChanges } from "./suggestions.js";
 import { isEditRequest, isRebuildRequest, runRebuild, type RebuildOutcome } from "./rebuild.js";
-import { checkGuardrail, declineReply } from "./guardrail.js";
-import { addUsage, usageOf, type ModelClient } from "./model.js";
+import { usageOf, type ModelClient } from "./model.js";
 import { checkReadiness, notReadyReply, READINESS_FAILURE_REPLY, READINESS_PROMPT_VERSION, READINESS_REQUEST, READY_REPLY } from "./readiness.js";
 import { WRITE_SPEC_REQUEST } from "./spec.js";
 import {
@@ -56,14 +59,12 @@ import {
   FAILURE_REPLY,
   isStale,
   STOP_HOLD_SECONDS,
-  textHash,
   type AiJob,
   type BuildQueue,
   type ChangeBuildFinish,
   type SuggestionsQueue,
   type ConversationStore,
   type Finish,
-  type GuardrailRecord,
   type HeldJobs,
   type ReadinessFinish,
   type StoredMessage,
@@ -75,8 +76,6 @@ import {
  */
 export type WorkerOutcome =
   | "done"
-  | "declined"
-  | "flagged"
   | "failed"
   | "skipped"
   | "invalid"
@@ -97,11 +96,10 @@ export type WorkerOutcome =
    */
   | Extract<RebuildOutcome, "reading" | "unchanged" | "refused">;
 
-/** The only things ever logged: outcome, verdict and an error name (no text, prompt, reply or id). */
+/** The only things ever logged: outcome and an error name (no text, prompt, reply or id; ticket 3.39: no verdict). */
 export interface WorkerLogEntry {
   event: "ai-worker";
   outcome: WorkerOutcome;
-  verdict?: GuardrailRecord["verdict"];
   error?: string;
 }
 
@@ -125,9 +123,9 @@ export const FINISH_BACKOFF_MS = [200, 800] as const;
 
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The tokens and cost an outcome carries (the guardrail call's and the answer's). */
+/** The tokens and cost an outcome carries (the answer's). */
 function spentOn(outcome: Finish) {
-  return addUsage(outcome.guardrail?.usage, outcome.kind === "done" ? outcome.answer.usage : undefined);
+  return outcome.kind === "done" ? outcome.answer.usage : { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 }
 
 /**
@@ -181,7 +179,6 @@ async function run(
     }
   };
 
-  let guardrail: GuardrailRecord | undefined;
   let finishing = false;
   try {
     const facts = await deps.store.getBudgetFacts(participantId);
@@ -190,7 +187,7 @@ async function run(
       finishing = true;
       return await hold(job, deps);
     }
-    // Ticket 3.3: no AI call once the budget is used (also for an approved flag or Write my spec's request).
+    // Ticket 3.3: no AI call once the budget is used (also for Write my spec's request).
     const budget = budgetOf(facts);
     if (budget.reached) {
       finishing = true;
@@ -204,33 +201,8 @@ async function run(
       const applied = await finish({ kind: "over-limit", reply: changesUsedText(facts.settings.changeRequestsPerPerson) });
       return { outcome: applied ? "over-limit" : "skipped" };
     }
-    // A facilitator approved this very text after a flag: no new check. A text changed since (by
-    // anyone) has another hash and is checked again. Write my spec's own request (ticket 1.9) is the
-    // platform's fixed text, so it needs no check either.
-    const approved = message.approvedTextHash !== undefined && message.approvedTextHash === textHash(message.text);
-    const writeSpec = message.step === "spec" && message.text === WRITE_SPEC_REQUEST;
-    if (!approved && !writeSpec) {
-      const check = await checkGuardrail(deps.model, message.text, signal);
-      guardrail = { verdict: check.verdict, reason: check.reason, suggestion: check.suggestion, usage: check.usage };
-      if (check.verdict === "decline") {
-        finishing = true;
-        const applied = await finish({ kind: "declined", reply: declineReply(check.suggestion, check.decline), guardrail });
-        return { outcome: applied ? "declined" : "skipped", verdict: "decline" };
-      }
-      if (check.verdict === "flag") {
-        finishing = true;
-        const applied = await finish({ kind: "flagged", guardrail });
-        return { outcome: applied ? "flagged" : "skipped", verdict: "flag" };
-      }
-      // The guardrail call itself may have used the last of the budget: no answer call then.
-      if (overBudget(budget, guardrail.usage.costUsd)) {
-        finishing = true;
-        const applied = await finish({ kind: "over-budget", reply: BUDGET_REPLY, guardrail });
-        return { outcome: applied ? "over-budget" : "skipped", verdict: guardrail.verdict };
-      }
-    }
     const history = await deps.store.getHistory(participantId, messageId);
-    if (change) return await runChange(job, message, history, guardrail, deps, finish, () => (finishing = true), signal);
+    if (change) return await runChange(job, message, history, deps, finish, () => (finishing = true), signal);
     // Step 2 (ticket 1.9): the model sees the current spec, and an answer may carry a new version.
     const current = message.step === "spec" ? await deps.store.getLatestSpec(participantId) : undefined;
     const answer = await answerMessage(deps.model, message.step, history, message.text, signal, current?.text);
@@ -247,19 +219,18 @@ async function run(
       },
       ...(answer.offersSpec ? { offersSpec: true } : {}),
       ...(answer.spec === undefined ? {} : { spec: { version: (current?.version ?? 0) + 1, text: answer.spec } }),
-      ...(guardrail === undefined ? {} : { guardrail }),
     });
-    return { outcome: applied ? "done" : "skipped", ...(guardrail === undefined ? {} : { verdict: guardrail.verdict }) };
+    return { outcome: applied ? "done" : "skipped" };
   } catch (error) {
     // A final write that failed every try is a table problem: let SQS deliver the job again.
     if (finishing) throw error;
-    const applied = await finish({ kind: "failed", reply: FAILURE_REPLY, ...(guardrail === undefined ? {} : { guardrail }) });
+    const applied = await finish({ kind: "failed", reply: FAILURE_REPLY });
     return { outcome: applied ? "failed" : "skipped", error: errorName(error) };
   }
 }
 
 /**
- * Ticket 3.6: the change answer (after the guardrail and the checks above): the live spec (the version last built) and the
+ * Ticket 3.6: the change answer (after the checks above): the live spec (the version last built) and the
  * open proposal, if any, go to the change prompt; a new version is stored with its list as the new proposal. Errors
  * before the final write are the caller's (the neutral failure reply); `finishing` is set before it.
  */
@@ -267,7 +238,6 @@ async function runChange(
   job: AiJob,
   message: StoredMessage,
   history: Awaited<ReturnType<WorkerDeps["store"]["getHistory"]>>,
-  guardrail: GuardrailRecord | undefined,
   deps: WorkerDeps,
   finish: (outcome: Finish) => Promise<boolean>,
   markFinishing: () => void,
@@ -288,9 +258,8 @@ async function runChange(
     ...(answer.spec === undefined || answer.whatChanges === undefined
       ? {}
       : { spec: { version: Math.max(latest?.version ?? 0, live.version) + 1, text: answer.spec, whatChanges: answer.whatChanges } }),
-    ...(guardrail === undefined ? {} : { guardrail }),
   });
-  return { outcome: applied ? "done" : "skipped", ...(guardrail === undefined ? {} : { verdict: guardrail.verdict }) };
+  return { outcome: applied ? "done" : "skipped" };
 }
 
 /**

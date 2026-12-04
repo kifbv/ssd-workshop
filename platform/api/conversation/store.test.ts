@@ -64,11 +64,9 @@ function namesUsed(command: Sent | undefined): string[] {
 }
 
 const usage = (i: number, o: number) => usageOf({ inputTokens: i, outputTokens: o });
-const guardrail = { verdict: "on-path" as const, reason: "fine", suggestion: "", usage: usage(400, 30) };
 const DONE: Finish = {
   kind: "done",
   reply: "Who is it for?",
-  guardrail,
   answer: { prompt: "a habit tracker", modelId: MODEL_ID, promptVersion: "clarify-v1", historyCount: 2, usage: usage(900, 120) },
 };
 
@@ -208,11 +206,11 @@ describe("DynamoConversationStore", () => {
     expect(items[3]).toMatchObject({
       Key: { sk: { S: "USAGE" } },
       UpdateExpression: "SET #type = :type, #listType = :listType, #participantId = :participantId, #updatedAt = :updatedAt ADD #inputTokens :add_inputTokens, #outputTokens :add_outputTokens, #costUsd :add_costUsd",
-      ExpressionAttributeValues: { ":add_inputTokens": { N: "1300" }, ":add_outputTokens": { N: "150" }, ":add_costUsd": { N: "0.006765" } },
+      ExpressionAttributeValues: { ":add_inputTokens": { N: "900" }, ":add_outputTokens": { N: "120" }, ":add_costUsd": { N: "0.00495" } },
     });
     expect(items[3]?.ConditionExpression).toBeUndefined();
     for (const name of namesUsed(sent[0])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
-    // The marker of a facilitator's approval (it skips the guardrail check) is written by neither role.
+    // The marker of a facilitator's approval of an old flag is written by neither role.
     for (const marker of ["approved", "approvedTextHash"]) {
       expect(AI_WORKER_UPDATE_ATTRIBUTES).not.toContain(marker);
       expect(CONVERSATION_UPDATE_ATTRIBUTES).not.toContain(marker);
@@ -222,6 +220,12 @@ describe("DynamoConversationStore", () => {
     expect(AI_WORKER_UPDATE_ATTRIBUTES).not.toContain("approvedAt");
     // Ticket 3.9: an answer never approves anything (the rebuild's own mark either).
     expect(namesUsed(sent[0])).not.toContain("rebuildApprovedAt");
+    // Ticket 3.39: no guardrail runs, so the message carries no verdict any more.
+    for (const old of ["verdict", "verdictReason", "suggestion", "guardrailInputTokens", "guardrailOutputTokens", "guardrailCostUsd"]) {
+      expect(namesUsed(sent[0]), old).not.toContain(old);
+      // Nor may the worker's role write them (least privilege: nothing writes them any more).
+      expect(AI_WORKER_UPDATE_ATTRIBUTES as readonly string[], old).not.toContain(old);
+    }
   });
 
   it("adds spent tokens to the usage totals on their own, inside the worker's attribute list", async () => {
@@ -241,18 +245,8 @@ describe("DynamoConversationStore", () => {
     for (const name of namesUsed(sent[0])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
   });
 
-  it("pauses a flagged message (no reply) and stays inside the worker's attribute list", async () => {
+  it("ends a message over budget (ticket 3.3) as failed with the budget text as a reply of kind budget, inside the worker's list", async () => {
     const { client, sent } = stubClient([{}]);
-    const flagged: Finish = { kind: "flagged", guardrail: { verdict: "flag", reason: "medical", suggestion: "a quiz", usage: usage(400, 30) } };
-    await new DynamoConversationStore(client, TABLE).finish("p-1", ID, flagged, "pending", NOW_ISO);
-    const items = (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems.map((i) => i.Update);
-    expect(items.map((i) => i?.Key?.["sk"]?.S)).toEqual([`MSG#${ID}`, "CONVERSATION", "USAGE"]);
-    expect(items[1]?.ExpressionAttributeValues).toMatchObject({ ":state": { S: "waiting" } });
-    for (const name of namesUsed(sent[0])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
-  });
-
-  it("ends a message over budget (ticket 3.3) as failed with the budget text as a reply of kind budget, counting a guardrail call's tokens, inside the worker's list", async () => {
-    const { client, sent } = stubClient([{}, {}]);
     const store = new DynamoConversationStore(client, TABLE);
     await store.finish("p-1", ID, { kind: "over-budget", reply: BUDGET_REPLY }, "pending", NOW_ISO);
     const items = (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems.map((i) => i.Update);
@@ -261,11 +255,6 @@ describe("DynamoConversationStore", () => {
     expect(items[1]?.ExpressionAttributeValues).toMatchObject({ ":text": { S: BUDGET_REPLY }, ":kind": { S: "budget" } });
     expect(items[1]?.ExpressionAttributeValues?.[":costUsd"]).toBeUndefined();
     for (const name of namesUsed(sent[0])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
-    await store.finish("p-1", ID, { kind: "over-budget", reply: BUDGET_REPLY, guardrail }, "pending", NOW_ISO);
-    const withGuardrail = (sent[1]?.input as { TransactItems: TransactWriteItem[] }).TransactItems.map((i) => i.Update);
-    expect(withGuardrail.map((i) => i?.Key?.["sk"]?.S)).toEqual([`MSG#${ID}`, `MSG#${ID}-r`, "CONVERSATION", "USAGE"]);
-    expect(withGuardrail[3]?.ExpressionAttributeValues).toMatchObject({ ":add_costUsd": { N: String(guardrail.usage.costUsd) } });
-    for (const name of namesUsed(sent[1])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
   });
 
   it("reads the pause state (ticket 3.10): the settings' Stop and the profile's paused, each projected and consistent", async () => {
@@ -1100,13 +1089,12 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
       reply: "ok",
       previousBuildId: "b-0",
       spec: { version: 3, text: "# A\n", whatChanges: [REBUILD_WHAT_CHANGES] },
-      guardrail,
       answer: readiness,
       build: { buildId: "b-1", nickname: "Ada", changeNumber: 2 },
       used: 1,
       cap: 5,
     };
-    const { client, sent } = stubClient([{}, {}, {}, cancelled(["ConditionalCheckFailed"])]);
+    const { client, sent } = stubClient([{}, {}, cancelled(["ConditionalCheckFailed"])]);
     const store = new DynamoConversationStore(client, TABLE);
     await expect(store.finishRebuild("p-1", ID, ready, NOW_ISO)).resolves.toBe(true);
     const list = items(sent[0]);
@@ -1120,7 +1108,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
       "BUILD",
       "USAGE",
     ]);
-    expect(list[0]?.Update?.ExpressionAttributeValues).toMatchObject({ ":status": { S: "done" }, ":verdict": { S: "on-path" } });
+    expect(list[0]?.Update?.ExpressionAttributeValues).toEqual({ ":status": { S: "done" }, ":pending": { S: "pending" } });
     expect(list[2]?.Update).toMatchObject({
       UpdateExpression:
         "SET #state = :state, #updatedAt = :updatedAt, #buildId = :buildId, #approvedSpecVersion = :approvedSpecVersion, #latestSpecVersion = :latestSpecVersion REMOVE #pendingId, #pendingSince, #proposedSpecVersion",
@@ -1138,8 +1126,8 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     });
     expect(list[4]?.Update?.ExpressionAttributeValues).toMatchObject({ ":changeRequestsUsed": { N: "2" }, ":used": { N: "1" } });
     expect(list[6]?.Update?.ExpressionAttributeValues).toMatchObject({ ":kind": { S: "change" }, ":changeNumber": { N: "2" }, ":specVersion": { N: "3" } });
-    // The guardrail's and the check's tokens together.
-    expect(list[7]?.Update?.ExpressionAttributeValues).toMatchObject({ ":add_inputTokens": { N: "1300" }, ":add_outputTokens": { N: "90" } });
+    // The readiness check's tokens (ticket 3.39: no guardrail call any more).
+    expect(list[7]?.Update?.ExpressionAttributeValues).toMatchObject({ ":add_inputTokens": { N: "900" }, ":add_outputTokens": { N: "60" } });
     for (const item of list) {
       if (item.Update === undefined) continue;
       const names = ["pk", "sk", ...Object.values(item.Update.ExpressionAttributeNames ?? {})];
@@ -1154,12 +1142,6 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     expect(items(sent[1]).map((i) => i.Update?.Key?.["sk"]?.S)).toEqual([`MSG#${ID}`, `MSG#${ID}-r`, "CONVERSATION"]);
     expect(items(sent[1])[2]?.Update?.UpdateExpression).toBe("SET #state = :state, #updatedAt = :updatedAt REMOVE #pendingId, #pendingSince");
     for (const name of namesUsed(sent[1])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
-    // Declined: the guardrail's result on the message, its tokens counted.
-    await store.finishRebuild("p-1", ID, { kind: "declined", reply: "Sorry", previousBuildId: "b-0", guardrail: { ...guardrail, verdict: "decline" } }, NOW_ISO);
-    expect(items(sent[2])[0]?.Update?.ExpressionAttributeValues).toMatchObject({ ":status": { S: "declined" }, ":verdict": { S: "decline" } });
-    expect(items(sent[2])[1]?.Update?.ExpressionAttributeValues).toMatchObject({ ":kind": { S: "decline" } });
-    expect(items(sent[2]).map((i) => i.Update?.Key?.["sk"]?.S)).toEqual([`MSG#${ID}`, `MSG#${ID}-r`, "CONVERSATION", "USAGE"]);
-    for (const name of namesUsed(sent[2])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
     // A lost race writes nothing.
     await expect(store.finishRebuild("p-1", ID, ready, NOW_ISO)).resolves.toBe(false);
   });
@@ -1167,9 +1149,8 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
   it("ticket 3.9 try 2: among the AI worker's writes, only finishRebuild's new version (created only if absent) carries an approval, and it is rebuildApprovedAt, never approvedAt", async () => {
     const answer = { prompt: REBUILD_REQUEST, modelId: MODEL_ID, promptVersion: "readiness-v2", historyCount: 0, usage: usage(900, 60) };
     const outcomes: RebuildFinish[] = [
-      { kind: "ready", reply: "ok", previousBuildId: "b-0", spec: { version: 3, text: "# A\n", whatChanges: [REBUILD_WHAT_CHANGES] }, guardrail, answer, build: { buildId: "b-1", nickname: "Ada", changeNumber: 2 }, used: 1, cap: 5 },
-      { kind: "not-ready", reply: "no", previousBuildId: "b-0", guardrail, answer },
-      { kind: "declined", reply: "no", previousBuildId: "b-0", guardrail },
+      { kind: "ready", reply: "ok", previousBuildId: "b-0", spec: { version: 3, text: "# A\n", whatChanges: [REBUILD_WHAT_CHANGES] }, answer, build: { buildId: "b-1", nickname: "Ada", changeNumber: 2 }, used: 1, cap: 5 },
+      { kind: "not-ready", reply: "no", previousBuildId: "b-0", answer },
       { kind: "unchanged", reply: "same", previousBuildId: "b-0" },
       { kind: "refused", reply: "no", previousBuildId: "b-0" },
       { kind: "failed", reply: "no", previousBuildId: "b-0", usage: usage(1, 1) },

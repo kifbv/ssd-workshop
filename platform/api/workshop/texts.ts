@@ -28,11 +28,8 @@ export const PHASE_3_TEXTS = {
     "Your repository's SPEC.md does not have the shape of a spec, so it was not built. Keep the title line (# App name), one Mermaid diagram that starts with flowchart TD, then the headings ## What it does, ## Screens and ## Data it keeps, in this order, and after them only ## Look, ## Server and ## Secrets when needed, in that order. Fix it, then press Rebuild from my repository again. Your live app stays as it is.",
   /** Ticket 3.9: GitHub (or the platform's GitHub App) could not be used. */
   repositoryUnavailable: "Your repository could not be read just now. Please press Rebuild from my repository again in a minute.",
-  /** Ticket 3.9: the guardrail or the readiness check gave no answer (a model error, a time limit). */
+  /** Ticket 3.9: the readiness check gave no answer (a model error, a time limit). */
   rebuildFailed: "Sorry, the check of your repository's spec did not work this time. Please press Rebuild from my repository again.",
-  /** Ticket 3.9: the guardrail flagged the repository's spec (it is not queued for a facilitator: nothing is built). */
-  rebuildFlagged:
-    "The safety check wants a person to look at your repository's spec, so it was not built. Talk to your facilitator, or change SPEC.md and press Rebuild from my repository again.",
   /** Ticket 3.9: the repository's spec passed the checks; the change build is queued in the same transaction. */
   rebuildReady: "Your repository's spec is ready to build. The build is starting now: the AI changes your app to match it.",
   /** Ticket 3.9: step 4's typing line while the platform reads and checks the repository's spec. */
@@ -49,11 +46,8 @@ export const PHASE_3_TEXTS = {
   editEmpty: "Your spec is empty. Write your spec in the box, then press Rebuild with my edits.",
   /** Ticket 3.15: the live spec changed since the editor was opened (another tab, a rebuild): 404 from the route. */
   editStale: "Your live spec changed since you opened it. Press Edit my spec again to start from the new one.",
-  /** Ticket 3.15: the guardrail or the readiness check gave no answer. */
+  /** Ticket 3.15: the readiness check gave no answer. */
   editFailed: "Sorry, the check of your edited spec did not work this time. Please press Rebuild with my edits again.",
-  /** Ticket 3.15: the guardrail flagged the edited spec (not queued for a facilitator: nothing is built). */
-  editFlagged:
-    "The safety check wants a person to look at your edited spec, so it was not built. Talk to your facilitator, or change your spec and press Rebuild with my edits again.",
   /** Ticket 3.15: the edited spec passed the checks; the change build is queued in the same transaction. */
   editReady: "Your edited spec is ready to build. The build is starting now: the AI changes your app to match it.",
   /** Ticket 3.15: step 4's typing line while the platform checks the edited spec. */

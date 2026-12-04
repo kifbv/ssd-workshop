@@ -11,7 +11,7 @@ import { SESSION_COOKIE } from "../session/session.js";
 import { MODEL_ID } from "../settings.js";
 import { BUDGET_REPLY } from "../workshop/budget.js";
 import { APPROVE_ROUTE, BUILD_ROUTE, HISTORY_ROUTE, handleConversationRequest, POLL_ROUTE, SEND_ROUTE, STEP_ROUTE, type ConversationDeps, type ConversationLogEntry } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, FIVE_AND_FIVE } from "./fakes.js";
 import { costOf } from "./model.js";
 import { READINESS_REQUEST } from "./readiness.js";
 import { WRITE_SPEC_REQUEST } from "./spec.js";
@@ -133,7 +133,7 @@ describe("ticket 3.3 criterion 1: at or over the budget, no AI call and no build
     s.setSpend(5);
     s.table.settingsItem = { ...FIVE_AND_FIVE, aiBudgetUsd: { N: "10" } };
     await s.call(post(SEND_ROUTE, { text: "a run tracker" }));
-    s.model.push(verdictReply("on-path"), ANSWER);
+    s.model.push(ANSWER);
     expect(await s.drain()).toEqual(["done"]);
     expect(json(await s.call(get(HISTORY_ROUTE)))["budgetLeft"]).toBe(4.99);
   });
@@ -141,28 +141,27 @@ describe("ticket 3.3 criterion 1: at or over the budget, no AI call and no build
   it("WHEN a facilitator approved a flagged message but the budget is used meanwhile THEN it gets the budget answer, not the AI", async () => {
     const s = setup();
     const id = json(await s.call(post(SEND_ROUTE, { text: "an app that reads my email" })))["id"] as string;
-    s.model.push(verdictReply("flag"));
-    expect(await s.drain()).toEqual(["flagged"]);
+    // Flagged before ticket 3.39 (old data).
+    s.queue.sent.length = 0;
+    s.table.seedFlagged("ada-1", id, { reason: "r", suggestion: "" });
     s.setSpend(5.01);
     expect(await s.table.approve("ada-1", id, "an app that reads my email", START_S + 30)).toBe(true);
     s.queue.sent.push({ participantId: "ada-1", messageId: id });
     expect(await s.drain()).toEqual(["over-budget"]);
-    expect(s.model.requests).toHaveLength(1);
+    expect(s.model.requests).toHaveLength(0);
     expect(s.table.replies.get("ada-1")?.get(id)?.text).toBe(BUDGET_REPLY);
   });
 
-  it("WHEN the guardrail call uses the last of the budget THEN the answer call is not made, and the guardrail's tokens are counted", async () => {
+  it("ticket 3.39: WHEN spend is just under the budget THEN the answer call is made (the one check before it), and its tokens are counted", async () => {
     const s = setup();
-    const guardrailCost = costOf(400, 30);
-    s.setSpend(5 - guardrailCost / 2);
+    s.setSpend(5 - 0.0001);
     const id = json(await s.call(post(SEND_ROUTE, { text: "a run tracker" })))["id"] as string;
-    s.model.push(verdictReply("on-path"));
-    expect(await s.drain()).toEqual(["over-budget"]);
+    s.model.push(ANSWER);
+    expect(await s.drain()).toEqual(["done"]);
     expect(s.model.requests).toHaveLength(1);
-    expect(s.spent()).toBeCloseTo(5 + guardrailCost / 2, 10);
-    expect(s.table.messages.get("ada-1")?.get(id)).toMatchObject({ status: "failed", verdict: "on-path" });
-    expect(s.table.replies.get("ada-1")?.get(id)).toMatchObject({ text: BUDGET_REPLY, kind: "budget" });
-    expect(s.workerLogs).toEqual([{ event: "ai-worker", outcome: "over-budget", verdict: "on-path" }]);
+    expect(s.spent()).toBeCloseTo(5 - 0.0001 + costOf(ANSWER.inputTokens, ANSWER.outputTokens), 10);
+    expect(s.table.messages.get("ada-1")?.get(id)?.status).toBe("done");
+    expect(s.workerLogs).toEqual([{ event: "ai-worker", outcome: "done" }]);
   });
 
   it("WHEN Write my spec is pressed over budget THEN the spec is not written and the button is offered again", async () => {
@@ -231,9 +230,9 @@ describe("ticket 3.3 criterion 2: extra budget from a facilitator", () => {
     s.table.profiles.set("ada-1", { ...must(s.table.profiles.get("ada-1")), extraBudget: 2 });
     expect(json(await s.call(get(HISTORY_ROUTE)))["budgetLeft"]).toBe(1.7);
     const id = json(await s.call(post(SEND_ROUTE, { text: "a run tracker, just for me" })))["id"] as string;
-    s.model.push(verdictReply("on-path"), ANSWER);
+    s.model.push(ANSWER);
     expect(await s.drain()).toEqual(["done"]);
-    expect(s.model.requests).toHaveLength(2);
+    expect(s.model.requests).toHaveLength(1);
     expect(json(await s.call(get(POLL_ROUTE, ADA, id)))).toEqual({ id, status: "done", reply: ANSWER.text });
   });
 });

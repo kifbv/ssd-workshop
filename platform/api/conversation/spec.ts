@@ -50,9 +50,9 @@ export const OPTIONAL_SPEC_SECTIONS = ["Look", "Server", "Secrets"] as const;
 export const MAX_SPEC_CHARS = 8000;
 
 /**
- * The message Write my spec stores for the AI worker (ticket 1.9). The worker skips the guardrail
- * check for exactly this text at step 2: it is the platform's own words, so whoever sends it, nothing
- * else gets past the check.
+ * The message Write my spec stores for the AI worker (ticket 1.9): the platform's own words at step 2,
+ * answered with the spec prompt like any step 2 message (until ticket 3.39 it was the one text that
+ * skipped the check that ran before each answer).
  */
 export const WRITE_SPEC_REQUEST = "Please write my spec.";
 

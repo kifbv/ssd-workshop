@@ -1,5 +1,5 @@
-// Step 4, change requests (ticket 3.6). Once the app is live, a participant asks for a change in plain English: after
-// the guardrail, the AI writes the next version of the spec and a short "What changes" list. The participant then
+// Step 4, change requests (ticket 3.6). Once the app is live, a participant asks for a change in plain English: the AI
+// (since ticket 3.39 with no check before it) writes the next version of the spec and a short "What changes" list. The participant then
 // presses Build this change (the readiness check runs on that version and a change build is queued, counting one of
 // their changes) or Not this one. The model sees the live spec (the version last sent to build) and, while one is open, the
 // proposed version, so a later message refines the proposal; the list always compares with the live spec.

@@ -15,7 +15,7 @@ import {
   type ConversationDeps,
   type ConversationLogEntry,
 } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, verdictReply } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue } from "./fakes.js";
 import { FAILURE_REPLY, HISTORY_PAGE_LIMIT, jobBody, parseJob, STALE_PENDING_SECONDS, type ListedItem } from "./state.js";
 import { processJob, type WorkerDeps } from "./worker.js";
 
@@ -61,7 +61,7 @@ function setup() {
   /** Sends a message as `t` and lets the worker answer it with `reply` (after an on-path verdict). */
   const exchange = async (text: string, reply: string, t = MINE) => {
     const id = json(await call(send(text, t)))["id"] as string;
-    model.push(verdictReply("on-path"), { text: reply, inputTokens: 10, outputTokens: 10 });
+    model.push({ text: reply, inputTokens: 10, outputTokens: 10 });
     await drain();
     advance(5);
     return id;
@@ -179,7 +179,7 @@ describe("the ready marker (clarify-v2 and later)", () => {
     expect(replies[1]?.text).not.toContain("READY");
     expect(replies.map((r) => r.promptVersion)).toEqual(["clarify-v9", "clarify-v9"]);
     // The history sent to the model holds the stored text, never the marker.
-    s.model.push(verdictReply("on-path"), { text: "Sure.", inputTokens: 1, outputTokens: 1 });
+    s.model.push({ text: "Sure.", inputTokens: 1, outputTokens: 1 });
     await s.call(send("one more thing"));
     await s.drain();
     expect(JSON.stringify(s.model.requests.at(-1)?.messages)).not.toContain("READY");
@@ -214,16 +214,18 @@ describe("criterion 4: GET /api/conversation shows the conversation so far", () 
     expect(json(await s.call(historyOf()))).toEqual({ step: "clarify", state: "open", messages: [], budgetLeft: 10 });
     const id = json(await s.call(send("a quiz about our office plants")))["id"] as string;
     expect(json(await s.call(historyOf()))).toMatchObject({ state: "open", pendingId: id, messages: [{ id, status: "pending" }] });
-    s.model.push(verdictReply("flag", "", "unsure"));
-    await s.drain();
+    // A message flagged before ticket 3.39 (old data) still shows as before.
+    s.queue.sent.length = 0;
+    s.table.seedFlagged("me-1", id, { reason: "unsure", suggestion: "" });
     expect(json(await s.call(historyOf()))).toMatchObject({ state: "waiting", pendingId: id, messages: [{ id, status: "flagged" }] });
   });
 
   it("shows a declined message with its one-sentence reply, and a stale pending one as failed with the neutral reply", async () => {
     const s = setup();
+    // A message declined before ticket 3.39 (old data) still shows as before.
     const declined = json(await s.call(send("mine bitcoin")))["id"] as string;
-    s.model.push(verdictReply("decline", "a habit tracker"));
-    await s.drain();
+    s.queue.sent.length = 0;
+    await s.table.seedDeclined("me-1", declined, "Sorry, that's outside what we can build in this workshop, but how about a habit tracker instead?", s.now().toISOString());
     s.advance(5);
     const stale = json(await s.call(send("a recipe list")))["id"] as string;
     s.queue.sent.length = 0;
@@ -312,17 +314,18 @@ describe("criterion 5: Write my spec moves the participant to step 2", () => {
     const early = await s.call(writeSpec());
     expect(early.statusCode).toBe(409);
     expect(json(early)).toEqual({ reason: "too-early", message: MESSAGES["too-early"] });
-    s.model.push(verdictReply("decline", "a quiz"));
-    await s.call(send("mine bitcoin"));
-    await s.drain();
+    // Only a declined exchange (stored before ticket 3.39) is not an answered one.
+    const declined = json(await s.call(send("mine bitcoin")))["id"] as string;
+    s.queue.sent.length = 0;
+    await s.table.seedDeclined("me-1", declined, "Sorry.", s.now().toISOString());
     s.advance(5);
     expect(json(await s.call(writeSpec()))["reason"]).toBe("too-early");
 
     await s.exchange("a run tracker", QUESTIONS);
-    await s.call(send("just me"));
+    const inFlight = json(await s.call(send("just me")))["id"] as string;
     expect(json(await s.call(writeSpec()))).toEqual({ reason: "busy", message: MESSAGES.busy });
-    s.model.push(verdictReply("flag", "", "unsure"));
-    await s.drain();
+    s.queue.sent.length = 0;
+    s.table.seedFlagged("me-1", inFlight, { reason: "unsure", suggestion: "" });
     expect(json(await s.call(writeSpec()))).toEqual({ reason: "waiting", message: MESSAGES.waiting });
     expect(s.table.profiles.get("me-1")?.step).toBe("clarify");
   });

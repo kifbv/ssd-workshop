@@ -12,6 +12,21 @@ Choices made while building that the specification left open. Newest phase first
 - **Spec deltas:** a change to signed-off behaviour is recorded here as ADDED, CHANGED or REMOVED,
   with the date and the pull request.
 
+## Phase 3f: no content guardrails
+
+- **Direction (Franck, 2026-12-04, project thread):** remove all guardrails of any kind; confirmed the same day: content/idea guardrails go, cost caps and secret handling stay. Brief: `docs/phases/phase-3f.md` (PR 94, merged 2026-12-04). Build evals dropped from now on.
+- **Answers to the brief (Franck, 2026-12-04 14:56 UTC, project thread):** 1 yes (spec delta: REMOVED the guardrail's declines and flags and facilitator holds; CHANGED "guardrail keeps safety refusals only" to "no content refusals"); 2 NO: apps still never take money, readiness keeps `(payment)` and the prompts keep the no-payments rule; 3 yes, kept: cost caps, secret handling, the security fences (sandbox and CSP, 3.37 network fence, builder tools, per-app roles, sign-in allow-list) and the app email recipient limit; 4 yes, accepted: Bedrock's own abuse detection may block the account if a participant sends abusive text (response: admin Stop switch and an AWS support case).
+- **(3.39) What goes:** `platform/api/conversation/guardrail.ts`, its tests, the `guardrails` eval suite and `platform/api/eval/guardrails.json`. The AI worker (steps 1, 2 and 4) and the Rebuild from my repository / Rebuild with my edits pipeline make no guardrail call: after the Stop hold, the budget check and (step 4) the change limit, a message goes to its answer call, and a spec to the readiness check. The worker never ends a message `declined` or `flagged`; `WorkerOutcome` and the rebuild outcomes no longer list them.
+- **(3.39) Kept as old data:** the `declined` and `flagged` message statuses, `GuardrailVerdict` and the stored message fields (`verdict`, `verdictReason`, `suggestion`, `guardrail*Tokens/CostUsd`) stay in the types and are still read, so the history, the dashboard and `npm run flags` show messages stored before this ticket as before. The flags and facilitator Approve/Reject paths stay until 3.40.
+- **(3.39) A rejection's sentence moved to `platform/api/flags/flags.ts`** (`declineReply`, `DEFAULT_SUGGESTION`; the English template with the stored suggestion), the only caller left; the localized-decline helper (3.16) went with the guardrail. (please veto)
+- **(3.39) The store writes no guardrail record** (`Finish`/`RebuildFinish` lost their `guardrail` field, the `flagged` kind and the rebuild's `declined` kind), and the AI worker's IAM attribute list (`AI_WORKER_UPDATE_ATTRIBUTES`) drops the six guardrail attributes it no longer writes (least privilege; reads are unchanged). (please veto)
+- **(3.39) Log shape:** the AI worker's log line keeps `{event, outcome, error?}` and drops `verdict` (there is none). (please veto)
+- **(3.39) Budget:** with no guardrail call before it, the answer call is checked once against the budget before it is made, as before ticket 1.7's guardrail; the "guardrail used the last of the budget" check is gone. A rebuild checks the budget before the readiness call and after it (unchanged). (please veto)
+- **(3.39) A facilitator-approved old flag** is answered like any message (one call); `approvedTextHash` is still written by an approval but no longer read by the worker (3.40 removes approvals).
+- **(3.39) Suggestions eval:** scores three suggestions under 80 characters each, without a guardrail verdict per suggestion. (please veto)
+- **(3.39) Unused texts removed:** `PHASE_3_TEXTS.rebuildFlagged` and `editFlagged` (shown only on a guardrail flag of a rebuilt spec); stored replies keep their text. No per-role guardrail model setting existed (the guardrail used `MODEL_ID`), so no model setting changes. (please veto)
+- **(3.39) Tests seed old data:** `FakeConversationTable.seedFlagged` / `seedDeclined` store a message as the guardrail left it before this ticket, for the history, flags and dashboard tests.
+
 ## Phase 3e: the builder checks its work and never invents data
 
 Brief: `docs/phases/phase-3e.md` (from the review of francky's globe app, 2026-12-04). Franck answered all four

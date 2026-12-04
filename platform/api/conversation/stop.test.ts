@@ -6,7 +6,7 @@ import type { HttpRequest, HttpResponse } from "../http.js";
 import { SESSION_COOKIE } from "../session/session.js";
 import { MODEL_ID } from "../settings.js";
 import { APPROVE_ROUTE, BUILD_ROUTE, HISTORY_ROUTE, handleConversationRequest, POLL_ROUTE, SEND_ROUTE, STATUS_ROUTE, type ConversationDeps, type ConversationLogEntry } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply } from "./fakes.js";
 import { READINESS_REQUEST } from "./readiness.js";
 import { STALE_PENDING_SECONDS, STOP_HOLD_SECONDS, buildIdFor, jobBody, parseJob, type AiJob } from "./state.js";
 import { processJob, type WorkerDeps, type WorkerLogEntry } from "./worker.js";
@@ -100,9 +100,9 @@ describe("ticket 3.5: the AI worker while the global Stop is on", () => {
     expect(await s.drain()).toEqual(["held"]);
     s.resume();
     s.advance(STOP_HOLD_SECONDS);
-    s.model.push(verdictReply("on-path"), ANSWER);
+    s.model.push(ANSWER);
     expect(await s.deliverHeld()).toEqual(["done"]);
-    expect(s.model.requests).toHaveLength(2);
+    expect(s.model.requests).toHaveLength(1);
     expect(json(await s.call(get(POLL_ROUTE, id)))).toEqual({ id, status: "done", reply: ANSWER.text });
     expect(s.queue.later).toEqual([]);
   });
@@ -123,9 +123,9 @@ describe("ticket 3.5: the AI worker while the global Stop is on", () => {
     expect((await s.call(post(SEND_ROUTE, { text: "hello?" }))).statusCode).toBe(409);
     s.resume();
     s.advance(STOP_HOLD_SECONDS);
-    s.model.push(verdictReply("on-path"), ANSWER);
+    s.model.push(ANSWER);
     expect(await s.deliverHeld()).toEqual(["done"]);
-    expect(s.model.requests).toHaveLength(2);
+    expect(s.model.requests).toHaveLength(1);
   });
 
   it("WHEN the held message is no longer pending THEN its job is dropped; WHEN the queue refuses the hold THEN the job fails and is held at the redelivery", async () => {

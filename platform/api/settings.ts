@@ -24,7 +24,7 @@ export const ACCOUNT = "360206963848";
 
 /**
  * The one model setting (Franck, 2026-11-23): Claude Sonnet 4.6 through the EU cross-region
- * inference profile, used by the AI worker, the guardrail eval and the smoke check.
+ * inference profile, used by the AI worker, the evals and the smoke check.
  */
 export const MODEL_ID = "eu.anthropic.claude-sonnet-4-6";
 

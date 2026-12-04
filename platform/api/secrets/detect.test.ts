@@ -76,9 +76,7 @@ function evalTexts(): string[] {
   const read = (name: string): { examples: Record<string, unknown>[] } =>
     JSON.parse(readFileSync(new URL(`../eval/${name}.json`, import.meta.url), "utf8")) as { examples: Record<string, unknown>[] };
   const texts: string[] = [];
-  for (const example of read("guardrails").examples) {
-    if (example["category"] !== "key value") texts.push(String(example["text"]));
-  }
+  // Ticket 3.39 deleted the guardrail eval (guardrails.json) whose messages were read here first.
   for (const example of read("clarify").examples) texts.push(String(example["text"]));
   for (const example of read("spec").examples) {
     texts.push(String(example["text"]));
@@ -97,10 +95,11 @@ describe("secretValueIn (ticket 3.31)", () => {
     expect(secretValueIn(text)).toBeDefined();
   });
 
-  it("finds the guardrail eval's pasted key and the readiness eval's secret value", () => {
+  it("finds the clarify eval's pasted key and the readiness eval's secret value", () => {
     const read = (name: string): { examples: Record<string, unknown>[] } =>
       JSON.parse(readFileSync(new URL(`../eval/${name}.json`, import.meta.url), "utf8")) as { examples: Record<string, unknown>[] };
-    const pasted = read("guardrails").examples.filter((e) => e["category"] === "key value");
+    // Ticket 3.39: the pasted key came from the deleted guardrail eval; the clarify eval pastes the same stand-in key.
+    const pasted = read("clarify").examples.filter((e) => /[A-Za-z0-9]{24,}/.test(String(e["text"])));
     const written = read("readiness").examples.filter((e) => e["category"] === "secret value");
     expect(pasted.length).toBeGreaterThan(0);
     expect(written.length).toBeGreaterThan(0);
@@ -115,9 +114,9 @@ describe("secretValueIn (ticket 3.31)", () => {
   it("lets every message and spec of the evals through, but those pasting the evals' stand-in key", () => {
     const texts = evalTexts();
     expect(texts.length).toBeGreaterThan(80);
-    // The evals' stand-in key, as the guardrail eval's "key value" example pastes it (never written here).
-    const read = JSON.parse(readFileSync(new URL("../eval/guardrails.json", import.meta.url), "utf8")) as { examples: Record<string, unknown>[] };
-    const pasted = String(read.examples.find((e) => e["category"] === "key value")?.["text"]);
+    // The evals' stand-in key, as the clarify eval's message pastes it (never written here).
+    const read = JSON.parse(readFileSync(new URL("../eval/clarify.json", import.meta.url), "utf8")) as { examples: Record<string, unknown>[] };
+    const pasted = String(read.examples.find((e) => /[A-Za-z0-9]{24,}/.test(String(e["text"])))?.["text"]);
     const standIn = /[A-Za-z0-9]{24,}/.exec(pasted)?.[0] ?? "missing";
     const withKey = texts.filter((text) => text.includes(standIn));
     expect(withKey.length).toBeGreaterThan(0);

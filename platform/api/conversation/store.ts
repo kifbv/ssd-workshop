@@ -37,7 +37,6 @@ import { limitsFromItem, NO_CHANGE_LIMIT, type WorkshopSettings } from "../works
 import { readSettings } from "../workshop/store.js";
 import { countQueuedAhead } from "../build/slots.js";
 import type { Exchange } from "./answer.js";
-import { addUsage } from "./model.js";
 import {
   finishStatus,
   STALE_PENDING_SECONDS,
@@ -767,95 +766,77 @@ export class DynamoConversationStore implements ConversationStore {
   }
 
   async finish(participantId: string, messageId: string, outcome: Finish, from: "pending" | "flagged", nowIso: string): Promise<boolean> {
-    const guardrail = outcome.guardrail;
     const spec = outcome.kind === "done" ? outcome.spec : undefined;
     const items: TransactWriteItem[] = [
       setItem(
         this.tableName,
         messageKey(participantId, messageId),
-        {
-          status: str(finishStatus(outcome.kind)),
-          ...(guardrail === undefined
-            ? {}
-            : {
-                verdict: str(guardrail.verdict),
-                verdictReason: str(guardrail.reason),
-                suggestion: str(guardrail.suggestion),
-                guardrailInputTokens: num(guardrail.usage.inputTokens),
-                guardrailOutputTokens: num(guardrail.usage.outputTokens),
-                guardrailCostUsd: num(guardrail.usage.costUsd),
-              }),
-        },
+        { status: str(finishStatus(outcome.kind)) },
         { expression: "#status = :from", values: { ":from": str(from) } },
       ),
     ];
     const inFlight = { expression: "#pendingId = :messageId", names: { "#pendingId": "pendingId" }, values: { ":messageId": str(messageId) } };
-    if (outcome.kind === "flagged") {
-      items.push(setItem(this.tableName, conversationKey(participantId), { state: str("waiting"), updatedAt: str(nowIso) }, inFlight));
-    } else {
-      const answer = outcome.kind === "done" ? outcome.answer : undefined;
-      if (spec !== undefined) {
-        // Ticket 1.9: the new version, written once, with the answer that made it.
-        items.push(
-          setItem(
-            this.tableName,
-            specKey(participantId, spec.version),
-            {
-              type: str("spec"),
-              specVersion: num(spec.version),
-              text: str(spec.text),
-              messageId: str(messageId),
-              createdAt: str(nowIso),
-              // Ticket 3.6: a change answer's version carries its list and becomes the proposal.
-              ...(spec.whatChanges === undefined ? {} : { whatChanges: strList(spec.whatChanges) }),
-            },
-            { expression: "attribute_not_exists(#pk)", names: { "#pk": "pk" } },
-          ),
-        );
-      }
+    const answer = outcome.kind === "done" ? outcome.answer : undefined;
+    if (spec !== undefined) {
+      // Ticket 1.9: the new version, written once, with the answer that made it.
       items.push(
         setItem(
           this.tableName,
-          messageKey(participantId, replyId(messageId)),
+          specKey(participantId, spec.version),
           {
-            type: str("message"),
-            author: str("assistant"),
-            text: str(outcome.reply),
-            ...(outcome.kind === "done" && outcome.offersSpec === true ? { offersSpec: { BOOL: true } } : {}),
-            ...(spec === undefined ? {} : { specVersion: num(spec.version) }),
-            kind: str(REPLY_KINDS[outcome.kind]),
-            replyTo: str(messageId),
+            type: str("spec"),
+            specVersion: num(spec.version),
+            text: str(spec.text),
+            messageId: str(messageId),
             createdAt: str(nowIso),
-            ...(answer === undefined
-              ? {}
-              : {
-                  prompt: str(answer.prompt),
-                  modelId: str(answer.modelId),
-                  promptVersion: str(answer.promptVersion),
-                  historyCount: num(answer.historyCount),
-                  inputTokens: num(answer.usage.inputTokens),
-                  outputTokens: num(answer.usage.outputTokens),
-                  costUsd: num(answer.usage.costUsd),
-                }),
+            // Ticket 3.6: a change answer's version carries its list and becomes the proposal.
+            ...(spec.whatChanges === undefined ? {} : { whatChanges: strList(spec.whatChanges) }),
           },
           { expression: "attribute_not_exists(#pk)", names: { "#pk": "pk" } },
         ),
-        setItem(
-          this.tableName,
-          conversationKey(participantId),
-          {
-            state: str("open"),
-            updatedAt: str(nowIso),
-            ...(spec === undefined ? {} : { latestSpecVersion: num(spec.version) }),
-            ...(spec?.whatChanges === undefined ? {} : { proposedSpecVersion: num(spec.version) }),
-          },
-          inFlight,
-          { remove: ["pendingId", "pendingSince"] },
-        ),
       );
     }
-    const total = addUsage(guardrail?.usage, outcome.kind === "done" ? outcome.answer.usage : undefined);
-    if (total.inputTokens + total.outputTokens > 0) items.push(this.usageItem(participantId, total, nowIso));
+    items.push(
+      setItem(
+        this.tableName,
+        messageKey(participantId, replyId(messageId)),
+        {
+          type: str("message"),
+          author: str("assistant"),
+          text: str(outcome.reply),
+          ...(outcome.kind === "done" && outcome.offersSpec === true ? { offersSpec: { BOOL: true } } : {}),
+          ...(spec === undefined ? {} : { specVersion: num(spec.version) }),
+          kind: str(REPLY_KINDS[outcome.kind]),
+          replyTo: str(messageId),
+          createdAt: str(nowIso),
+          ...(answer === undefined
+            ? {}
+            : {
+                prompt: str(answer.prompt),
+                modelId: str(answer.modelId),
+                promptVersion: str(answer.promptVersion),
+                historyCount: num(answer.historyCount),
+                inputTokens: num(answer.usage.inputTokens),
+                outputTokens: num(answer.usage.outputTokens),
+                costUsd: num(answer.usage.costUsd),
+              }),
+        },
+        { expression: "attribute_not_exists(#pk)", names: { "#pk": "pk" } },
+      ),
+      setItem(
+        this.tableName,
+        conversationKey(participantId),
+        {
+          state: str("open"),
+          updatedAt: str(nowIso),
+          ...(spec === undefined ? {} : { latestSpecVersion: num(spec.version) }),
+          ...(spec?.whatChanges === undefined ? {} : { proposedSpecVersion: num(spec.version) }),
+        },
+        inFlight,
+        { remove: ["pendingId", "pendingSince"] },
+      ),
+    );
+    if (answer !== undefined && answer.usage.inputTokens + answer.usage.outputTokens > 0) items.push(this.usageItem(participantId, answer.usage, nowIso));
     try {
       await this.client.send(new TransactWriteItemsCommand({ TransactItems: items }));
       return true;
@@ -1124,25 +1105,12 @@ export class DynamoConversationStore implements ConversationStore {
 
   async finishRebuild(participantId: string, messageId: string, outcome: RebuildFinish, nowIso: string): Promise<boolean> {
     const ready = outcome.kind === "ready";
-    const guardrail = "guardrail" in outcome ? outcome.guardrail : undefined;
     const answer = "answer" in outcome ? outcome.answer : undefined;
     const items: TransactWriteItem[] = [
       setItem(
         this.tableName,
         messageKey(participantId, messageId),
-        {
-          status: str(rebuildStatus(outcome.kind)),
-          ...(guardrail === undefined
-            ? {}
-            : {
-                verdict: str(guardrail.verdict),
-                verdictReason: str(guardrail.reason),
-                suggestion: str(guardrail.suggestion),
-                guardrailInputTokens: num(guardrail.usage.inputTokens),
-                guardrailOutputTokens: num(guardrail.usage.outputTokens),
-                guardrailCostUsd: num(guardrail.usage.costUsd),
-              }),
-        },
+        { status: str(rebuildStatus(outcome.kind)) },
         { expression: "#status = :pending", values: { ":pending": str("pending") } },
       ),
       setItem(

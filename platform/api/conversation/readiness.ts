@@ -18,7 +18,7 @@
 // photo, a text sorted into categories, a voice recording turned into text) are fine, as suggestions the person keeps or
 // changes, needing the workshop's sign-in and an admin switch that may be off; any other AI (chat, written texts, free
 // questions, business cards) is "(outside service)", the CHANGED rule "AI other than these tasks"; a business-card reason
-// suggests a version that keeps no contact details, never typing them in (the 3.16 guardrail declines collecting them).
+// suggests a version that keeps no contact details, never typing them in (the 3.16 guardrail declined collecting them, until ticket 3.39).
 // Ticket 3.29 (readiness-v7, phase 3d spec delta: no idea refused, cost is the only limit): the workshop builds logins
 // with private data per person, server work and schedules, any outside service (secrets named in "## Secrets"), emails to
 // colleagues, any AI, videos and files, looks as said. Only three problems are left: (payment) (Franck: personal apps, never
@@ -55,7 +55,7 @@ export function readinessProblem(reason: string): ReadinessProblem | undefined {
 
 /**
  * The participant message Approve spec stores for the AI worker (ticket 2.7), at step `approved`. The
- * worker runs the readiness check (not the guardrail and answer calls) for exactly this text at that
+ * worker runs the readiness check (not the answer call) for exactly this text at that
  * step: it is the platform's own words, and no participant can send a message at step `approved`.
  */
 export const READINESS_REQUEST = "I approve my spec. Please check that it is ready to build.";

@@ -1,6 +1,6 @@
 // Ticket 3.15, Rebuild with my edits: step 4's editor sends the caller's edited spec; the route stores it (cleaned) beside
 // the marked request, and the AI worker runs Rebuild from my repository's pipeline on it: the same-spec check, the shape
-// check, the guardrail, the readiness check, then one transaction that stores the next version, counts the change and
+// check, the readiness check (ticket 3.39: no guardrail before it), then one transaction that stores the next version, counts the change and
 // queues the change build. Run end to end on the in-memory table, queue and model (no GitHub: nothing is read there).
 import { describe, expect, it } from "vitest";
 import type { HttpRequest, HttpResponse } from "../http.js";
@@ -9,8 +9,7 @@ import { MODEL_ID } from "../settings.js";
 import { BUDGET_REPLY } from "../workshop/budget.js";
 import { changesUsedText, EDIT_REQUEST, EDIT_WHAT_CHANGES, editNotReadyText, PHASE_3_TEXTS } from "../workshop/texts.js";
 import { CHANGE_EDIT_ROUTE, EDIT_BODY_LIMITS, HISTORY_ROUTE, handleConversationRequest, POLL_ROUTE, type ConversationDeps } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
-import { declineReply, GUARDRAIL_SYSTEM_PROMPT } from "./guardrail.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, FIVE_AND_FIVE } from "./fakes.js";
 import { READINESS_SYSTEM_PROMPT } from "./readiness.js";
 import { isEditRequest, isRebuildRequest } from "./rebuild.js";
 import { MAX_SPEC_CHARS } from "./spec.js";
@@ -128,7 +127,7 @@ function nothingQueued(s: ReturnType<typeof setup>): void {
 describe("Rebuild with my edits (ticket 3.15)", () => {
   it("criterion 1: WHEN a participant edits the spec on the page and presses Rebuild with my edits THEN it is stored as a new spec version and a change build is queued that counts against the 5", async () => {
     const s = setup({ used: 2 });
-    s.model.push(verdictReply("on-path"), readinessReply("ready"));
+    s.model.push(readinessReply("ready"));
     const id = await press(s);
     // The request is the platform's text with its mark; the edited spec rides beside it, cleaned (one final line feed).
     const request = must(s.table.messages.get("me-1")?.get(id));
@@ -149,8 +148,8 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
     expect(s.table.conversations.get("me-1")).toMatchObject({ buildId, approvedSpecVersion: 2, latestSpecVersion: 2 });
     expect(s.table.builds.get(buildId)).toMatchObject({ status: "queued", kind: "change", changeNumber: 3, specVersion: 2, nickname: "Ada-Runner", participantId: "me-1" });
     expect(await replyOf(s, id)).toEqual({ status: "done", reply: PHASE_3_TEXTS.editReady });
-    // The guardrail and then the readiness check saw the edited spec.
-    expect(s.model.requests.map((r) => r.system)).toEqual([GUARDRAIL_SYSTEM_PROMPT, READINESS_SYSTEM_PROMPT]);
+    // Ticket 3.39: readiness runs without a guardrail call: the readiness check is the only model call, on the edited spec.
+    expect(s.model.requests.map((r) => r.system)).toEqual([READINESS_SYSTEM_PROMPT]);
     for (const r of s.model.requests) expect(r.messages[0]?.text).toContain("Chart: the distance run each week.");
     // The page's history shows the request (never the edited text) and the reply.
     const history = json(await s.call({ routeKey: HISTORY_ROUTE, cookies: cookie(MINE) }));
@@ -202,25 +201,9 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
     expect(s.table.messages.get("me-1")?.get(id)?.editedSpec).not.toMatch(/a1@b\.io/);
   });
 
-  it("criterion 3: WHEN the edited text is off path (decline, flag) or not ready THEN the answer is shown, nothing is queued and nothing counts", async () => {
-    const declined = setup();
-    declined.model.push(verdictReply("decline", "a habit tracker"));
-    const d = await press(declined);
-    expect(await declined.drain()).toEqual(["declined"]);
-    expect(await replyOf(declined, d)).toEqual({ status: "declined", reply: declineReply("a habit tracker") });
-    nothingQueued(declined);
-
-    const flagged = setup();
-    flagged.model.push(verdictReply("flag"));
-    const f = await press(flagged);
-    expect(await flagged.drain()).toEqual(["declined"]);
-    expect(await replyOf(flagged, f)).toEqual({ status: "declined", reply: PHASE_3_TEXTS.editFlagged });
-    // Not left waiting for a facilitator: the participant can press again.
-    expect(flagged.table.conversations.get("me-1")?.state).toBe("open");
-    nothingQueued(flagged);
-
+  it("criterion 3: WHEN the edited text is not ready THEN the answer is shown, nothing is queued and nothing counts (ticket 3.39: never declined or flagged)", async () => {
     const notReady = setup();
-    notReady.model.push(verdictReply("on-path"), readinessReply("not-ready", ["Your spec needs a login: keep one shared log instead."]));
+    notReady.model.push(readinessReply("not-ready", ["Your spec needs a login: keep one shared log instead."]));
     const n = await press(notReady);
     expect(await notReady.drain()).toEqual(["not-ready"]);
     expect(await replyOf(notReady, n)).toEqual({ status: "done", reply: editNotReadyText(["Your spec needs a login: keep one shared log instead."]) });
@@ -228,7 +211,7 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
 
     // A model failure also queues nothing and says so.
     const failed = setup();
-    failed.model.push(verdictReply("on-path"), new Error("Bedrock down"));
+    failed.model.push(new Error("Bedrock down"));
     const x = await press(failed);
     expect(await failed.drain()).toEqual(["failed"]);
     expect(await replyOf(failed, x)).toEqual({ status: "failed", reply: PHASE_3_TEXTS.editFailed });
@@ -278,7 +261,7 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
     expect(bobRes.statusCode).toBe(404);
     expect(s.table.messages.get("other-2")).toBeUndefined();
     // A participant id in the body is ignored: Bob's press edits Bob's own spec, never Ada's.
-    s.model.push(verdictReply("on-path"), readinessReply("ready"), verdictReply("on-path"), readinessReply("ready"));
+    s.model.push(readinessReply("ready"), readinessReply("ready"));
     const bobOwn = await s.call(edit("", { token: THEIRS, body: JSON.stringify({ version: 1, text: BOB_SPEC.replace("A log of your runs.", "A list of books."), participantId: "me-1" }) }));
     expect(bobOwn.statusCode).toBe(202);
     expect(await s.drain()).toEqual(["building", "building"]);
@@ -336,7 +319,7 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
     expect(broke.model.requests).toEqual([]);
 
     const again = setup();
-    again.model.push(verdictReply("on-path"), readinessReply("ready"));
+    again.model.push(readinessReply("ready"));
     const id = await press(again);
     const job = must(again.queue.sent.at(0));
     expect(await again.drain()).toEqual(["building"]);
@@ -346,7 +329,7 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
       { buildId: buildIdFor(id), participantId: "me-1" },
       { buildId: buildIdFor(id), participantId: "me-1" },
     ]);
-    expect(again.model.requests).toHaveLength(2);
+    expect(again.model.requests).toHaveLength(1);
   });
 
   it("the worker acts on the edit only with its mark and exact text; a participant's own message with the same words is an ordinary change request", async () => {
@@ -356,7 +339,7 @@ describe("Rebuild with my edits (ticket 3.15)", () => {
     expect(isEditRequest({ step: "spec", text: EDIT_REQUEST, request: "edit-spec" })).toBe(false);
     expect(isRebuildRequest({ step: "building", text: EDIT_REQUEST, request: "edit-spec" })).toBe(false);
     const s = setup();
-    s.model.push(verdictReply("on-path"), { text: "Sure, what would you like to change?", inputTokens: 10, outputTokens: 10 });
+    s.model.push({ text: "Sure, what would you like to change?", inputTokens: 10, outputTokens: 10 });
     const res = await s.call({ routeKey: "POST /api/conversation/messages", cookies: cookie(MINE), headers: { "content-type": "application/json" }, body: JSON.stringify({ text: EDIT_REQUEST }) });
     expect(res.statusCode).toBe(202);
     expect(await s.drain()).toEqual(["done"]);

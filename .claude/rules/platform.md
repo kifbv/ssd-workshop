@@ -526,3 +526,6 @@ paths:
   `allowedTools` and through the same PreToolUse hook.
 - The builder image bundles only `platform/builder`, `platform/api` and `infra/lib/config.ts` (a constants file without
   imports): builder code must never import `platform/src/` (eval) code; share it from `platform/builder/` instead.
+- Removing a step that wrote stored data (3.39, the guardrail): keep the statuses and fields it left readable (old items
+  stay in the table and the history shows them), drop it from the write types and from the writer's IAM attribute list,
+  and seed such old items in tests with `FakeConversationTable.seedFlagged`/`seedDeclined`, never through the removed code.

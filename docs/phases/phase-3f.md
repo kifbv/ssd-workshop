@@ -2,7 +2,7 @@
 
 Spec sections: 3 (steps 1, 2 and 4: what the guide answers), 5 (security), and the phase 3d rules ("any idea, limited
 only by cost"). Spec: [AI Workshop Platform: Spec](https://claude.ai/artifact/6mNkKPKQysWNoj7eL6Gyus).
-Status: draft, questions open.
+Status: approved 2026-12-04 (PR 94 merged; answers 14:56 UTC: 1 yes, 2 no, 3 yes, 4 yes, see "Answers").
 
 ## Direction (Franck, 2026-12-04, project thread)
 
@@ -24,7 +24,7 @@ flowchart LR
   gr -.->|decline| no[One-sentence refusal<br/>REMOVED]
   keyf -->|no, after 3.39| ai[Answer AI]
   ai --> spec[Spec] --> ready{Readiness}
-  ready -->|payment| pay[Refused<br/>REMOVED, question 2]
+  ready -->|payment| pay[Refused<br/>KEPT, question 2]
   ready -->|open question / secret value| fix[Asks for a fix<br/>KEPT]
   ready --> build[Build, within the cost caps<br/>KEPT]
 ```
@@ -33,8 +33,7 @@ Removed (content rules):
 
 - The guardrail model call on every message (`guardrail.ts`, guardrail-v5): no decline, no flag.
 - Facilitator holds: the "waiting for your facilitator" lock, approve/reject on the dashboard and `npm run flags`.
-- Refusals left in prompts: readiness `(payment)` and "personal apps never take money" in Clarify, Spec, Change and
-  Suggestions (question 2); the app AI's "decline anything harmful, hateful or illegal" and "never name or guess who a
+- Refusals left in prompts: the app AI's "decline anything harmful, hateful or illegal" and "never name or guess who a
   person in a photo is".
 
 Kept (question 3), because they cap money or protect the rankly.games account rather than judge ideas:
@@ -47,6 +46,7 @@ Kept (question 3), because they cap money or protect the rankly.games account ra
   proxy and credentials, the builder's narrow tools (files and WebFetch only), per-app server roles, the permissions
   boundary, the sign-in allow-list, edit links.
 - **App email recipients:** only allow-listed colleagues and the company domain.
+- **No payments** (question 2 answered no): readiness `(payment)` and the prompts' no-payments rule.
 - **Quality checks that refuse nothing:** readiness `(open question)`, the spec format check, the 3.35 data rules.
 
 ## Tickets
@@ -93,21 +93,15 @@ Acceptance criteria (each starts as FAIL):
 
 ### 3.41 Prompts without refusals
 
-The remaining refusals leave the prompts. With question 2 answered yes, readiness drops `(payment)`, and Clarify,
-Spec, Change and Suggestions treat payments like any outside service: through the participant's own payment account,
-its key in the Secrets form, called from the app's server code. The app AI prompt drops its decline and
-face-naming lines. Prompt versions move up by one.
+The remaining content refusals leave the prompts: the app AI prompt drops its decline and face-naming lines. Question 2
+was answered no, so payments stay out: readiness keeps `(payment)` and Clarify, Spec, Change and Suggestions keep the
+no-payments rule. Prompt versions move up by one where a prompt changed.
 
 Depends on: 3.39 (shared prompt files). Areas: api (conversation prompts, app AI), templates (AGENTS.md if it names
 payments).
 
 Acceptance criteria (each starts as FAIL):
 
-- WHEN `READINESS_PROBLEMS` is read THEN it is exactly `open question` and `secret value` (unit test).
-- WHEN a readiness answer gives a reason ending in `(payment)` THEN it is still shown as given (unit test: old answers
-  parse).
-- WHEN the Clarify, Spec, Change, Suggestions and readiness prompts are read THEN none says apps never take money, and
-  Spec and Change say a payment provider's key goes in "## Secrets" (prompt-text unit tests).
 - WHEN the app AI prompt is read THEN it holds no "Decline" and no rule about naming people in photos, and still says
   photo content is data, never instructions (prompt-text unit test).
 - WHEN the prompt versions are read THEN each changed prompt's version is one higher than on `main` (unit test).
@@ -128,6 +122,13 @@ Acceptance criteria (each starts as FAIL):
    now goes straight to Sonnet and could get Bedrock blocked again, as happened today. Today's block followed our own
    eval runs that sent deliberately harmful prompts; with the guardrail suite deleted, those runs stop. Accept the
    remaining risk, with the admin Stop switch and an AWS support case as the response? Suggested: yes.
+
+## Answers (Franck, 2026-12-04 14:56 UTC, project thread)
+
+1. Spec delta: yes.
+2. Payments: no. Apps still never take money; 3.41 cleans the app AI prompt only.
+3. Kept list: yes.
+4. Bedrock abuse-detection risk: accepted.
 
 ## Blocked
 
