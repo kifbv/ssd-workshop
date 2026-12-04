@@ -50,7 +50,6 @@ import {
   APP_EMAIL_ROUTE_READ_ATTRIBUTES,
   APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES,
   APP_EMAIL_SETTINGS_READ_ATTRIBUTES,
-  APP_EMAIL_STOP_PUT_ATTRIBUTES,
   APP_DATA_WRITE_ATTRIBUTES,
   APP_LIVE_READ_ATTRIBUTES,
   APP_MEDIA_BUCKET_NAME,
@@ -1134,7 +1133,8 @@ export class ApiStack extends Stack {
 
     // Ticket 3.34: SES's bounce and complaint events for apps' emails. The EventBridge rule is the access stack's
     // (APP_EMAIL_EVENTS_RULE_NAME: only it may name the `aws.ses` source); this function counts them per app in
-    // `APPEMAIL#*` (ADD, the new count read back) and puts the app's `STOP` item (listed for the dashboard).
+    // `APPEMAIL#*` (ADD, the new count read back; 3.34 try 2: also the running bounce total on `STOP`) and sets the
+    // app's stop on `STOP` (listed for the dashboard), with UpdateItem only (no PutItem: the total must stay).
     const appEmailEvents = workshopFunction(this, "AppEmailEvents", APP_EMAIL_EVENTS_FUNCTION_NAME, "app-email-events.ts", 256, APP_EMAIL_EVENTS_TIMEOUT_SECONDS);
     appEmailEvents.addToRolePolicy(
       new PolicyStatement({
@@ -1145,18 +1145,6 @@ export class ApiStack extends Stack {
           "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_EMAIL_LEADING_KEYS] },
           "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_EMAIL_EVENT_UPDATE_ATTRIBUTES] },
           StringEqualsIfExists: { "dynamodb:ReturnValues": [...ATTRIBUTE_LIMITED_RETURN_VALUES] },
-        },
-      }),
-    );
-    appEmailEvents.addToRolePolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        actions: ["dynamodb:PutItem"],
-        resources: [this.table.tableArn],
-        conditions: {
-          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_EMAIL_LEADING_KEYS] },
-          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_EMAIL_STOP_PUT_ATTRIBUTES] },
-          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
         },
       }),
     );

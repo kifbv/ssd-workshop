@@ -211,14 +211,14 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
 });
 
 describe("DynamoFacilitatorStore: turning an app's sending back on (ticket 3.34)", () => {
-  it("removes only the app's STOP item, only while it exists, returning nothing; false when it was not stopped", async () => {
+  it("removes only the app's STOP item (with its running bounce total, 3.34 try 2), only while it is a stop, returning nothing; false when it was not stopped", async () => {
     let calls = 0;
     const { client, sent } = stub(() => (++calls === 2 ? conditionFailed() : {}));
     const store = new DynamoFacilitatorStore(client, TABLE);
     expect(await store.turnEmailOn("Ada-42")).toBe(true);
     expect(await store.turnEmailOn("ada-42")).toBe(false);
     expect(sent[0]?.name).toBe("DeleteItemCommand");
-    expect(sent[0]?.input).toEqual({ TableName: TABLE, Key: { pk: { S: "APPEMAIL#ada-42" }, sk: { S: "STOP" } }, ConditionExpression: "attribute_exists(#pk)", ExpressionAttributeNames: { "#pk": "pk" } });
+    expect(sent[0]?.input).toEqual({ TableName: TABLE, Key: { pk: { S: "APPEMAIL#ada-42" }, sk: { S: "STOP" } }, ConditionExpression: "attribute_exists(#status)", ExpressionAttributeNames: { "#status": "status" } });
     placeholdersMatch(sent[0]?.input as Named);
   });
 });

@@ -32,6 +32,9 @@ export const ADMIN_ROUTES = [SETTINGS_GET_ROUTE, SETTINGS_PUT_ROUTE, STOP_ROUTE,
 export const BAD_APP_AI_MESSAGE = "Send enabled: true or false, as JSON.";
 /** Ticket 3.34: the 400 answer of the email domains route. */
 export const BAD_EMAIL_DOMAINS_MESSAGE = `Send domains: a list of at most ${MAX_EMAIL_DOMAINS} email domains (such as "example.com"), as JSON.`;
+/** Ticket 3.34 try 2: the 400 answer when a domain is a public webmail one (workshop/settings.ts PUBLIC_WEBMAIL_DOMAINS). */
+export const PUBLIC_WEBMAIL_MESSAGE =
+  "Public webmail domains (such as gmail.com, outlook.com or gmx.de) cannot be company email domains: anyone can have an address there. Give only the company's own domains.";
 
 /** The 400 answer, naming the allowed ranges (never echoing what was sent). */
 export const BAD_SETTINGS_MESSAGE =
@@ -106,9 +109,9 @@ async function route(request: HttpRequest, deps: AdminDeps, which: AdminRoute): 
     return { outcome: which === "stop" ? "stopped" : "resumed", response: jsonResponse(200, await currentBody(deps)) };
   }
   if (which === "app-email-domains") {
-    const domains = parseEmailDomains(readJsonObject(request)?.["domains"]);
-    if (domains === undefined) return { outcome: "invalid-request", response: jsonResponse(400, { message: BAD_EMAIL_DOMAINS_MESSAGE }) };
-    await deps.settings.setAppEmailDomains(domains, deps.now().toISOString());
+    const parsed = parseEmailDomains(readJsonObject(request)?.["domains"]);
+    if (!parsed.ok) return { outcome: "invalid-request", response: jsonResponse(400, { message: parsed.reason === "webmail" ? PUBLIC_WEBMAIL_MESSAGE : BAD_EMAIL_DOMAINS_MESSAGE }) };
+    await deps.settings.setAppEmailDomains(parsed.domains, deps.now().toISOString());
     return { outcome: "app-email-domains-saved", response: jsonResponse(200, await currentBody(deps)) };
   }
   if (which === "app-ai" || which === "app-servers") {

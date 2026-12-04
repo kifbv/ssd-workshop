@@ -21,7 +21,8 @@ Commands:
   list                               print how many people are allow-listed, per group and role
   remove <email> [--yes]             say whether this address has an entry; with --yes, remove it and delete the
                                      edit link, the secrets (SSM values and dates) and the server code
-                                     (function, role, log group) of the person's app
+                                     (function, role, log group) and the emails' stop and counters of the
+                                     person's app
                                      (the person is signed out at their next call)
 
 Give the CSV file as an absolute path, outside this repository and any other git work tree.

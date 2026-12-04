@@ -3,7 +3,9 @@
  * to EventBridge's default bus (access stack `SesEmailEvents`); the rule `ssd-workshop-email-events` (access stack) passes
  * only events of that set that carry the app tag (`ssd-workshop-app`), so the sign-in codes' events never reach this
  * function. Each event counts on the app's day item; at BOUNCES_TO_STOP permanent bounces or COMPLAINTS_TO_STOP spam
- * reports in a UTC day, the app's sending stops (`APPEMAIL#<nick>` / `STOP`) until a facilitator turns it back on.
+ * reports in a UTC day, or BOUNCES_TO_STOP_IN_TOTAL permanent bounces since the last turn-on (3.34 try 2: a running total
+ * on the `STOP` item, which the turn-on deletes, so an app cannot stay just under the daily threshold for ever), the
+ * app's sending stops (`APPEMAIL#<nick>` / `STOP`, its `status` set) until a facilitator turns it back on.
  *
  * An event holds the recipients' addresses (`mail.destination`, `bounce.bouncedRecipients`, ...): they are never read,
  * stored or logged. Only the event type, the bounce type and the app tag are read.
@@ -13,6 +15,8 @@ import { APP_TAG } from "./email.js";
 
 /** Permanent bounces per app per UTC day that stop its sending (please veto). */
 export const BOUNCES_TO_STOP = 3;
+/** Permanent bounces per app in total since its sending was last turned on that stop it (3.34 try 2, please veto). */
+export const BOUNCES_TO_STOP_IN_TOTAL = 5;
 /** Spam reports per app per UTC day that stop its sending (please veto). */
 export const COMPLAINTS_TO_STOP = 1;
 /** The configuration set every workshop email names. */
@@ -59,6 +63,8 @@ export const reachesStop = (kind: EmailEventKind, count: number): boolean => cou
 export interface EmailEventStore {
   /** Adds one to the app's `bounces` or `complaints` for `day` (atomic ADD) and gives the new count. */
   countEvent(app: string, day: string, kind: EmailEventKind): Promise<number>;
+  /** Adds one to the app's running total of permanent bounces since the last turn-on (on `STOP`) and gives the new total. */
+  countBounceTotal(app: string): Promise<number>;
   /** Stops the app's sending (a no-op when already stopped: the first stop's time and reason stay). */
   stopSending(app: string, kind: EmailEventKind, nowIso: string): Promise<void>;
 }
@@ -70,6 +76,8 @@ export interface EmailEventLogEntry {
   kind?: EmailEventKind;
   app?: string;
   count?: number;
+  /** Permanent bounces since the last turn-on (bounces only). */
+  total?: number;
   error?: string;
 }
 
@@ -88,10 +96,12 @@ export async function handleEmailEvent(event: SesEventBridgeEvent, deps: EmailEv
   }
   const now = deps.now();
   const count = await deps.store.countEvent(read.app, now.toISOString().slice(0, 10), read.kind);
-  if (reachesStop(read.kind, count)) {
+  const total = read.kind === "bounce" ? await deps.store.countBounceTotal(read.app) : undefined;
+  const totals = total === undefined ? {} : { total };
+  if (reachesStop(read.kind, count) || (total !== undefined && total >= BOUNCES_TO_STOP_IN_TOTAL)) {
     await deps.store.stopSending(read.app, read.kind, now.toISOString());
-    deps.log({ event: "app-email-event", outcome: "stopped", kind: read.kind, app: read.app, count });
+    deps.log({ event: "app-email-event", outcome: "stopped", kind: read.kind, app: read.app, count, ...totals });
     return;
   }
-  deps.log({ event: "app-email-event", outcome: "counted", kind: read.kind, app: read.app, count });
+  deps.log({ event: "app-email-event", outcome: "counted", kind: read.kind, app: read.app, count, ...totals });
 }

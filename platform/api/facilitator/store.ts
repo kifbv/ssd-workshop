@@ -293,7 +293,7 @@ export class DynamoFacilitatorStore extends DynamoFlagDecisions implements Facil
     }
   }
 
-  /** Ticket 3.34: ends the app's email stop (DeleteItem of its STOP item, only while it exists; nothing comes back). */
+  /** Ticket 3.34: ends the app's email stop (DeleteItem of its STOP item, only while it is a stop; nothing comes back). */
   async turnEmailOn(app: string): Promise<boolean> {
     const key = appEmailStopKey(app);
     try {
@@ -301,8 +301,9 @@ export class DynamoFacilitatorStore extends DynamoFlagDecisions implements Facil
         new DeleteItemCommand({
           TableName: this.table,
           Key: { pk: str(key.pk), sk: str(key.sk) },
-          ConditionExpression: "attribute_exists(#pk)",
-          ExpressionAttributeNames: { "#pk": "pk" },
+          // 3.34 try 2: only a stop (`status` set); the whole item goes, its running bounce total with it.
+          ConditionExpression: "attribute_exists(#status)",
+          ExpressionAttributeNames: { "#status": "status" },
         }),
       );
       return true;

@@ -178,7 +178,7 @@ export const DASHBOARD_TEXTS = {
   /** Ticket 3.33: beside the total when all apps together reached the workshop's cap. */
   appsAtCap: "At the workshop's limit: every app's server code and AI wait until midnight UTC.",
   /** Ticket 3.34: beside an app whose email sending stopped. */
-  emailStoppedBounces: "Emails stopped: too many bounced today (addresses that do not exist).",
+  emailStoppedBounces: "Emails stopped: too many bounced (addresses that do not exist).",
   emailStoppedComplaints: "Emails stopped: a recipient reported one as spam.",
   emailOnFailed: "Sending could not be turned back on just now. Please try again in a moment.",
 } as const;

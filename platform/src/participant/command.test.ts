@@ -241,13 +241,15 @@ function setup(options: { step?: Step; buildStatus?: BuildStatus } = {}) {
     },
   };
   // Ticket 3.32 try 2: Ada's app has server code (function, registry item, role, log group); Bob's too.
-  const servers = new Set(["function ssd-workshop-app-server-ada", "registry ada", "role ssd-workshop-app-server-ada", "logs ssd-workshop-app-server-ada", "function ssd-workshop-app-server-bob", "registry bob"]);
+  // Ticket 3.34 try 2: and email items (`APPEMAIL#<nick>`: STOP and day counters).
+  const servers = new Set(["function ssd-workshop-app-server-ada", "registry ada", "role ssd-workshop-app-server-ada", "logs ssd-workshop-app-server-ada", "emails ada", "function ssd-workshop-app-server-bob", "registry bob", "emails bob"]);
   const take = (part: string) => Promise.resolve(servers.delete(part));
   const appServer: AppServerParts = {
     deleteFunction: (name) => take(`function ${name}`),
     deleteRegistry: (nickname) => take(`registry ${nickname.toLowerCase()}`),
     deleteRole: (name) => take(`role ${name}`),
     deleteLogGroup: (name) => take(`logs ${name}`),
+    deleteAppEmails: async (nickname) => ((await take(`emails ${nickname.toLowerCase()}`)) ? 2 : 0),
   };
   const deps: ParticipantDeps = {
     createStore: () => store,
@@ -444,7 +446,7 @@ describe("AC2: reset --yes at any step", () => {
         "Deleted 2 photos and recordings; CloudFront stops serving the app's media within minutes.",
         "Repository ssd-workshop-apps/ssd-ada deleted.",
         "Kept: allow-list entry, nickname, sessions, AI usage totals and build records.",
-        "Deleted its server code (function, registry item, role, log group).",
+        "Deleted its server code (function, registry item, role, log group, 2 email items).",
         "The app's published files stay online until the next build's deploy replaces them.",
         "Ada sees step 1 after reloading the page; the next approved spec builds into a new repository.",
       ]);
@@ -927,7 +929,9 @@ describe("ticket 3.32 try 2 (finding E): reset deletes the app's server code", (
   it("WHEN reset --yes runs THEN Ada's function, registry item, role and log group go, Bob's stay, and a second run finds none", async () => {
     const s = setup();
     await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
-    expect([...s.servers]).toEqual(["function ssd-workshop-app-server-bob", "registry bob"]);
+    // Ticket 3.34 try 2: Ada's email items (STOP and day counters) go too; Bob's stay.
+    expect([...s.servers]).toEqual(["function ssd-workshop-app-server-bob", "registry bob", "emails bob"]);
+    expect(s.out).toContain("Deleted its server code (function, registry item, role, log group, 2 email items).");
     await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
     expect(s.out).toContain("Deleted no server code.");
   });
@@ -935,6 +939,6 @@ describe("ticket 3.32 try 2 (finding E): reset deletes the app's server code", (
   it("WHEN the dry run runs THEN no server part is touched", async () => {
     const s = setup();
     await expect(s.run("reset", "Ada")).resolves.toBe(0);
-    expect(s.servers.size).toBe(6);
+    expect(s.servers.size).toBe(8);
   });
 });

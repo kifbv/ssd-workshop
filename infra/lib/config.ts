@@ -1011,6 +1011,26 @@ export const WAF_SERVER_PATH_SEGMENT = "/server";
 export const WAF_SERVER_RATE_BODY_KEY = "too-many-server-requests";
 export const WAF_SERVER_RATE_BODY = JSON.stringify({ message: "Too many requests to this app's server from this address. Please wait a few minutes and try again." });
 /**
+ * Ticket 3.34 try 2: per address, at most WAF_EMAIL_RATE_LIMIT `POST`s to apps' email route (`/api/apps/<nickname>/email`,
+ * matched as a path starting with `/api/apps/` that contains `/email`, after the media rules' transformations) in
+ * WAF_RATE_WINDOW_SECONDS (priority 8), then 429 with its own body: the route's throttle (5/s, burst 10) is shared by
+ * every app, so one address must not be able to hold it at 429 (100 per 5 minutes is 0.33/s: filling it takes at least
+ * 3 addresses; the limit must stay below 500). Before it (priority 7), WAF_EMAIL_AUTH_RULE_NAME answers a `POST` there
+ * without `Authorization: Bearer ...` (any case) with the route's own 401, a junk filter as for media writes. A data key
+ * or nickname starting with `email` is matched too (harmless: the server key's wrapper always sends a Bearer, and 100 per
+ * 5 minutes per address). Two more rules on the existing web ACL ($2 a month).
+ */
+export const WAF_EMAIL_RATE_RULE_NAME = `${PREFIX}-email-rate`;
+export const WAF_EMAIL_RATE_LIMIT = 100;
+export const WAF_EMAIL_RATE_METHOD = "POST";
+export const WAF_EMAIL_PATH_SEGMENT = "/email";
+export const WAF_EMAIL_RATE_BODY_KEY = "too-many-emails";
+export const WAF_EMAIL_RATE_BODY = JSON.stringify({ message: "Too many emails from this address. Please wait a few minutes and try again." });
+export const WAF_EMAIL_AUTH_RULE_NAME = `${PREFIX}-email-auth`;
+export const WAF_EMAIL_AUTH_BODY_KEY = "server-key-only";
+/** The email route's own 401 (platform/api/app-email/email.ts EMAIL_TEXTS.serverKeyOnly; the synth test compares). */
+export const WAF_EMAIL_AUTH_BODY = JSON.stringify({ message: "Only the app's server code may send emails (workshop.email.send)." });
+/**
  * A blocked request gets 429 with API Gateway's own throttle body, not WAF's default 403: the distribution turns every
  * 403 into the 404 page (ticket 2.5's error response, which CloudFront also applies to WAF's answers), so a block would
  * look like a missing page. The pages and `workshop-data.js` already treat 429 as "too many requests".
@@ -1050,12 +1070,15 @@ export const APP_EMAIL_LEADING_KEYS = ["APPEMAIL#*"] as const;
 export const APP_EMAIL_ALLOW_READ_ATTRIBUTES = ["pk", "sk", "email"] as const;
 /** What the route reads of `SETTINGS` (the company's email domains, projected). */
 export const APP_EMAIL_SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "appEmailDomains"] as const;
-/** What the route reads (whether `STOP` exists) and updates (the day's `sent`) in `APPEMAIL#*`. */
-export const APP_EMAIL_ROUTE_READ_ATTRIBUTES = ["pk", "sk"] as const;
+/** What the route reads (whether `STOP` holds a `status`) and updates (the day's `sent`) in `APPEMAIL#*`. */
+export const APP_EMAIL_ROUTE_READ_ATTRIBUTES = ["pk", "sk", "status"] as const;
 export const APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "day", "expiresAt", "sent"] as const;
-/** What the event function updates (the day's `bounces` and `complaints`, read back) and puts (`STOP`) in `APPEMAIL#*`. */
-export const APP_EMAIL_EVENT_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "day", "expiresAt", "bounces", "complaints"] as const;
-export const APP_EMAIL_STOP_PUT_ATTRIBUTES = ["pk", "sk", "type", "listType", "nickname", "status", "kind", "createdAt"] as const;
+/**
+ * What the event function updates in `APPEMAIL#*` (UpdateItem only): the day's `bounces` and `complaints` (read back),
+ * the `STOP` item's running `bounceTotal` (read back; 3.34 try 2) and its stop (`listType`, `nickname`, `status`, `kind`,
+ * `createdAt`: index-projected names, set once).
+ */
+export const APP_EMAIL_EVENT_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "day", "expiresAt", "bounces", "complaints", "bounceTotal", "listType", "nickname", "status", "kind", "createdAt"] as const;
 
 /**
  * Ticket 3.33: the apps' running-cost figures, one item per app and UTC day (`APPCOST#<nickname>` / `DAY#<day>`) and one

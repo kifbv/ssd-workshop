@@ -652,9 +652,9 @@ mail() { curl -sS -w ' %{http_code} %{time_total}s\n' -X POST -H "authorization:
 1. Set "Company email domains" to `simulator.amazonses.com` on the dashboard (the SES mailbox simulator: no real
    person, no reputation cost).
 2. `mail '{"to":"success@simulator.amazonses.com","subject":"Check","text":"Hello"}'` answers 202 "Accepted. ..." after
-   about 3 s. The function's log (`/aws/lambda/ssd-workshop-api-app-email`) shows `"outcome":"accepted","sent":1`.
+   about 3 s. The function's log group (`ssd-workshop-api-app-email`) shows `"outcome":"accepted","sent":1`.
 3. Criterion 2, bounces: run `mail '{"to":"bounce@simulator.amazonses.com","subject":"Check","text":"Hello"}'` three
-   times. Within a minute `/aws/lambda/ssd-workshop-api-app-email-events` shows `"outcome":"counted"`, then
+   times. Within a minute the log group `ssd-workshop-api-app-email-events` shows `"outcome":"counted"`, then
    `"outcome":"stopped","kind":"bounce"`; the next `mail` answers 409 "This app's emails are stopped ..."; the
    dashboard shows the app under "Apps' emails stopped". Press "Turn sending back on": the card goes within 5 s and
    step 2 answers 202 again.
@@ -664,7 +664,7 @@ mail() { curl -sS -w ' %{http_code} %{time_total}s\n' -X POST -H "authorization:
 
    ```sh
    for g in ssd-workshop-api-app-email ssd-workshop-api-app-email-events; do
-     aws logs filter-log-events --region eu-central-1 --log-group-name /aws/lambda/$g --filter-pattern '"@"' --query 'events[].message'
+     aws logs filter-log-events --region eu-central-1 --log-group-name $g --filter-pattern '"@"' --query 'events[].message'
    done
    # expect: [] twice (the API keeps no access log)
    ```
@@ -672,6 +672,9 @@ mail() { curl -sS -w ' %{http_code} %{time_total}s\n' -X POST -H "authorization:
 6. Refusals: `curl` with the app's edit link instead of `$KEY` answers 401; eleven addresses answer 400 and send
    nothing; `aws dynamodb get-item --table-name ssd-workshop-data --key "{\"pk\":{\"S\":\"APPEMAIL#$NICK\"},\"sk\":{\"S\":\"DAY#$(date -u +%F)\"}}"`
    shows `sent` counting each accepted or left-out email (never above 50).
+   3.34 try 2: `curl -sS -X POST -H 'content-type: application/json' --data '{}' https://workshop.rankly.games/api/apps/$NICK/email`
+   (no `authorization`) answers 401 "Only the app's server code may send emails ..." from WAF (`ssd-workshop-email-auth`
+   in the web ACL's sampled requests), and `PUT /api/admin/app-email-domains` with `gmail.com` answers 400.
 7. Clear the domain field again (or set the company's real domains), and `npm run participant -- reset <nick>` if
    the test app should go.
 
@@ -683,7 +686,9 @@ invoke permission (`SourceArn` the rule, `SourceAccount` the account) lets it th
 
 Normal use: SES $0.10 per 1,000 copies, at most 500 copies per app a day (50 emails of 10), all inside the app's
 running-cost cap (3.33); Lambda, table and event costs are cents. Worst case if someone held the route's throttle
-(5 a second, 432,000 requests a day) with made-up keys: each is refused after one read (401), about $1.70 a day in
+(5 a second, 432,000 requests a day) with made-up keys (since 3.34 try 2 WAF allows one address 100 a 5 minutes and
+refuses a request without a Bearer token before API Gateway, so that takes at least 3 addresses; WAF's two rules add
+$2 a month): each is refused after one read (401), about $1.70 a day in
 API Gateway, CloudFront, WAF, Lambda, DynamoDB and logs; accepted emails stay bounded by 50 per app a day.
 
 ## Check after the libraries and looks deploy (ticket 3.30)

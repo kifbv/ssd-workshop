@@ -480,3 +480,12 @@ paths:
   report a failed send, and log counts only. Server-only routes check `checkServerKey` (`app-token/token.ts`), which
   never accepts an edit link. SES events reach a function through EventBridge only by a rule the access stack makes
   (`aws.ses` source); the event holds recipients' addresses, so the handler logs names and counts only.
+- Server code is callable by anyone (3.32): a capability it holds that reaches people (3.34's `workshop.email.send`)
+  must be fenced in the builder's rules, since the platform cannot enforce it: an email whose recipients or text come
+  from a visitor is for only the app's editor (`request.editor`), and scheduled or automatic emails use fixed recipients
+  from the app's own data. Give the AGENTS.md example the check too (the model copies examples), and fix every prompt
+  rule with a phrase test in `agent.test.ts`. A route that sends in the workshop's name gets a fixed subject prefix
+  naming the app, and an admin "company domain" setting refuses public webmail domains. A stop that counts per day
+  also needs a running total reset only by the turn-on (3.34 try 2), or a sender stays just under the daily line.
+- Every per-app item partition a new feature adds (3.34's `APPEMAIL#<nick>`) is deleted by the shared cleanup
+  (`deleteAppServer` / `deleteAppSecrets`, used by `participant reset` and `allowlist remove`) in the same ticket.

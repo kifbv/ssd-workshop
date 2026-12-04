@@ -30,7 +30,9 @@ const failure = (name: string) => Object.assign(new Error(name), { name });
 describe("deleting an app's server code (ticket 3.32 try 2, finding E)", () => {
   it("WHEN everything exists THEN the function, the registry item, the role (policy detached first) and the log group go, in that order", async () => {
     const lambda = stub();
-    const table = stub(() => ({ Attributes: { pk: { S: "APPSERVERS" } } }));
+    const table = stub((command) =>
+      command === "QueryCommand" ? { Items: [{ pk: { S: "APPEMAIL#ada" }, sk: { S: "STOP" } }, { pk: { S: "APPEMAIL#ada" }, sk: { S: "DAY#2026-12-04" } }] } : { Attributes: { pk: { S: "APPSERVERS" } } },
+    );
     const iam = stub((command) => (command === "ListAttachedRolePoliciesCommand" ? { AttachedPolicies: [{ PolicyArn: "arn:aws:iam::360206963848:policy/ssd-workshop-app-server" }] } : {}));
     const logs = stub();
     const parts = awsAppServerParts(
@@ -38,8 +40,8 @@ describe("deleting an app's server code (ticket 3.32 try 2, finding E)", () => {
       "ssd-workshop-data",
     );
     const deleted = await deleteAppServer("Ada", parts);
-    expect(deleted).toEqual({ function: true, registry: true, role: true, logGroup: true });
-    expect(describeAppServer(deleted)).toBe("its server code (function, registry item, role, log group)");
+    expect(deleted).toEqual({ function: true, registry: true, role: true, logGroup: true, emailItems: 2 });
+    expect(describeAppServer(deleted)).toBe("its server code (function, registry item, role, log group, 2 email items)");
     expect(lambda.sent).toEqual([{ command: "DeleteFunctionCommand", input: { FunctionName: "ssd-workshop-app-server-ada" } }]);
     expect(table.sent[0]).toMatchObject({ command: "DeleteItemCommand", input: { Key: { pk: { S: "APPSERVERS" }, sk: { S: "ada" } } } });
     expect(iam.sent).toEqual([
@@ -48,6 +50,27 @@ describe("deleting an app's server code (ticket 3.32 try 2, finding E)", () => {
       { command: "DeleteRoleCommand", input: { RoleName: "ssd-workshop-app-server-ada" } },
     ]);
     expect(logs.sent).toEqual([{ command: "DeleteLogGroupCommand", input: { logGroupName: "ssd-workshop-app-server-ada" } }]);
+  });
+
+  it("ticket 3.34 try 2: WHEN the app has email items THEN every APPEMAIL#<nick> item (STOP and the day counters) is deleted, through every page, and no other app's", async () => {
+    let page = 0;
+    const table = stub((command) => {
+      if (command !== "QueryCommand") return {};
+      page += 1;
+      return page === 1
+        ? { Items: [{ pk: { S: "APPEMAIL#ada" }, sk: { S: "DAY#2026-12-03" } }], LastEvaluatedKey: { pk: { S: "APPEMAIL#ada" }, sk: { S: "DAY#2026-12-03" } } }
+        : { Items: [{ pk: { S: "APPEMAIL#ada" }, sk: { S: "STOP" } }] };
+    });
+    const parts = awsAppServerParts({ lambda: stub().client as unknown as LambdaClient, table: table.client as unknown as DynamoDBClient, iam: stub().client as unknown as IAMClient, logs: stub().client as unknown as CloudWatchLogsClient }, "t");
+    expect(await parts.deleteAppEmails("Ada")).toBe(2);
+    const queries = table.sent.filter((c) => c.command === "QueryCommand");
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.input).toMatchObject({ TableName: "t", KeyConditionExpression: "#pk = :pk", ExpressionAttributeValues: { ":pk": { S: "APPEMAIL#ada" } }, ProjectionExpression: "#pk, #sk" });
+    expect(queries[1]?.input["ExclusiveStartKey"]).toEqual({ pk: { S: "APPEMAIL#ada" }, sk: { S: "DAY#2026-12-03" } });
+    expect(table.sent.filter((c) => c.command === "DeleteItemCommand").map((c) => c.input["Key"])).toEqual([
+      { pk: { S: "APPEMAIL#ada" }, sk: { S: "DAY#2026-12-03" } },
+      { pk: { S: "APPEMAIL#ada" }, sk: { S: "STOP" } },
+    ]);
   });
 
   it("WHEN parts are already gone THEN it finishes and says no server code; another error stops it", async () => {

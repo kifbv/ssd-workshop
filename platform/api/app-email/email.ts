@@ -2,7 +2,8 @@
  * Ticket 3.34: apps' emails, through the workshop's sender only (phase-3d answer 6 and follow-up 12). An app's server
  * code calls `POST /api/apps/{nickname}/email` with its server key (never the edit link, never a page) and a JSON body
  * `{ "to": "<address>" | ["<address>", ...], "subject": "...", "text": "..." }`. The workshop sends it from
- * `ssd-workshop@rankly.games` through the `ssd-workshop-email` configuration set, plain text only, with a last line naming
+ * `ssd-workshop@rankly.games` through the `ssd-workshop-email` configuration set, plain text only, the subject after the
+ * fixed prefix `[<nick> app] `, with a last line naming
  * the app ("Sent by the workshop app <nick> at workshop.rankly.games") and the message tag `ssd-workshop-app=<nick>`, so
  * SES's bounce and complaint events name the app (./events.ts).
  *
@@ -63,6 +64,9 @@ export const EMAIL_TEXTS = {
 
 /** The last line of every app email. */
 export const footerLine = (nickname: string): string => `Sent by the workshop app ${nickname.toLowerCase()} at ${SITE_DOMAIN}`;
+/** The fixed start of every app email's subject (the app's own part follows, at most MAX_SUBJECT_CHARS), so an app can
+ * never pose as another sender in the subject line (phishing hardening, 3.34 try 2). */
+export const subjectPrefix = (nickname: string): string => `[${nickname.toLowerCase()} app] `;
 /** The sender as recipients see it: the app's name, the workshop's address. */
 export const fromHeader = (nickname: string): string => `"${nickname.toLowerCase()} (SSD Workshop app)" <${SENDER_ADDRESS}>`;
 
@@ -114,7 +118,7 @@ export function composeEmail(nickname: string, email: EmailRequest, to: string):
     app: nickname.toLowerCase(),
     from: fromHeader(nickname),
     to,
-    subject: email.subject,
+    subject: `${subjectPrefix(nickname)}${email.subject}`,
     text: `${email.text.replace(/\s+$/u, "")}\n\n-- \n${footerLine(nickname)}\n`,
   };
 }

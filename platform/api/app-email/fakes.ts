@@ -1,6 +1,6 @@
 // Ticket 3.34: in-memory stand-ins for apps' emails, for tests (not bundled). Same rules as ./store.ts: the day's `sent`
 // grows only while under the limit (each call is atomic, as DynamoDB's conditional ADD), events add to `bounces` or
-// `complaints`, a stop is kept with its first time and reason, and a facilitator's "on" deletes it.
+// `complaints` (a bounce also to the app's running total), a stop is kept with its first time and reason, and a facilitator's "on" deletes it.
 import type { AppEmailStore, AppMailer, OutgoingEmail } from "./email.js";
 import type { EmailEventKind, EmailEventStore } from "./events.js";
 import { STOP_KINDS } from "./store.js";
@@ -11,6 +11,8 @@ export class FakeAppEmailTable implements AppEmailStore, EmailEventStore {
   domains: string[] = [];
   /** Stopped apps: why and since when. */
   readonly stops = new Map<string, { kind: string; since: string }>();
+  /** 3.34 try 2: permanent bounces since the last turn-on, by app (on the STOP item in the table). */
+  readonly bounceTotals = new Map<string, number>();
   /** Day figures by `<app> <day>`. */
   readonly days = new Map<string, { sent: number; bounces: number; complaints: number }>();
   /** When set, every call fails with it. */
@@ -60,6 +62,13 @@ export class FakeAppEmailTable implements AppEmailStore, EmailEventStore {
     return (figure.complaints += 1);
   }
 
+  async countBounceTotal(app: string): Promise<number> {
+    this.check();
+    const total = (this.bounceTotals.get(app.toLowerCase()) ?? 0) + 1;
+    this.bounceTotals.set(app.toLowerCase(), total);
+    return total;
+  }
+
   async stopSending(app: string, kind: EmailEventKind, nowIso: string): Promise<void> {
     this.check();
     if (!this.stops.has(app.toLowerCase())) this.stops.set(app.toLowerCase(), { kind: STOP_KINDS[kind], since: nowIso });
@@ -68,7 +77,10 @@ export class FakeAppEmailTable implements AppEmailStore, EmailEventStore {
   /** A facilitator's "Turn sending back on" (the facilitator store's `turnEmailOn`): true when the app was stopped. */
   async turnEmailOn(app: string): Promise<boolean> {
     this.check();
-    return this.stops.delete(app.toLowerCase());
+    // The STOP item goes as a whole: the stop and the running bounce total (only while it is a stop).
+    if (!this.stops.delete(app.toLowerCase())) return false;
+    this.bounceTotals.delete(app.toLowerCase());
+    return true;
   }
 }
 

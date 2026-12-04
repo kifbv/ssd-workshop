@@ -1,7 +1,7 @@
 // Ticket 3.34: the email items' DynamoDB requests and the SES call against stub clients: every placeholder defined and
 // used, every name inside its role's IAM list (infra/lib/config.ts), the atomic day count under its limit, and SES's
 // sender, configuration set, plain text and app tag.
-import { GetItemCommand, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,7 +11,6 @@ import {
   APP_EMAIL_ROUTE_READ_ATTRIBUTES,
   APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES,
   APP_EMAIL_SETTINGS_READ_ATTRIBUTES,
-  APP_EMAIL_STOP_PUT_ATTRIBUTES,
   BY_TYPE_INDEX_ATTRIBUTES,
   FACILITATOR_INDEX_TYPES,
   SES_CONFIGURATION_SET,
@@ -83,10 +82,12 @@ describe("ticket 3.34: the email items", () => {
   });
 
   it("reads the company's domains from SETTINGS (projected) and whether the app is stopped (projected)", async () => {
-    const { client, sent } = stub<AppEmailSender>([{ Item: { appEmailDomains: { L: [{ S: "company.example" }, { S: "not a domain" }] } } }, { Item: { pk: { S: "APPEMAIL#ada-42" } } }, {}]);
+    const { client, sent } = stub<AppEmailSender>([{ Item: { appEmailDomains: { L: [{ S: "company.example" }, { S: "not a domain" }] } } }, { Item: { status: { S: "stopped" } } }, { Item: { bounceTotal: { N: "2" } } }, {}]);
     const store = new DynamoAppEmailStore(client, TABLE);
     expect(await store.companyDomains()).toEqual(["company.example"]);
     expect(await store.isStopped("Ada-42")).toBe(true);
+    // 3.34 try 2: a STOP item holding only the running bounce total is not a stop.
+    expect(await store.isStopped("Ada-42")).toBe(false);
     expect(await store.isStopped("Ada-42")).toBe(false);
     check(sent[0]?.input as Part, APP_EMAIL_SETTINGS_READ_ATTRIBUTES);
     check(sent[1]?.input as Part, APP_EMAIL_ROUTE_READ_ATTRIBUTES);
@@ -108,24 +109,28 @@ describe("ticket 3.34: the email items", () => {
     inAppEmail(input);
   });
 
-  it("counts a bounce or complaint with ADD and reads the new count back; puts the stop once (listed, with index-projected names only)", async () => {
-    const { client, sent } = stub<EmailEventSender>([{ Attributes: { bounces: { N: "3" } } }, { Attributes: { complaints: { N: "1" } } }, {}, named("ConditionalCheckFailedException")]);
+  it("counts a bounce or complaint with ADD and reads the new count back; adds a bounce to the running total on STOP; sets the stop once (listed, with index-projected names only)", async () => {
+    const { client, sent } = stub<EmailEventSender>([{ Attributes: { bounces: { N: "3" } } }, { Attributes: { complaints: { N: "1" } } }, { Attributes: { bounceTotal: { N: "5" } } }, {}, named("ConditionalCheckFailedException")]);
     const store = new DynamoEmailEventStore(client, TABLE);
     expect(await store.countEvent("ada-42", DAY, "bounce")).toBe(3);
     expect(await store.countEvent("ada-42", DAY, "complaint")).toBe(1);
+    expect(await store.countBounceTotal("ada-42")).toBe(5);
     await store.stopSending("ada-42", "bounce", "2026-12-04T10:00:00.000Z");
     await store.stopSending("ada-42", "bounce", "2026-12-04T11:00:00.000Z");
-    for (const command of sent.slice(0, 2)) {
+    for (const command of sent) {
+      expect(command).toBeInstanceOf(UpdateItemCommand);
       check(command.input as Part, APP_EMAIL_EVENT_UPDATE_ATTRIBUTES);
       inAppEmail(command.input as Part);
-      expect(command.input["ReturnValues"]).toBe("UPDATED_NEW");
     }
-    const put = sent[2]?.input as Part;
-    expect(sent[2]).toBeInstanceOf(PutItemCommand);
-    check(put, APP_EMAIL_STOP_PUT_ATTRIBUTES);
-    inAppEmail(put);
-    expect(put.ConditionExpression).toBe("attribute_not_exists(#pk)");
-    expect(put.Item).toMatchObject({ listType: { S: "app-email" }, nickname: { S: "ada-42" }, status: { S: "stopped" }, kind: { S: "bounces" } });
+    for (const command of sent.slice(0, 3)) expect(command.input["ReturnValues"]).toBe("UPDATED_NEW");
+    // The running total lives on the STOP item, so a facilitator's turn-on (DeleteItem of STOP) starts it again.
+    const total = sent[2]?.input as Part;
+    expect(total.Key).toEqual({ pk: { S: "APPEMAIL#ada-42" }, sk: { S: "STOP" } });
+    expect(total.UpdateExpression).toBe("ADD #bounceTotal :one");
+    const stop = sent[3]?.input as Part;
+    expect(stop.Key).toEqual({ pk: { S: "APPEMAIL#ada-42" }, sk: { S: "STOP" } });
+    expect(stop.ConditionExpression).toBe("attribute_not_exists(#status)");
+    expect(stop.ExpressionAttributeValues).toMatchObject({ ":listType": { S: "app-email" }, ":nickname": { S: "ada-42" }, ":status": { S: "stopped" }, ":kind": { S: "bounces" } });
     // What the dashboard reads of it is projected by the index.
     for (const name of ["nickname", "status", "kind", "createdAt"]) expect(BY_TYPE_INDEX_ATTRIBUTES as readonly string[]).toContain(name);
   });

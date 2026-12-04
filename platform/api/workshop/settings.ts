@@ -183,17 +183,62 @@ export function budgetFor(settings: Pick<WorkshopSettings, "aiBudgetUsd">, limit
 export const MAX_EMAIL_DOMAINS = 10;
 const EMAIL_DOMAIN_PATTERN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
-/** The domains from a request (`["example.com", ...]`, trimmed, lower-cased, repeats removed), or undefined when not valid. */
-export function parseEmailDomains(value: unknown): string[] | undefined {
-  if (!Array.isArray(value) || value.length > MAX_EMAIL_DOMAINS) return undefined;
+/**
+ * Ticket 3.34 try 2: public webmail domains, refused as company domains (anyone can have an address there, so naming
+ * one would open apps' emails to the world). `gmx.*` and `yandex.*` stand for every country domain of those services;
+ * a subdomain of any of them is refused too.
+ */
+export const PUBLIC_WEBMAIL_DOMAINS = [
+  "gmail.com",
+  "googlemail.com",
+  "outlook.com",
+  "hotmail.com",
+  "live.com",
+  "yahoo.com",
+  "icloud.com",
+  "me.com",
+  "aol.com",
+  "proton.me",
+  "protonmail.com",
+  "gmx.*",
+  "web.de",
+  "yandex.*",
+  "mail.ru",
+  "orange.fr",
+  "free.fr",
+  "wanadoo.fr",
+  "laposte.net",
+] as const;
+
+/** True when the domain (lower-case) is, or is under, a public webmail domain. */
+export function isPublicWebmailDomain(domain: string): boolean {
+  const labels = domain.split(".");
+  return PUBLIC_WEBMAIL_DOMAINS.some((entry) => {
+    if (entry.endsWith(".*")) {
+      // `gmx.*`: a domain whose last labels are `gmx.<tld>` or `gmx.<sld>.<tld>` (gmx.de, gmx.net, gmx.co.uk, mail.gmx.de).
+      const name = entry.slice(0, -2);
+      const at = labels.lastIndexOf(name);
+      return at >= 0 && labels.length - at >= 2 && labels.length - at <= 3;
+    }
+    return domain === entry || domain.endsWith(`.${entry}`);
+  });
+}
+
+/**
+ * The domains from a request (`["example.com", ...]`, trimmed, lower-cased, repeats removed); `invalid` when not a list of
+ * up to MAX_EMAIL_DOMAINS domain names, `webmail` when one is a public webmail domain (3.34 try 2).
+ */
+export function parseEmailDomains(value: unknown): { ok: true; domains: string[] } | { ok: false; reason: "invalid" | "webmail" } {
+  if (!Array.isArray(value) || value.length > MAX_EMAIL_DOMAINS) return { ok: false, reason: "invalid" };
   const domains: string[] = [];
   for (const raw of value) {
-    if (typeof raw !== "string") return undefined;
+    if (typeof raw !== "string") return { ok: false, reason: "invalid" };
     const domain = raw.trim().toLowerCase();
-    if (!EMAIL_DOMAIN_PATTERN.test(domain)) return undefined;
+    if (!EMAIL_DOMAIN_PATTERN.test(domain)) return { ok: false, reason: "invalid" };
     if (!domains.includes(domain)) domains.push(domain);
   }
-  return domains;
+  if (domains.some(isPublicWebmailDomain)) return { ok: false, reason: "webmail" };
+  return { ok: true, domains };
 }
 
 /** The stored domains (a list of strings); malformed entries are left out, a missing or malformed value is none. */

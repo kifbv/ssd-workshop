@@ -41,6 +41,7 @@ import {
 import { APP_DATA_ROUTES as APP_DATA_ROUTE_KEYS, PREFLIGHT_HEADERS } from "../../platform/api/app-data/data.js";
 import { STALE_PENDING_SECONDS } from "../../platform/api/conversation/state.js";
 import { readBearerToken } from "../../platform/api/app-token/token.js";
+import { EMAIL_TEXTS } from "../../platform/api/app-email/email.js";
 import { WRITE_RESERVE_MS } from "../../platform/api/handlers/ai-worker.js";
 import { CONVERSATION_ROUTES as CONVERSATION_ROUTE_KEYS } from "../../platform/api/conversation/conversation.js";
 import { buildApp } from "./app.js";
@@ -140,7 +141,6 @@ import {
   APP_EMAIL_ROUTE_READ_ATTRIBUTES,
   APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES,
   APP_EMAIL_SETTINGS_READ_ATTRIBUTES,
-  APP_EMAIL_STOP_PUT_ATTRIBUTES,
   AI_DLQ_NAME,
   REGION,
   SITE_BUCKET_NAME,
@@ -190,6 +190,15 @@ import {
   WAF_BLOCK_BODY_KEY,
   WAF_BLOCK_STATUS,
   WAF_BEARER_PREFIX,
+  WAF_EMAIL_AUTH_BODY,
+  WAF_EMAIL_AUTH_BODY_KEY,
+  WAF_EMAIL_AUTH_RULE_NAME,
+  WAF_EMAIL_PATH_SEGMENT,
+  WAF_EMAIL_RATE_BODY,
+  WAF_EMAIL_RATE_BODY_KEY,
+  WAF_EMAIL_RATE_LIMIT,
+  WAF_EMAIL_RATE_METHOD,
+  WAF_EMAIL_RATE_RULE_NAME,
   WAF_MEDIA_AUTH_BODY,
   WAF_MEDIA_AUTH_BODY_KEY,
   WAF_MEDIA_AUTH_RULE_NAME,
@@ -4039,7 +4048,7 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
     expect(resource.Properties?.Description).toMatch(/^[a-zA-Z0-9=:#@/\-,.][a-zA-Z0-9+=:#@/\-,.\s]+[a-zA-Z0-9+=:#@/\-,.]{1,256}$/);
   });
 
-  it("has exactly seven rules (3.32: plus 300 server-code calls per address in 5 minutes): per address, at most the limit of requests to /api/* (3.18: and apart, to /app-media/*) in 5 minutes, then blocked (429); 3.18 try 2: media writes without a Bearer token answered 401; try 3: at most 150 uploads and deletes per address in 5 minutes; after its access review: at most 300 media preflights per address in 5 minutes; 3.21: at most 150 AI requests per address in 5 minutes", () => {
+  it("has exactly nine rules (3.34 try 2: emails without a Bearer token answered 401, at most 100 emails per address in 5 minutes; 3.32: plus 300 server-code calls per address in 5 minutes): per address, at most the limit of requests to /api/* (3.18: and apart, to /app-media/*) in 5 minutes, then blocked (429); 3.18 try 2: media writes without a Bearer token answered 401; try 3: at most 150 uploads and deletes per address in 5 minutes; after its access review: at most 300 media preflights per address in 5 minutes; 3.21: at most 150 AI requests per address in 5 minutes", () => {
     const rules = acl()[2].Properties?.Rules as Record<string, unknown>[];
     expect(rules).toEqual([
       {
@@ -4258,7 +4267,72 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
         },
         VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: "ssd-workshop-server-rate", SampledRequestsEnabled: true },
       },
+      // Ticket 3.34 try 2: an email request without a Bearer token never reaches API Gateway (the route's own 401).
+      {
+        Name: "ssd-workshop-email-auth",
+        Priority: 7,
+        Action: { Block: { CustomResponse: { ResponseCode: 401, CustomResponseBodyKey: "server-key-only" } } },
+        Statement: {
+          AndStatement: {
+            Statements: [
+              { ByteMatchStatement: { FieldToMatch: { Method: {} }, PositionalConstraint: "EXACTLY", SearchString: "POST", TextTransformations: [{ Priority: 0, Type: "NONE" }] } },
+              {
+                ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "STARTS_WITH", SearchString: "/api/apps/", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+              },
+              {
+                ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "CONTAINS", SearchString: "/email", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+              },
+              {
+                NotStatement: {
+                  Statement: {
+                    ByteMatchStatement: { FieldToMatch: { SingleHeader: { Name: "authorization" } }, PositionalConstraint: "STARTS_WITH", SearchString: "bearer ", TextTransformations: [{ Priority: 0, Type: "LOWERCASE" }] },
+                  },
+                },
+              },
+            ],
+          },
+        },
+        VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: "ssd-workshop-email-auth", SampledRequestsEnabled: true },
+      },
+      // Ticket 3.34 try 2: emails, 100 POSTs per 5 minutes per address.
+      {
+        Name: "ssd-workshop-email-rate",
+        Priority: 8,
+        Action: { Block: { CustomResponse: { ResponseCode: 429, CustomResponseBodyKey: "too-many-emails" } } },
+        Statement: {
+          RateBasedStatement: {
+            Limit: 100,
+            EvaluationWindowSec: 300,
+            AggregateKeyType: "IP",
+            ScopeDownStatement: {
+              AndStatement: {
+                Statements: [
+                  { ByteMatchStatement: { FieldToMatch: { Method: {} }, PositionalConstraint: "EXACTLY", SearchString: "POST", TextTransformations: [{ Priority: 0, Type: "NONE" }] } },
+                  {
+                    ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "STARTS_WITH", SearchString: "/api/apps/", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+                  },
+                  {
+                    ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "CONTAINS", SearchString: "/email", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: "ssd-workshop-email-rate", SampledRequestsEnabled: true },
+      },
     ]);
+    // Ticket 3.34 try 2: the email route's shared throttle (5/s, every app) takes at least 3 addresses to fill (5).
+    expect(WAF_EMAIL_RATE_RULE_NAME).toBe("ssd-workshop-email-rate");
+    expect(WAF_EMAIL_AUTH_RULE_NAME).toBe("ssd-workshop-email-auth");
+    expect(WAF_EMAIL_RATE_LIMIT).toBe(100);
+    expect(WAF_EMAIL_RATE_LIMIT).toBeLessThan(500);
+    expect(WAF_EMAIL_RATE_METHOD).toBe("POST");
+    expect(WAF_EMAIL_PATH_SEGMENT).toBe("/email");
+    expect(WAF_EMAIL_RATE_LIMIT / WAF_RATE_WINDOW_SECONDS).toBeLessThan(APP_EMAIL_THROTTLE.rateLimit / 3);
+    expect(JSON.parse(WAF_EMAIL_RATE_BODY)).toEqual({ message: "Too many emails from this address. Please wait a few minutes and try again." });
+    // The same answer as the email route's own 401.
+    expect(JSON.parse(WAF_EMAIL_AUTH_BODY)).toEqual({ message: EMAIL_TEXTS.serverKeyOnly });
     // Ticket 3.21: the AI route's shared throttles (POST 2/s, OPTIONS 10/s since try 3) take at least 3 addresses to fill (4 and 20).
     expect(WAF_AI_RATE_RULE_NAME).toBe("ssd-workshop-ai-rate");
     expect(WAF_AI_RATE_LIMIT).toBe(150);
@@ -4321,6 +4395,9 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
       [WAF_AI_RATE_BODY_KEY]: { ContentType: "APPLICATION_JSON", Content: WAF_AI_RATE_BODY },
       // Ticket 3.32.
       "too-many-server-requests": { ContentType: "APPLICATION_JSON", Content: JSON.stringify({ message: "Too many requests to this app's server from this address. Please wait a few minutes and try again." }) },
+      // Ticket 3.34 try 2.
+      [WAF_EMAIL_AUTH_BODY_KEY]: { ContentType: "APPLICATION_JSON", Content: WAF_EMAIL_AUTH_BODY },
+      [WAF_EMAIL_RATE_BODY_KEY]: { ContentType: "APPLICATION_JSON", Content: WAF_EMAIL_RATE_BODY },
     });
     expect(JSON.parse(WAF_BLOCK_BODY)).toEqual({ message: "Too Many Requests" });
     // A room behind one venue address must never reach it: ~45 people polling every 2 s (150 requests per 5 minutes
@@ -5028,7 +5105,7 @@ describe("ticket 3.34: apps' emails (route function, event function, rights)", (
     const table = route.tableArn();
     expect([...APP_EMAIL_ALLOW_READ_ATTRIBUTES]).toEqual(["pk", "sk", "email"]);
     expect([...APP_EMAIL_SETTINGS_READ_ATTRIBUTES]).toEqual(["pk", "sk", "appEmailDomains"]);
-    expect([...APP_EMAIL_ROUTE_READ_ATTRIBUTES]).toEqual(["pk", "sk"]);
+    expect([...APP_EMAIL_ROUTE_READ_ATTRIBUTES]).toEqual(["pk", "sk", "status"]);
     expect([...APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "type", "day", "expiresAt", "sent"]);
     expect(route.statements()).toEqual([
       { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [route.logGroupId(), "Arn"] } },
@@ -5053,7 +5130,7 @@ describe("ticket 3.34: apps' emails (route function, event function, rights)", (
         Effect: "Allow",
         Action: "dynamodb:GetItem",
         Resource: table,
-        Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPEMAIL#*"] }, "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk"] }, StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" } },
+        Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPEMAIL#*"] }, "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "status"] }, StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" } },
       },
       {
         Effect: "Allow",
@@ -5094,10 +5171,9 @@ describe("ticket 3.34: apps' emails (route function, event function, rights)", (
     expect([stage?.DependsOn].flat()).toContain(routeId);
   });
 
-  it("WHEN npm run synth runs THEN the event function only counts bounces and complaints and puts the STOP item in APPEMAIL# (index-projected names), and only the access stack's rule in this account may invoke it", () => {
+  it("WHEN npm run synth runs THEN the event function only counts bounces and complaints (and the running bounce total) and sets the STOP item in APPEMAIL# with UpdateItem only (index-projected names), and only the access stack's rule in this account may invoke it", () => {
     const table = events.tableArn();
-    expect([...APP_EMAIL_EVENT_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "type", "day", "expiresAt", "bounces", "complaints"]);
-    expect([...APP_EMAIL_STOP_PUT_ATTRIBUTES]).toEqual(["pk", "sk", "type", "listType", "nickname", "status", "kind", "createdAt"]);
+    expect([...APP_EMAIL_EVENT_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "type", "day", "expiresAt", "bounces", "complaints", "bounceTotal", "listType", "nickname", "status", "kind", "createdAt"]);
     expect(events.statements()).toEqual([
       { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: { "Fn::GetAtt": [events.logGroupId(), "Arn"] } },
       {
@@ -5108,16 +5184,6 @@ describe("ticket 3.34: apps' emails (route function, event function, rights)", (
           "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPEMAIL#*"] },
           "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_EMAIL_EVENT_UPDATE_ATTRIBUTES] },
           StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE", "UPDATED_OLD", "UPDATED_NEW"] },
-        },
-      },
-      {
-        Effect: "Allow",
-        Action: "dynamodb:PutItem",
-        Resource: table,
-        Condition: {
-          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPEMAIL#*"] },
-          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_EMAIL_STOP_PUT_ATTRIBUTES] },
-          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
         },
       },
     ]);
@@ -5137,7 +5203,7 @@ describe("ticket 3.34: apps' emails (route function, event function, rights)", (
     expect(ofType("AWS::Events::Rule")).toEqual([]);
   });
 
-  it("WHEN the synthesized stacks are inspected THEN only the route counts (UpdateItem), only the event function counts events and puts STOP, and only the facilitator deletes STOP in APPEMAIL#", () => {
+  it("WHEN the synthesized stacks are inspected THEN only the route counts (UpdateItem), only the event function counts events and sets STOP (UpdateItem), and only the facilitator deletes STOP in APPEMAIL#", () => {
     const writes = allows()
       .filter(({ st }) => ([] as unknown[]).concat(st.Action).some((a) => typeof a === "string" && DYNAMODB_WRITE_ACTIONS.some((w) => actionCovers(a, w))))
       .filter(({ st }) => {
@@ -5150,7 +5216,6 @@ describe("ticket 3.34: apps' emails (route function, event function, rights)", (
       [
         `${APP_EMAIL_FUNCTION_NAME} dynamodb:UpdateItem`,
         `${APP_EMAIL_EVENTS_FUNCTION_NAME} dynamodb:UpdateItem`,
-        `${APP_EMAIL_EVENTS_FUNCTION_NAME} dynamodb:PutItem`,
         `${FACILITATOR_FUNCTION_NAME} dynamodb:DeleteItem`,
       ].sort(),
     );

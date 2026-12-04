@@ -4,7 +4,7 @@ import { CostGate } from "../app-cost/meter.js";
 import { FakeAppTokenStore } from "../app-token/fakes.js";
 import { hashAppToken } from "../app-token/token.js";
 import { APP_EMAIL_ROUTE, EMAIL_TEXTS, handleEmailRequest } from "./email.js";
-import { BOUNCES_TO_STOP, handleEmailEvent, readEmailEvent, type EmailEventLogEntry, type SesEventBridgeEvent } from "./events.js";
+import { BOUNCES_TO_STOP, BOUNCES_TO_STOP_IN_TOTAL, handleEmailEvent, readEmailEvent, type EmailEventLogEntry, type SesEventBridgeEvent } from "./events.js";
 import { FakeAppEmailTable, FakeMailer } from "./fakes.js";
 
 const NOW = new Date("2026-12-04T10:00:00.000Z");
@@ -50,11 +50,39 @@ describe("app emails (ticket 3.34): bounces and spam reports", () => {
     expect(table.stops.size).toBe(0);
     await handle(sesEvent("Bounce", BOUNCE));
     expect(table.stops.get("ada-42")).toEqual({ kind: "bounces", since: NOW.toISOString() });
-    expect(logs.map((l) => [l.outcome, l.count])).toEqual([
-      ["counted", 1],
-      ["counted", 2],
-      ["stopped", 3],
+    expect(logs.map((l) => [l.outcome, l.count, l.total])).toEqual([
+      ["counted", 1, 1],
+      ["counted", 2, 2],
+      ["stopped", 3, 3],
     ]);
+  });
+
+  it(`ticket 3.34 try 2: WHEN an app's emails bounce ${BOUNCES_TO_STOP_IN_TOTAL} times in total since the last turn-on, never ${BOUNCES_TO_STOP} in one day, THEN its sending stops; turning it on starts the total again`, async () => {
+    const table = new FakeAppEmailTable();
+    const logs: EmailEventLogEntry[] = [];
+    let now = new Date("2026-12-01T10:00:00.000Z");
+    const handle = (event: SesEventBridgeEvent) => handleEmailEvent(event, { store: table, now: () => now, log: (e) => logs.push(e) });
+    const nextDay = () => {
+      now = new Date(now.getTime() + 24 * 3600 * 1000);
+    };
+    // Two a day, just under the daily threshold: day 1 (2), day 2 (4), day 3's first is the 5th in total.
+    for (let i = 0; i < 2; i += 1) await handle(sesEvent("Bounce", BOUNCE));
+    nextDay();
+    for (let i = 0; i < 2; i += 1) await handle(sesEvent("Bounce", BOUNCE));
+    expect(table.stops.size).toBe(0);
+    nextDay();
+    await handle(sesEvent("Bounce", BOUNCE));
+    expect(table.stops.get("ada-42")).toEqual({ kind: "bounces", since: now.toISOString() });
+    expect(logs.at(-1)).toMatchObject({ outcome: "stopped", kind: "bounce", count: 1, total: BOUNCES_TO_STOP_IN_TOTAL });
+    // Complaints never add to the bounce total.
+    expect(table.bounceTotals.get("ada-42")).toBe(BOUNCES_TO_STOP_IN_TOTAL);
+    // Turned back on: the total starts again, so the next day's single bounce does not stop it.
+    expect(await table.turnEmailOn("ada-42")).toBe(true);
+    expect(table.bounceTotals.has("ada-42")).toBe(false);
+    nextDay();
+    await handle(sesEvent("Bounce", BOUNCE));
+    expect(table.stops.size).toBe(0);
+    expect(logs.at(-1)).toMatchObject({ outcome: "counted", count: 1, total: 1 });
   });
 
   it("WHEN one email of an app is reported as spam (complaint@simulator.amazonses.com) THEN its sending stops at once; other apps are not touched", async () => {

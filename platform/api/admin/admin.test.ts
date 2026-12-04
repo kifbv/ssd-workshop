@@ -4,6 +4,7 @@ import type { HttpRequest } from "../http.js";
 import { SESSION_COOKIE } from "../session/session.js";
 import type { Role } from "../types.js";
 import { FakeSettingsTable } from "../workshop/fakes.js";
+import { parseEmailDomains, PUBLIC_WEBMAIL_DOMAINS } from "../workshop/settings.js";
 import {
   ADMIN_ROUTES,
   BAD_SETTINGS_MESSAGE,
@@ -13,6 +14,7 @@ import {
   APP_EMAIL_DOMAINS_ROUTE,
   BAD_APP_AI_MESSAGE,
   BAD_EMAIL_DOMAINS_MESSAGE,
+  PUBLIC_WEBMAIL_MESSAGE,
   RESUME_ROUTE,
   SETTINGS_GET_ROUTE,
   SETTINGS_PUT_ROUTE,
@@ -349,6 +351,23 @@ describe("the company's email domains (ticket 3.34)", () => {
     }
     expect((await handleAdminRequest(domains({ domains: [] }, "admin", "text/plain"), deps)).statusCode).toBe(415);
     expect(settings.writes).toBe(0);
+  });
+
+  it("ticket 3.34 try 2: WHEN a domain is a public webmail domain THEN 400 with its own message and nothing is stored", async () => {
+    const { deps, settings } = setup();
+    for (const domain of [...PUBLIC_WEBMAIL_DOMAINS.map((d) => d.replace("*", "de")), "GMail.com", "gmx.de", "gmx.net", "gmx.at", "yandex.ru", "yandex.com", "mail.gmail.com"]) {
+      const res = await handleAdminRequest(domains({ domains: ["company.example", domain] }, "admin"), deps);
+      expect(res.statusCode, domain).toBe(400);
+      expect(json(res.body)).toEqual({ message: PUBLIC_WEBMAIL_MESSAGE });
+    }
+    expect(PUBLIC_WEBMAIL_MESSAGE).toContain("gmail.com");
+    expect(settings.writes).toBe(0);
+    // Look-alikes that are not webmail stay allowed.
+    for (const domain of ["gmxcorp.example", "notgmail.com", "outlook.company.example"]) {
+      expect(parseEmailDomains([domain]), domain).toEqual({ ok: true, domains: [domain] });
+    }
+    expect(parseEmailDomains(["gmail.com"])).toEqual({ ok: false, reason: "webmail" });
+    expect(parseEmailDomains(["localhost"])).toEqual({ ok: false, reason: "invalid" });
   });
 
   it("WHEN a participant or facilitator sets them THEN 404 and nothing changes; without a session 401", async () => {

@@ -1,15 +1,14 @@
 // Ticket 3.34: the table and SES side of apps' emails. Items (never an address): `APPEMAIL#<nick>` / `DAY#<day>` (`sent`
 // by the email route, `bounces` and `complaints` by the event function, `expiresAt` APP_EMAIL_KEEP_DAYS after the day)
-// and `APPEMAIL#<nick>` / `STOP` (put by the event function, listed on the by-type index as "app-email", deleted by a
-// facilitator's "Turn sending back on"). The allow-list is read by GetItem of `EMAIL#<address>` / `ALLOW`, projected to
+// and `APPEMAIL#<nick>` / `STOP` (3.34 try 2: `bounceTotal`, the permanent bounces since the last turn-on, added by the
+// event function; once `status` is set by it the app is stopped and the item is listed on the by-type index as
+// "app-email"; a facilitator's "Turn sending back on" deletes the whole item, total included). The allow-list is read by GetItem of `EMAIL#<address>` / `ALLOW`, projected to
 // `email` (as the sign-in code request reads it), consistent; the address is only ever a key.
 import {
   GetItemCommand,
-  PutItemCommand,
   UpdateItemCommand,
   type AttributeValue,
   type GetItemCommandOutput,
-  type PutItemCommandOutput,
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
 import { SendEmailCommand, type SendEmailCommandOutput } from "@aws-sdk/client-sesv2";
@@ -74,11 +73,12 @@ export class DynamoAppEmailStore implements AppEmailStore {
         TableName: this.tableName,
         Key: keyOf(appEmailStopKey(app)),
         ConsistentRead: true,
-        ProjectionExpression: "#pk",
-        ExpressionAttributeNames: { "#pk": "pk" },
+        ProjectionExpression: "#status",
+        ExpressionAttributeNames: { "#status": "status" },
       }),
     );
-    return output.Item !== undefined;
+    // 3.34 try 2: the item may hold only the running bounce total; only a set `status` is a stop.
+    return output.Item?.["status"]?.S !== undefined;
   }
 
   async countEmail(app: string, day: string, limit: number): Promise<boolean> {
@@ -104,7 +104,6 @@ export class DynamoAppEmailStore implements AppEmailStore {
 
 export interface EmailEventSender {
   send(command: UpdateItemCommand): Promise<UpdateItemCommandOutput>;
-  send(command: PutItemCommand): Promise<PutItemCommandOutput>;
 }
 
 /** The event function's table access. */
@@ -130,22 +129,39 @@ export class DynamoEmailEventStore implements EmailEventStore {
     return Number.isFinite(count) ? count : 1;
   }
 
+  async countBounceTotal(app: string): Promise<number> {
+    const output = await this.client.send(
+      new UpdateItemCommand({
+        TableName: this.tableName,
+        Key: keyOf(appEmailStopKey(app)),
+        UpdateExpression: "ADD #bounceTotal :one",
+        ExpressionAttributeNames: { "#bounceTotal": "bounceTotal" },
+        ExpressionAttributeValues: { ":one": num(1) },
+        ReturnValues: "UPDATED_NEW",
+      }),
+    );
+    const total = Number(output.Attributes?.["bounceTotal"]?.N);
+    return Number.isFinite(total) ? total : 1;
+  }
+
   async stopSending(app: string, kind: EmailEventKind, nowIso: string): Promise<void> {
     try {
+      // An update, not a put: the item may already hold the running bounce total, which must stay.
       await this.client.send(
-        new PutItemCommand({
+        new UpdateItemCommand({
           TableName: this.tableName,
-          Item: {
-            ...keyOf(appEmailStopKey(app)),
-            type: str("app-email-stop"),
-            listType: str(APP_EMAIL_LIST_TYPE),
-            nickname: str(app.toLowerCase()),
-            status: str("stopped"),
-            kind: str(STOP_KINDS[kind]),
-            createdAt: str(nowIso),
+          Key: keyOf(appEmailStopKey(app)),
+          UpdateExpression: "SET #type = :type, #listType = :listType, #nickname = :nickname, #status = :status, #kind = :kind, #createdAt = :createdAt",
+          ConditionExpression: "attribute_not_exists(#status)",
+          ExpressionAttributeNames: { "#type": "type", "#listType": "listType", "#nickname": "nickname", "#status": "status", "#kind": "kind", "#createdAt": "createdAt" },
+          ExpressionAttributeValues: {
+            ":type": str("app-email-stop"),
+            ":listType": str(APP_EMAIL_LIST_TYPE),
+            ":nickname": str(app.toLowerCase()),
+            ":status": str("stopped"),
+            ":kind": str(STOP_KINDS[kind]),
+            ":createdAt": str(nowIso),
           },
-          ConditionExpression: "attribute_not_exists(#pk)",
-          ExpressionAttributeNames: { "#pk": "pk" },
         }),
       );
     } catch (error) {

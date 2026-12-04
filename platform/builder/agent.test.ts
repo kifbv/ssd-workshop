@@ -346,6 +346,19 @@ describe("the agent's settings (criterion 2)", () => {
     expect(agents).not.toContain('"Send email" button');
   });
 
+  it("ticket 3.34 try 2: both AGENTS.md and the guidance limit a visitor-chosen email to the app's editor, and the example checks request.editor", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    for (const text of [agents, SERVER_GUIDANCE]) {
+      for (const phrase of ["recipients or text come from a visitor", "only the app's editor", "fixed recipients from the app's own data"]) {
+        expect(text.replace(/`/g, ""), phrase).toContain(phrase);
+      }
+    }
+    // The example sends only when the caller is the app's editor (server calls are public: no open email form).
+    const example = agents.slice(agents.indexOf('request.path === "/remind"'), agents.indexOf("workshop.email.send({ to: "));
+    expect(example).toContain("if (!request.editor)");
+    expect(example).toContain("status: 403");
+  });
+
   it("ticket 3.25 try 2: both AGENTS.md and the guidance say workshop-data.js is index.html's first script, as the template has it and the deploy check requires", () => {
     const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
     const index = readFileSync(new URL("../../templates/basic/index.html", import.meta.url), "utf8");

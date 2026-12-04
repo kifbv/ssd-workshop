@@ -13,8 +13,10 @@ import {
   footerLine,
   handleEmailRequest,
   MAX_RECIPIENTS,
+  MAX_SUBJECT_CHARS,
   MAX_TEXT_CHARS,
   parseEmailRequest,
+  subjectPrefix,
   type EmailLogEntry,
 } from "./email.js";
 import { FakeAppEmailTable, FakeMailer } from "./fakes.js";
@@ -80,8 +82,8 @@ describe("app emails (ticket 3.34): the route", () => {
     expect(res.statusCode).toBe(202);
     expect(json(res.body)).toEqual({ message: EMAIL_TEXTS.accepted });
     expect(mailer.sent).toEqual([
-      { app: "ada-42", from: '"ada-42 (SSD Workshop app)" <ssd-workshop@rankly.games>', to: LISTED, subject: "Team lunch", text: `Lunch is at noon.\nSee you there.\n\n-- \n${footerLine("ada-42")}\n` },
-      { app: "ada-42", from: '"ada-42 (SSD Workshop app)" <ssd-workshop@rankly.games>', to: COMPANY, subject: "Team lunch", text: `Lunch is at noon.\nSee you there.\n\n-- \n${footerLine("ada-42")}\n` },
+      { app: "ada-42", from: '"ada-42 (SSD Workshop app)" <ssd-workshop@rankly.games>', to: LISTED, subject: "[ada-42 app] Team lunch", text: `Lunch is at noon.\nSee you there.\n\n-- \n${footerLine("ada-42")}\n` },
+      { app: "ada-42", from: '"ada-42 (SSD Workshop app)" <ssd-workshop@rankly.games>', to: COMPANY, subject: "[ada-42 app] Team lunch", text: `Lunch is at noon.\nSee you there.\n\n-- \n${footerLine("ada-42")}\n` },
     ]);
     expect(footerLine("Ada-42")).toBe("Sent by the workshop app ada-42 at workshop.rankly.games");
     expect(sleeps).toEqual([ANSWER_AFTER_MS]);
@@ -272,5 +274,21 @@ describe("parseEmailRequest and composeEmail", () => {
     expect(parsed).toEqual({ ok: true, email: { to: [LISTED], subject: "Hi", text: "a\nb\t c\n\n" } });
     if (!parsed.ok) return;
     expect(composeEmail("Ada-42", parsed.email, LISTED).text).toBe(`a\nb\t c\n\n-- \n${footerLine("ada-42")}\n`);
+  });
+
+  it("ticket 3.34 try 2: puts the fixed prefix [<nick> app] before the app's subject (the app's part still at most 200 characters) and keeps the footer", () => {
+    const long = "x".repeat(MAX_SUBJECT_CHARS);
+    const parsed = parseEmailRequest({ to: [LISTED], subject: long, text: "Hi" });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const out = composeEmail("Ada-42", parsed.email, LISTED);
+    expect(subjectPrefix("Ada-42")).toBe("[ada-42 app] ");
+    expect(out.subject).toBe(`[ada-42 app] ${long}`);
+    expect(out.text.endsWith(`-- \n${footerLine("ada-42")}\n`)).toBe(true);
+    // A subject that imitates another sender still starts with the app's name.
+    const fake = parseEmailRequest({ to: [LISTED], subject: "IT department: reset your password", text: "Hi" });
+    if (!fake.ok) throw new Error("parse");
+    expect(composeEmail("bob", fake.email, LISTED).subject).toBe("[bob app] IT department: reset your password");
+    expect(parseEmailRequest({ to: [LISTED], subject: "x".repeat(MAX_SUBJECT_CHARS + 1), text: "Hi" }).ok).toBe(false);
   });
 });
