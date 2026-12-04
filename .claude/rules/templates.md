@@ -45,6 +45,14 @@ paths:
   answers a refused outside picture with a plain one; the proxy's refusal reaches `route.fetch` as a 403 whose body
   starts "request blocked:" (Chromium itself sees a failed tunnel). A `context.route` fulfil skips the network but not
   the CSP, so the stand-ins keep the real addresses. Tests give the stand-in a package from memory (`rememberPackage`).
+  Libraries are bigger than apps: the stand-in unpacks up to 300 MB (`MAX_PACKAGE_BYTES`; globe.gl is over 30 MB, the
+  deployer's limit) and answers 404 for a package it cannot read; a route handler that throws leaves the page waiting
+  until `goto` times out (3.36). Playwright's headless Chromium has WebGL (SwiftShader), so globe.gl and three.js draw.
+- Checking what a cursor finds on a drawn map or globe (3.36, `exerciseGlobe`): ask the spec for a fixed opening view,
+  find the disc on a screenshot (the box around rows and columns unlike the corners' colour: a globe without a picture
+  shows only land and glow, so a centroid lands on the continents), place targets with a perspective camera whose
+  distance comes from the disc's size, and pick targets near the centre with margins of degrees; a name "shown" is one
+  that appears more often in the page's text after the hover than before.
 - Reading pictures from computed styles: Chromium writes each as `url("...")` with inner quotes escaped; a regex that
   stops at a `'` misses a `data:image/svg+xml` picture with `xmlns='...'` (3.30, `PICTURES_SCRIPT`).
 - Chromium logs every 404 (and every refused request) as a console error, and the template's test

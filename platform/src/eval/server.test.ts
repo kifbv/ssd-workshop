@@ -104,6 +104,7 @@ describe("the eval's local app server (ticket 3.32 criterion 2)", () => {
     expect(example?.spec).toMatch(/## Server\n- Read the current weather from OpenWeather/);
     expect(example?.spec).toMatch(/## Secrets\n- WEATHER_KEY \(the key /);
     expect(screenNames(example?.spec ?? "")).toEqual(["Weather", "Towns"]);
-    expect(parsed.indexOf(example as never)).toBe(parsed.length - 1);
+    // Example 12 of the build suite (the eighth of build.json); ticket 3.36 added cases after it.
+    expect(parsed.indexOf(example as never)).toBe(7);
   });
 });

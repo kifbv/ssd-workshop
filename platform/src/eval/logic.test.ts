@@ -876,7 +876,7 @@ describe("scoreBuild", () => {
   it("ticket 3.19: the build file's media cases are specs of the right shape, one photo gallery and one voice-message app", () => {
     const parsed = parseReadinessExamples(readFileSync(new URL("../../api/eval/build.json", import.meta.url), "utf8"));
     if ("error" in parsed) throw new Error(parsed.error);
-    expect(parsed.map((example) => example.category)).toEqual(["photo", "voice", "ai-tags", "ai-receipt", "look-photo", "map", "ai-ask", "server-weather"]);
+    expect(parsed.map((example) => example.category)).toEqual(["photo", "voice", "ai-tags", "ai-receipt", "look-photo", "map", "ai-ask", "server-weather", "data-source", "data-approximate", "globe"]);
     for (const example of parsed.filter((e) => mediaKindOf(e.category) !== undefined)) {
       expect(example.expected).toBe("ready");
       expect(example.spec.toLowerCase()).toContain(`${MEDIA_FILTER[mediaKindOf(example.category) ?? "photo"]} filter`);
@@ -913,6 +913,10 @@ describe("scoreBuild", () => {
       ["map", "ready", false],
       ["ai-ask", "ready", false],
       ["server-weather", "ready", false],
+      // Ticket 3.36: the real-data cases (checked in real-data.test.ts).
+      ["data-source", "ready", false],
+      ["data-approximate", "ready", false],
+      ["globe", "ready", false],
     ]);
     expect(extra[0]?.spec).toMatch(/## Look\n- Background: a photo of the Pyrénées behind every screen/);
     expect(extra[1]?.spec).toMatch(/Leaflet/);
@@ -1341,6 +1345,9 @@ describe("ticket 3.20: the AI knows apps can keep photos and recordings", () => 
       ["map", "ready"],
       ["ai-ask", "ready"],
       ["server-weather", "ready"],
+      ["data-source", "ready"],
+      ["data-approximate", "ready"],
+      ["globe", "ready"],
     ]);
     expect(readinessSuiteExamples("nope", BUILD_FILE)).toEqual({ error: "readiness.json: the examples file is not JSON" });
     expect(readinessSuiteExamples(READINESS_FILE, '{"examples":[]}')).toEqual({ error: "build.json: the examples file has no examples list" });

@@ -167,6 +167,9 @@ function download(url: string, redirects = 3): Promise<{ status: number; body: B
   });
 }
 
+/** Ticket 3.36: the most a package may unpack to in the stand-in (the deployer's 30 MB limit is for apps). */
+export const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
+
 interface Unpacked {
   files: AppFile[];
   manifest: Record<string, unknown>;
@@ -195,13 +198,16 @@ async function unpacked(name: string, version: string, tarball: string): Promise
     pending = download(tarball).then(
       (answer) => {
         if (answer.status !== 200) return undefined;
-        const files = readTarGz(new Uint8Array(answer.body));
+        // Ticket 3.36: libraries are larger than apps (globe.gl's package unpacks to over 30 MB, three.js's ~30 MB).
+        const files = readTarGz(new Uint8Array(answer.body), MAX_PACKAGE_BYTES);
         const json = files.find((file) => file.path === "package.json");
         const manifest = json === undefined ? {} : (JSON.parse(new TextDecoder().decode(json.bytes)) as Record<string, unknown>);
         return { files, manifest };
       },
       () => undefined,
-    );
+    )
+      // A package the stand-in cannot read (too large, not a tarball) answers 404, never a page left waiting.
+      .catch(() => undefined);
     packages.set(key, pending);
   }
   return pending;
