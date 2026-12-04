@@ -2,27 +2,34 @@
 // file line, failed and blocked loads, actions before the screenshots, the network fence, and the per-build limits.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { createServer as createTcpServer } from "node:net";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
+import { connect as tcpConnect, createServer as createTcpServer } from "node:net";
+import { gzipSync } from "node:zlib";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { selfSignedCertificate } from "../api/build/test-certificate.js";
 import {
   checkPage,
+  CLOSE_WAIT_MS,
   DEAD_PROXY,
   errorCount,
   launchOptions,
   MAX_ANSWER_BYTES,
   MAX_PAGE_CHECKS,
-  outboundContextOptions,
+  MAX_SOCKET_MESSAGE_BYTES,
+  MAX_SOCKET_TOTAL_BYTES,
+  MAX_SOCKET_WAITING_BYTES,
+  nodeOutboundFetch,
+  outboundAgentOptions,
   outboundHeaders,
   PAGE_CHECK_TIMEOUT_MS,
   PAGE_CHECK_TOO_LONG,
   PAGE_CHECKS_SPENT,
   pageHeaders,
   PageChecks,
-  readCapped,
   reportText,
   TOO_LARGE,
   type OutboundFetch,
@@ -369,8 +376,9 @@ describe("try 2: no connection around the routing, outside answers from Node, on
     expect(DEAD_PROXY).toEqual({ server: "socks5://127.0.0.1:9", bypass: "<-loopback>" });
     expect(options.chromiumSandbox).toBe(false);
     expect(Object.keys(options.env ?? {}).sort()).toEqual(["HOME", "PATH"]);
-    expect(outboundContextOptions(undefined)).toEqual({ ignoreHTTPSErrors: false });
-    expect(outboundContextOptions("http://proxy.local:3128")).toEqual({ ignoreHTTPSErrors: true, proxy: { server: "http://proxy.local:3128" } });
+    // try 3: the outside fetch is Node's own https request; certificates are checked unless a session proxy is given.
+    expect(outboundAgentOptions(undefined)).toEqual({ keepAlive: false, rejectUnauthorized: true });
+    expect(outboundAgentOptions("http://proxy.local:3128")).toEqual({ keepAlive: false, rejectUnauthorized: false, proxyEnv: { HTTPS_PROXY: "http://proxy.local:3128" } });
   });
 
   it("F1: a worker's WebSocket and a TURN-over-TCP connection from a framed outside page reach no local listener", async () => {
@@ -451,13 +459,6 @@ new Worker(URL.createObjectURL(new Blob(['new WebSocket("wss://127.0.0.1:${wss.p
     const dir = app({}, '<script src="https://cdn.example.org/huge.js"></script>');
     const report = await finished(dir, [], false, { fence: PUBLIC_DNS, outbound });
     expect(report.failed).toEqual([{ address: "https://cdn.example.org/huge.js", reason: TOO_LARGE }]);
-    // The announced length is enough to refuse (the body is never read), else the real length.
-    let read = false;
-    const big = { headers: () => ({ "content-length": String(MAX_ANSWER_BYTES + 1) }), body: async () => ((read = true), Buffer.alloc(1)) };
-    expect(await readCapped(big)).toBeUndefined();
-    expect(read).toBe(false);
-    expect(await readCapped({ headers: () => ({}), body: async () => Buffer.alloc(11) }, 10)).toBeUndefined();
-    expect(await readCapped({ headers: () => ({ "content-length": "5" }), body: async () => Buffer.alloc(5) }, 10)).toHaveLength(5);
   }, 30_000);
 
   it("F5: calls made at the same time run one after the other, never two browsers at once", async () => {
@@ -479,4 +480,246 @@ new Worker(URL.createObjectURL(new Blob(['new WebSocket("wss://127.0.0.1:${wss.p
     expect(answers.every((answer) => answer.isError === undefined)).toBe(true);
     expect(most).toBe(1);
   }, 60_000);
+});
+
+describe("try 3: outside answers streamed and capped, WebSockets bounded and closed, one browser at a time", () => {
+  // A real local HTTPS server (its certificate trusted by these tests only, through `ca`).
+  const certificate = selfSignedCertificate();
+  let service: HttpsServer;
+  let servicePort = 0;
+  const served = { endlessBytes: 0, endlessClosed: false, requestHeaders: [] as Record<string, string | string[] | undefined>[] };
+  // 1 GB of zeros in 1,024 gzip members of 1 MB each: about 1 MB on the wire.
+  const bomb = Buffer.concat(Array.from({ length: 1024 }, () => gzipSync(Buffer.alloc(1024 * 1024))));
+  beforeAll(async () => {
+    service = createHttpsServer(certificate, (request, response) => {
+      served.requestHeaders.push(request.headers);
+      if (request.url === "/bomb.js") {
+        response.writeHead(200, { "content-type": "text/javascript", "content-encoding": "gzip", "content-length": String(bomb.length) });
+        response.end(bomb);
+      } else if (request.url === "/endless.js") {
+        response.writeHead(200, { "content-type": "text/javascript" });
+        const chunk = Buffer.alloc(64 * 1024, 0x20);
+        const more = (): void => {
+          while (!response.destroyed && response.write(chunk)) served.endlessBytes += chunk.length;
+          if (!response.destroyed) {
+            served.endlessBytes += chunk.length;
+            response.once("drain", more);
+          }
+        };
+        response.on("close", () => {
+          served.endlessClosed = true;
+        });
+        more();
+      } else if (request.url === "/announced.js") {
+        response.writeHead(200, { "content-type": "text/javascript", "content-length": String(MAX_ANSWER_BYTES + 1) });
+        response.write(Buffer.alloc(1024, 0x20));
+      } else if (request.url === "/ok.js") {
+        response.writeHead(200, { "content-type": "text/javascript", "content-encoding": "gzip", "set-cookie": "sid=1" });
+        response.end(gzipSync("window.fromOutside = 41 + 1;"));
+      } else {
+        response.writeHead(404).end();
+      }
+    });
+    await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", () => resolve()));
+    servicePort = (service.address() as AddressInfo).port;
+  });
+  afterAll(() => {
+    service.closeAllConnections();
+    service.close();
+  });
+  const local = (path: string): string => `https://127.0.0.1:${servicePort}${path}`;
+  const get = { method: "GET", headers: { cookie: "a=b", "Accept-Encoding": "zstd" }, body: undefined, timeoutMs: 20_000 };
+
+  it("finding 1: a gzip bomb (1 MB that inflates to 1 GB) is refused as too large, stopped early, and memory stays bounded", async () => {
+    const fetchOutside = nodeOutboundFetch({ ca: certificate.cert });
+    const before = process.memoryUsage().rss;
+    let peak = before;
+    const sampler = setInterval(() => {
+      peak = Math.max(peak, process.memoryUsage().rss);
+    }, 5);
+    try {
+      const answer = await fetchOutside(local("/bomb.js"), get);
+      expect(answer.tooLarge).toBe(true);
+      expect(answer.body).toBeUndefined();
+    } finally {
+      clearInterval(sampler);
+    }
+    // Playwright's fetch buffered the whole inflated body (996 MB RSS for a 407 KB bomb); the stream stops past 50 MB.
+    expect(peak - before).toBeLessThan(300 * 1024 * 1024);
+  }, 60_000);
+
+  it("finding 1: an endless answer without content-length is refused as too large once it passes 50 MB, and the connection is closed", async () => {
+    served.endlessBytes = 0;
+    served.endlessClosed = false;
+    const answer = await nodeOutboundFetch({ ca: certificate.cert })(local("/endless.js"), get);
+    expect(answer.tooLarge).toBe(true);
+    await expect.poll(() => served.endlessClosed, { timeout: 5000 }).toBe(true);
+    // The server got no further than the cap plus what the sockets buffer.
+    expect(served.endlessBytes).toBeGreaterThan(MAX_ANSWER_BYTES);
+    expect(served.endlessBytes).toBeLessThan(MAX_ANSWER_BYTES + 16 * 1024 * 1024);
+  }, 60_000);
+
+  it("finding 1: an announced length over 50 MB is refused before the body is read; a normal gzip answer is decoded; no cookie or foreign encoding is asked for", async () => {
+    const fetchOutside = nodeOutboundFetch({ ca: certificate.cert });
+    const started = Date.now();
+    const announced = await fetchOutside(local("/announced.js"), get);
+    expect(announced.tooLarge).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5000);
+    served.requestHeaders.length = 0;
+    const ok = await fetchOutside(local("/ok.js"), get);
+    expect(ok.body?.toString()).toBe("window.fromOutside = 41 + 1;");
+    expect(pageHeaders(ok.headers)).not.toHaveProperty("set-cookie");
+    expect(pageHeaders(ok.headers)).not.toHaveProperty("content-encoding");
+    expect(served.requestHeaders[0]?.cookie).toBeUndefined();
+    expect(served.requestHeaders[0]?.["accept-encoding"]).toBe("gzip, deflate, br");
+    // Without the test's trust of the certificate, the same server is refused.
+    await expect(nodeOutboundFetch()(local("/ok.js"), get)).rejects.toThrow();
+  }, 30_000);
+
+  it("finding 1: in a check, the bomb and the endless answer are listed as failed (too large) and a normal outside script runs", async () => {
+    const real = nodeOutboundFetch({ ca: certificate.cert });
+    const outbound: OutboundFetch = (url, init) => real(url.replace("https://cdn.example.org", `https://127.0.0.1:${servicePort}`), init);
+    const dir = app({ "app.js": 'throw new Error("outside " + window.fromOutside);' }, ["bomb.js", "endless.js", "ok.js"].map((name) => `<script src="https://cdn.example.org/${name}"></script>`).join(""));
+    const report = await finished(dir, [], false, { fence: PUBLIC_DNS, outbound });
+    expect([...report.failed].sort((x, y) => x.address.localeCompare(y.address))).toEqual([
+      { address: "https://cdn.example.org/bomb.js", reason: TOO_LARGE },
+      { address: "https://cdn.example.org/endless.js", reason: TOO_LARGE },
+    ]);
+    expect(report.errors.map((e) => e.message)).toEqual(["Error: outside 42"]);
+  }, 60_000);
+
+  it("finding 1: behind a session's proxy (local runs only) the fetch tunnels through it", async () => {
+    const tunnels: string[] = [];
+    const proxy = createServer();
+    proxy.on("connect", (request, client, head) => {
+      tunnels.push(request.url ?? "");
+      const [host, port] = (request.url ?? "").split(":");
+      const upstream = tcpConnect(Number(port), host ?? "127.0.0.1", () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        upstream.write(head);
+        upstream.pipe(client);
+        client.pipe(upstream);
+      });
+      upstream.on("error", () => client.destroy());
+      client.on("error", () => upstream.destroy());
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const port = (proxy.address() as AddressInfo).port;
+      const answer = await nodeOutboundFetch({ proxy: `http://127.0.0.1:${port}` })(local("/ok.js"), get);
+      expect(answer.body?.toString()).toBe("window.fromOutside = 41 + 1;");
+      expect(tunnels).toEqual([`127.0.0.1:${servicePort}`]);
+    } finally {
+      proxy.closeAllConnections();
+      proxy.close();
+    }
+  }, 30_000);
+
+  /** A stand-in outside WebSocket: opens after 10 ms unless `opens` is false, records what it was sent and its closes. */
+  function standInSocket(options: { opens: boolean; answer?: string }): { open: (url: string) => OutboundSocket; sent: unknown[]; closes: number[] } {
+    const record = { sent: [] as unknown[], closes: [] as number[] };
+    const open = (): OutboundSocket => {
+      const socket: OutboundSocket = {
+        binaryType: "blob",
+        readyState: 0,
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send: (data) => {
+          record.sent.push(data);
+          if (options.answer !== undefined) setTimeout(() => socket.onmessage?.({ data: options.answer }), 10);
+        },
+        close: (code) => {
+          record.closes.push(code ?? 1005);
+        },
+      };
+      if (options.opens) setTimeout(() => socket.onopen?.({}), 10);
+      return socket;
+    };
+    return { open, ...record };
+  }
+  const LIMITS = { message: 1000, waiting: 2000, total: 10_000 };
+  const socketApp = (onOpen: string): string =>
+    app({ "app.js": `const ws = new WebSocket("wss://echo.example.org/"); ws.onopen = () => { ${onOpen} }; ws.onclose = (e) => { throw new Error("closed " + e.code); };` });
+
+  it("finding 3: the limits are 1 MB per message, 1 MB waiting and 50 MB relayed per WebSocket", () => {
+    expect(MAX_SOCKET_MESSAGE_BYTES).toBe(1024 * 1024);
+    expect(MAX_SOCKET_WAITING_BYTES).toBe(1024 * 1024);
+    expect(MAX_SOCKET_TOTAL_BYTES).toBe(50 * 1024 * 1024);
+  });
+
+  it("finding 3: a single message over the limit, from the page or from outside, closes the bridge with 1009", async () => {
+    const fromPage = standInSocket({ opens: true });
+    const report = await finished(socketApp('setTimeout(() => ws.send("x".repeat(1500)), 50);'), [{ do: "wait", ms: 500 }], false, { fence: PUBLIC_DNS, openWebSocket: fromPage.open, socketLimits: LIMITS });
+    expect(report.errors.map((e) => e.message)).toEqual(["Error: closed 1009"]);
+    expect(fromPage.sent).toEqual([]);
+    expect(fromPage.closes).toEqual([1000]);
+    expect(report.failed).toEqual([{ address: "wss://echo.example.org/", reason: "too large for the check (a WebSocket over its limit)" }]);
+
+    const fromOutside = standInSocket({ opens: true, answer: "y".repeat(1500) });
+    const second = await finished(socketApp('setTimeout(() => ws.send("hi"), 50);'), [{ do: "wait", ms: 500 }], false, { fence: PUBLIC_DNS, openWebSocket: fromOutside.open, socketLimits: LIMITS });
+    expect(second.errors.map((e) => e.message)).toEqual(["Error: closed 1009"]);
+    expect(fromOutside.sent).toEqual(["hi"]);
+    expect(fromOutside.closes).toEqual([1000]);
+  }, 60_000);
+
+  it("finding 3: messages waiting for a socket that never opens are held only up to the limit, then the bridge closes with 1009", async () => {
+    const never = standInSocket({ opens: false });
+    const report = await finished(socketApp('for (let i = 0; i < 3; i++) ws.send("z".repeat(900));'), [{ do: "wait", ms: 500 }], false, { fence: PUBLIC_DNS, openWebSocket: never.open, socketLimits: LIMITS });
+    expect(report.errors.map((e) => e.message)).toEqual(["Error: closed 1009"]);
+    expect(never.sent).toEqual([]);
+    expect(never.closes).toEqual([1000]);
+  }, 30_000);
+
+  it("finding 3: an outside WebSocket still open when the check ends is closed with it", async () => {
+    const open = standInSocket({ opens: true });
+    const report = await finished(socketApp('ws.send("hello");'), [{ do: "wait", ms: 300 }], false, { fence: PUBLIC_DNS, openWebSocket: open.open });
+    expect(report.errors).toEqual([]);
+    expect(open.sent).toEqual(["hello"]);
+    expect(open.closes).toEqual([1000]);
+  }, 30_000);
+
+  it("finding 4: after a time-out, the next check starts only once the late browser is closed, and waits for it no longer than the limit", async () => {
+    expect(CLOSE_WAIT_MS).toBe(10_000);
+    const events: string[] = [];
+    let calls = 0;
+    const late = new PageChecks(app({}), () => undefined, {
+      fence: PUBLIC_DNS,
+      timeoutMs: 6000,
+      launch: async (options) => {
+        calls += 1;
+        const call = calls;
+        events.push(`launch ${call}`);
+        if (call === 1) await new Promise((resolve) => setTimeout(resolve, 7000));
+        const browser = await chromium.launch(options);
+        browser.on("disconnected", () => events.push(`closed ${call}`));
+        return browser;
+      },
+    });
+    const [first, second] = await Promise.all([late.call({}), late.call({ view_only: true })]);
+    expect(first.content[0]).toEqual({ type: "text", text: PAGE_CHECK_TOO_LONG });
+    expect(second.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("Page check of the app") });
+    expect(events.slice(0, 3)).toEqual(["launch 1", "closed 1", "launch 2"]);
+
+    // A launch that never ends: the next check waits only `closeWaitMs`, then runs.
+    const waits: number[] = [];
+    let launches = 0;
+    const stuck = new PageChecks(app({}), () => undefined, {
+      fence: PUBLIC_DNS,
+      timeoutMs: 6000,
+      closeWaitMs: 500,
+      launch: (options) => {
+        launches += 1;
+        waits.push(Date.now());
+        return launches === 1 ? new Promise<Browser>(() => undefined) : chromium.launch(options);
+      },
+    });
+    const [stopped, next] = await Promise.all([stuck.call({}), stuck.call({})]);
+    expect(stopped.content[0]).toEqual({ type: "text", text: PAGE_CHECK_TOO_LONG });
+    expect(next.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("Page check of the app") });
+    const gap = (waits[1] ?? 0) - (waits[0] ?? 0);
+    expect(gap).toBeGreaterThanOrEqual(6400);
+    expect(gap).toBeLessThan(9000);
+  }, 90_000);
 });

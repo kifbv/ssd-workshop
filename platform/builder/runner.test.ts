@@ -522,6 +522,19 @@ describe("criterion 5: the build's tokens and their cost are added to the partic
     expect(t.records.writes.filter((write) => write.method === "addUsage")).toHaveLength(1);
   });
 
+  it("adds the tokens spent even when the run throws before its end (3.37 try 3)", async () => {
+    const t = await setup([]);
+    t.deps.agent = {
+      run: (run) => {
+        run.onTokens(TOKENS);
+        throw new Error("the agent fell over");
+      },
+    };
+    await runBuild(jobFor(t), t.deps).catch(() => undefined);
+    expect(t.records.usage.get("p-1")?.costUsd).toBe(0.6963);
+    expect(t.records.writes.filter((write) => write.method === "addUsage")).toHaveLength(1);
+  });
+
   it("adds the tokens of a failed run too", async () => {
     const t = await setup([{ tokens: TOKENS }, { fail: true }]);
     await runBuild(jobFor(t), t.deps);

@@ -190,12 +190,22 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 - **Nothing around the routing (try 2):** a worker's WebSocket and WebRTC's TURN over TCP connect without passing
   Playwright's routing. Chromium is launched with a dead proxy (`socks5://127.0.0.1:9`, bypass `<-loopback>`), so any
   connection the routing does not answer goes nowhere. `route.fetch()` uses that proxy too, so allowed requests are
-  fetched by a separate Playwright request context in Node (one per check, `ignoreHTTPSErrors: false`; only behind the
-  task's own web proxy is it true, as the proxy's certificate is the task's). Cookie, authorization, host and proxy
-  headers are not sent out; set-cookie and encoding headers are not passed back. Allowed WebSockets are bridged through
-  Node's `WebSocket` after the fence's check, never through Playwright's `connectToServer()`.
-- **Answer size (try 2):** an outside answer over 50 MB (`content-length` first, then the real length) is not handed to
-  Chromium; the request is listed as failed "too large for the check (over 50 MB)".
+  fetched from Node: since try 3 by one streaming `node:https` request per answer (`nodeOutboundFetch`, no keep-alive,
+  no cookie jar, certificates checked; only behind a session's web proxy, local eval runs, does it tunnel through that
+  proxy with Node's `proxyEnv` and accept its re-signed certificates; no new dependency). Cookie, authorization, host,
+  proxy and accept-encoding headers are not sent out (it asks for "gzip, deflate, br" only, and refuses any other
+  encoding); set-cookie and encoding headers are not passed back. Allowed WebSockets are bridged through Node's
+  `WebSocket` after the fence's check, never through Playwright's `connectToServer()`.
+- **Answer size (try 2, corrected in try 3):** an outside answer over 50 MB is not handed to Chromium; the request is
+  listed as failed "too large for the check (over 50 MB)". Try 2 checked the size after Playwright's `fetch` had already
+  buffered and decompressed the whole body (both reviewers: a 407 KB gzip answer reached 996 MB RSS, so about 2 MB would
+  kill the 4 GB task). Since try 3 an announced `content-length` over 50 MB is refused unread, and the bytes on the wire
+  AND the bytes after decoding (zlib streams for gzip, deflate and br) are counted as they arrive: the request is torn
+  down the moment either passes 50 MB (tested on a local HTTPS server: a 1 MB gzip bomb of 1 GB, an endless answer).
+- **WebSockets (try 3):** one bridged socket carries messages of at most 1 MB either way, holds at most 1 MB of the
+  page's messages while the outside end opens, and relays at most 50 MB in all; past any of them both ends close (the
+  page's with 1009) and it is listed as failed. Outside ends still open when a check ends are closed with it, and
+  outside fetches still running are aborted.
 - **Left open (accepted under answer 2):** DNS rebinding between the fence's lookup and the fetch's own (a name whose
   answer changes within the same second could reach a private address once). What protects the task is https/wss only
   plus certificate checks: its own services (metadata, credentials, the Bedrock proxy) speak plain HTTP or cannot show a
@@ -204,12 +214,16 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   UTC over running Chromium as a separate user). The page may use the task's internet
   access for up to 30 s. Chromium gets an empty profile, an environment of `PATH` and `HOME` only, WebRTC without UDP
   (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`), Prerender off, service workers blocked, downloads off,
-  and new tabs are closed at once (the fence still judges their requests).
+  and new tabs are closed at once (the fence still judges their requests). Usage (try 3): the build's tokens are now
+  charged in a `finally`, so a run that throws still charges what it spent; a runner killed outright (out of memory,
+  a stopped task) still charges nothing, as before 3.37: recording usage as the agent goes is left open.
 - **Limits:** 12 checks per build (a 13th answers "This build has used its 12 page checks; carry on with what you know.",
   `isError`), 30 s per check with the launch included (the browser is closed when time runs out; answer "The page check
   took longer than 30 s and was stopped ..."); a check that cannot start Chromium answers that and counts too. The MCP
-  server's own call timeout is 13 x 30 s, since checks run one at a time inside `PageChecks.call` (try 2) and a call may
-  wait for the ones before it. The tool's annotations are `openWorldHint` only (`readOnlyHint` removed: the page's
+  server's own call timeout is 13 x (30 + 10) s, since checks run one at a time inside `PageChecks.call` (try 2) and a
+  call may wait for the ones before it. After a check that ran out of time, the next waits until that check's browser
+  is closed (one whose launch finished late included), but never more than 10 s (`CLOSE_WAIT_MS`, try 3), so two
+  Chromiums never run at once unless a close hangs. The tool's annotations are `openWorldHint` only (`readOnlyHint` removed: the page's
   actions can reach outside services).
 - **Log (counts only):** the `writing` line gains `pageChecks` (checks that ran, stopped ones included), `pageCheckErrors`
   (the error count of each finished check, in order), `pageChecksRefused` and `pageChecksStopped`. The check itself never

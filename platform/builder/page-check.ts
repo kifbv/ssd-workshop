@@ -10,20 +10,26 @@
  * does not exist (`DEAD_PROXY`, loopback included), so a connection that skips Playwright's routing (a worker's
  * WebSocket, WebRTC's TURN over TCP: found by try 1's security review) has nowhere to go. Every request it makes is
  * routed: the app's own origin answered by the stand-in, anything else asked of the fence (./page-fence.ts: https on the
- * public internet) and, when allowed, fetched from Node (`OutboundFetch`: redirects off, each one checked, answers over
- * MAX_ANSWER_BYTES refused, certificates checked) and handed to the page. Allowed WebSockets are bridged the same way,
- * through Node's own WebSocket. Chromium gets an empty profile (no cookie, key or token), an environment of PATH and
- * a home folder only, WebRTC without UDP, service workers blocked, and new tabs are closed. Checks run one at a time. It runs as the task's user
+ * public internet) and, when allowed, fetched from Node (`nodeOutboundFetch`: a streaming `node:https` request, redirects
+ * off, each one checked, wire and decoded bytes counted and the request torn down past MAX_ANSWER_BYTES, certificates
+ * checked) and handed to the page. Allowed WebSockets are bridged the same way, through Node's own WebSocket, with
+ * per-socket limits (1009), and closed with the check. Chromium gets an empty profile (no cookie, key or token), an environment of PATH and
+ * a home folder only, WebRTC without UDP, service workers blocked, and new tabs are closed. Checks run one at a time
+ * (the next waits up to CLOSE_WAIT_MS for a stopped check's browser to close). It runs as the task's user
  * (`node` in the image) with `chromiumSandbox: false` (Fargate allows no sandbox: accepted risk). A check stops after
  * PAGE_CHECK_TIMEOUT_MS, launch included, and a build gets at most MAX_PAGE_CHECKS.
  *
  * Nothing here logs: the runner records only how many checks ran and how many errors each found (`PageCheckLog`).
  */
 import { existsSync, readFileSync } from "node:fs";
+import type { ClientRequest, IncomingHttpHeaders, IncomingMessage } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest, type AgentOptions } from "node:https";
+import type { Transform } from "node:stream";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
-import { chromium, request as playwrightRequest, type APIRequestContext, type Browser, type BrowserContext, type LaunchOptions, type Locator, type Page, type Request } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type LaunchOptions, type Locator, type Page, type Request } from "playwright-core";
 import { z } from "zod";
 import { readAppFolder, type AppFile } from "../api/build/check.js";
 import { withPlatformDataClient } from "../api/deploy/deploy.js";
@@ -77,6 +83,14 @@ export interface PageCheckReport {
 }
 
 /** What the runner may log about one call: never page text, addresses, typed values or pictures. */
+/** A WebSocket message (either way) larger than this closes the bridge with 1009 (try 3). */
+export const MAX_SOCKET_MESSAGE_BYTES = 1024 * 1024;
+/** The messages a page sends before the outside socket opens are held up to this many bytes, then the bridge closes (1009). */
+export const MAX_SOCKET_WAITING_BYTES = 1024 * 1024;
+/** One bridged WebSocket relays at most this many bytes, both ways together, then closes (1009). */
+export const MAX_SOCKET_TOTAL_BYTES = MAX_ANSWER_BYTES;
+/** After a check that ran out of time, the next waits at most this long for its browser to finish closing (try 3). */
+export const CLOSE_WAIT_MS = 10_000;
 export type PageCheckLog = { outcome: "done"; errors: number } | { outcome: "timeout" } | { outcome: "refused" } | { outcome: "error" };
 
 /** Errors one report counts (uncaught, console, failed and blocked requests); actions not done are not errors. */
@@ -92,7 +106,10 @@ export interface OutboundAnswer {
 }
 
 /** Fetches one outside address for the page, from Node, never following a redirect. */
-export type OutboundFetch = (url: string, init: { method: string; headers: Record<string, string>; body: Buffer | undefined; timeoutMs: number }) => Promise<OutboundAnswer>;
+export type OutboundFetch = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: Buffer | undefined; timeoutMs: number; signal?: AbortSignal },
+) => Promise<OutboundAnswer>;
 
 /** What the WebSocket bridge needs of an outside socket (Node's own WebSocket by default). */
 export interface OutboundSocket {
@@ -113,10 +130,14 @@ export interface PageCheckDeps {
   fence?: FenceOptions;
   /** Local runs behind a session's HTTPS proxy only (the eval): Node's outside fetches go through it. Never in the builder task. */
   proxy?: string;
-  /** Fetches allowed outside addresses (default: Playwright's request context from Node, `outboundFetch`). */
+  /** Fetches allowed outside addresses (default: a streaming `node:https` request, `nodeOutboundFetch`). */
   outbound?: OutboundFetch;
   /** Opens an allowed outside WebSocket (default: Node's own WebSocket). */
   openWebSocket?: (url: string) => OutboundSocket;
+  /** Tests only: smaller WebSocket limits (default: the MAX_SOCKET_* constants). */
+  socketLimits?: { message: number; waiting: number; total: number };
+  /** Tests only: how long the next check waits for a stopped check's browser to close (default: CLOSE_WAIT_MS). */
+  closeWaitMs?: number;
   /** The platform's current workshop-data.js (default: platformDataClient()). */
   dataClient?: Uint8Array;
   timeoutMs?: number;
@@ -151,16 +172,18 @@ export function launchOptions(timeoutMs: number): LaunchOptions {
 }
 
 /**
- * The options of the Node-side request context that fetches outside addresses: certificates are checked, except behind a
- * session's proxy (local runs only), which re-signs HTTPS with its own authority.
+ * The Node-side agent that fetches outside addresses: certificates are checked, except behind a session's proxy (local
+ * runs only), which re-signs HTTPS with its own authority. No keep-alive, no cookie jar (Node keeps none).
  */
-export function outboundContextOptions(proxy: string | undefined): Parameters<typeof playwrightRequest.newContext>[0] {
-  return proxy === undefined ? { ignoreHTTPSErrors: false } : { ignoreHTTPSErrors: true, proxy: { server: proxy } };
+export function outboundAgentOptions(proxy: string | undefined): AgentOptions {
+  return proxy === undefined
+    ? { keepAlive: false, rejectUnauthorized: true }
+    : ({ keepAlive: false, rejectUnauthorized: false, proxyEnv: { HTTPS_PROXY: proxy } } as AgentOptions);
 }
 
 /** Request headers the page's request is fetched with: never a cookie, nor the ones the fetch sets itself. */
 export function outboundHeaders(headers: Record<string, string>): Record<string, string> {
-  const dropped = new Set(["cookie", "cookie2", "host", "content-length", "connection", "proxy-authorization", "authorization", "transfer-encoding"]);
+  const dropped = new Set(["cookie", "cookie2", "host", "content-length", "connection", "proxy-authorization", "authorization", "transfer-encoding", "accept-encoding"]);
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !dropped.has(name.toLowerCase())));
 }
 
@@ -170,33 +193,105 @@ export function pageHeaders(headers: Record<string, string>): Record<string, str
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !dropped.has(name.toLowerCase())));
 }
 
-/** Reads an answer's body unless its announced length, or then its real length, is over `max` (the body is then dropped). */
-export async function readCapped(response: { headers(): Record<string, string>; body(): Promise<Buffer> }, max: number = MAX_ANSWER_BYTES): Promise<Buffer | undefined> {
-  const announced = Number(response.headers()["content-length"]);
-  if (Number.isFinite(announced) && announced > max) return undefined;
-  const body = await response.body();
-  return body.length > max ? undefined : body;
+/** The encodings the outside fetch asks for and decodes itself (counting the decoded bytes too). */
+const ACCEPTED_ENCODINGS = "gzip, deflate, br";
+
+function decoderFor(encoding: string): Transform | undefined | "unknown" {
+  if (encoding === "" || encoding === "identity") return undefined;
+  if (encoding === "gzip" || encoding === "x-gzip") return createGunzip();
+  if (encoding === "deflate") return createInflate();
+  if (encoding === "br") return createBrotliDecompress();
+  return "unknown";
 }
 
-/** The default OutboundFetch: one Playwright request context from Node (no browser, no cookie jar shared with it). */
-export function outboundFetch(context: APIRequestContext): OutboundFetch {
-  return async (url, init) => {
-    const response = await context.fetch(url, {
-      method: init.method,
-      headers: outboundHeaders(init.headers),
-      ...(init.body === undefined || init.body.length === 0 ? {} : { data: init.body }),
-      maxRedirects: 0,
-      failOnStatusCode: false,
-      timeout: init.timeoutMs,
+const headerRecord = (headers: IncomingHttpHeaders): Record<string, string> =>
+  Object.fromEntries(Object.entries(headers).flatMap(([name, value]) => (value === undefined ? [] : [[name, Array.isArray(value) ? value.join(", ") : value]])));
+
+/**
+ * The default OutboundFetch (try 3, both reviewers' memory finding): one streaming `node:https` request per answer, never
+ * following a redirect. An answer whose announced length is over `maxBytes` is refused unread; otherwise the bytes on
+ * the wire AND the bytes after decoding (gzip, deflate, br, by zlib streams) are counted as they arrive, and the request
+ * is torn down the moment either passes `maxBytes`, so a gzip bomb or an endless answer never sits in memory.
+ * `ca` is for tests only (trust of a local certificate).
+ */
+export function nodeOutboundFetch(options: { proxy?: string; ca?: string; maxBytes?: number } = {}): OutboundFetch {
+  const maxBytes = options.maxBytes ?? MAX_ANSWER_BYTES;
+  const agentOptions = { ...outboundAgentOptions(options.proxy), ...(options.ca === undefined ? {} : { ca: options.ca }) };
+  return (url, init) =>
+    new Promise<OutboundAnswer>((resolve, reject) => {
+      const agent = new HttpsAgent(agentOptions);
+      let settled = false;
+      let request: ClientRequest | undefined;
+      let response: IncomingMessage | undefined;
+      let decoder: Transform | undefined;
+      const finish = (outcome: { answer: OutboundAnswer } | { error: Error }): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        init.signal?.removeEventListener("abort", onAbort);
+        decoder?.destroy();
+        response?.destroy();
+        request?.destroy();
+        agent.destroy();
+        if ("answer" in outcome) resolve(outcome.answer);
+        else reject(outcome.error);
+      };
+      const timer = setTimeout(() => finish({ error: new Error("no answer in time") }), init.timeoutMs);
+      const onAbort = (): void => finish({ error: new Error("the check ended") });
+      if (init.signal?.aborted) return onAbort();
+      init.signal?.addEventListener("abort", onAbort, { once: true });
+      // The page's own accept-encoding is replaced: only encodings the check decodes (and counts) are asked for.
+      const headers = { ...outboundHeaders(init.headers), "accept-encoding": ACCEPTED_ENCODINGS };
+      try {
+        request = httpsRequest(url, { method: init.method, headers, agent });
+      } catch (error) {
+        return finish({ error: error instanceof Error ? error : new Error("the request could not be made") });
+      }
+      request.on("error", (error) => finish({ error }));
+      request.on("response", (answer) => {
+        response = answer;
+        const status = answer.statusCode ?? 502;
+        const answerHeaders = headerRecord(answer.headers);
+        const base = { status, location: answerHeaders.location, headers: answerHeaders };
+        const tooLarge = (): void => finish({ answer: { ...base, tooLarge: true } });
+        // A redirect's own body is never handed on (the fence checks its location first).
+        if (status >= 300 && status < 400 && base.location !== undefined) return finish({ answer: { ...base, body: Buffer.alloc(0) } });
+        const announced = Number(answerHeaders["content-length"]);
+        if (Number.isFinite(announced) && announced > maxBytes) return tooLarge();
+        const chosen = decoderFor((answerHeaders["content-encoding"] ?? "").trim().toLowerCase());
+        if (chosen === "unknown") return finish({ error: new Error("an answer encoding the check does not read") });
+        decoder = chosen;
+        const chunks: Buffer[] = [];
+        let wire = 0;
+        let decoded = 0;
+        const keep = (chunk: Buffer): void => {
+          decoded += chunk.length;
+          if (decoded > maxBytes) return tooLarge();
+          chunks.push(chunk);
+        };
+        const done = (): void => finish({ answer: { ...base, body: Buffer.concat(chunks) } });
+        if (decoder !== undefined) {
+          decoder.on("data", (chunk: Buffer) => keep(chunk));
+          decoder.on("end", done);
+          decoder.on("error", (error) => finish({ error }));
+        }
+        answer.on("data", (chunk: Buffer) => {
+          if (settled) return;
+          wire += chunk.length;
+          if (wire > maxBytes) return tooLarge();
+          if (decoder === undefined) keep(chunk);
+          else decoder.write(chunk);
+        });
+        answer.on("end", () => {
+          if (decoder === undefined) done();
+          else decoder.end();
+        });
+        answer.on("error", (error) => finish({ error }));
+        answer.on("aborted", () => finish({ error: new Error("the answer was cut off") }));
+      });
+      if (init.body !== undefined && init.body.length > 0) request.end(init.body);
+      else request.end();
     });
-    try {
-      const headers = response.headers();
-      const body = await readCapped(response);
-      return { status: response.status(), location: headers.location, headers, ...(body === undefined ? { tooLarge: true as const } : { body }) };
-    } finally {
-      await response.dispose().catch(() => undefined);
-    }
-  };
 }
 
 /** Node's own WebSocket (Node 22), certificates checked, no redirects (WebSockets never follow one). */
@@ -323,9 +418,27 @@ async function watch(context: BrowserContext, page: Page, report: PageCheckRepor
  * only when Chromium does not start.
  */
 export async function checkPage(workspace: string, actions: readonly PageAction[], viewOnly: boolean, deps: PageCheckDeps = {}): Promise<PageCheckReport | undefined> {
+  return await startPageCheck(workspace, actions, viewOnly, deps).result;
+}
+
+/** A started check: its answer, and when everything it opened is closed (later than the answer after a time-out). */
+export interface StartedPageCheck {
+  result: Promise<PageCheckReport | undefined>;
+  /** Resolves once the browser is closed, even one whose launch finished after the time ran out; never rejects. */
+  closed: Promise<void>;
+}
+
+const byteSize = (data: unknown): number =>
+  typeof data === "string" ? Buffer.byteLength(data) : data instanceof ArrayBuffer ? data.byteLength : ArrayBuffer.isView(data) ? data.byteLength : 0;
+
+export function startPageCheck(workspace: string, actions: readonly PageAction[], viewOnly: boolean, deps: PageCheckDeps = {}): StartedPageCheck {
   const timeoutMs = deps.timeoutMs ?? PAGE_CHECK_TIMEOUT_MS;
+  const socketLimits = deps.socketLimits ?? { message: MAX_SOCKET_MESSAGE_BYTES, waiting: MAX_SOCKET_WAITING_BYTES, total: MAX_SOCKET_TOTAL_BYTES };
   let browser: Browser | undefined;
-  let disposeOutbound: () => Promise<void> = () => Promise.resolve();
+  // Ends every outside fetch still running when the check ends, and every bridged WebSocket's outside end.
+  const outboundStop = new AbortController();
+  /** How to close each bridged WebSocket's outside end still open. */
+  const upstreams = new Set<() => void>();
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeUp = new Promise<undefined>((resolve) => {
@@ -348,13 +461,7 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
       // Chromium fetches nothing itself (every answer comes from Node), and never ignores a certificate.
       ignoreHTTPSErrors: false,
     });
-    let outbound = deps.outbound;
-    if (outbound === undefined) {
-      const requests = await playwrightRequest.newContext(outboundContextOptions(deps.proxy));
-      disposeOutbound = () => requests.dispose().catch(() => undefined);
-      outbound = outboundFetch(requests);
-    }
-    const fetchOutside = outbound;
+    const fetchOutside = deps.outbound ?? nodeOutboundFetch(deps.proxy === undefined ? {} : { proxy: deps.proxy });
     const openWebSocket = deps.openWebSocket ?? nodeWebSocket;
     // Every request of every page and frame passes the fence first; the app's own origin is answered by the page's
     // routes below (registered later on the page, so they come first) and never reaches the network.
@@ -373,7 +480,7 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
         try {
           const headers = request.headers();
           const body = request.postDataBuffer() ?? undefined;
-          const result = await fetchThroughFence(request.url(), request.method(), (url, method) => fetchOutside(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, timeoutMs }), deps.fence);
+          const result = await fetchThroughFence(request.url(), request.method(), (url, method) => fetchOutside(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, timeoutMs, signal: outboundStop.signal }), deps.fence);
           if ("answer" in result) {
             const answer = result.answer;
             if (answer.body === undefined) {
@@ -403,6 +510,10 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
         await socket.close({ code: 1008, reason: "refused by the check" }).catch(() => undefined);
         return;
       }
+      if (stopped) {
+        await socket.close({ code: 1001, reason: "the check ended" }).catch(() => undefined);
+        return;
+      }
       let upstream: OutboundSocket;
       try {
         upstream = openWebSocket(socket.url());
@@ -413,27 +524,73 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
       }
       upstream.binaryType = "arraybuffer";
       const waiting: (string | Buffer)[] = [];
+      let waitingBytes = 0;
+      let relayed = 0;
       let opened = false;
+      let ended = false;
+      let upstreamClosed = false;
+      const closeUpstream = (): void => {
+        upstreams.delete(closeUpstream);
+        if (upstreamClosed) return;
+        upstreamClosed = true;
+        try {
+          upstream.close(1000);
+        } catch {
+          // Already closed.
+        }
+      };
+      upstreams.add(closeUpstream);
+      // Over a limit (try 3): both ends close, the page's with 1009 ("message too big"), and it is listed as failed.
+      const tooBig = (): void => {
+        if (ended) return;
+        ended = true;
+        waiting.length = 0;
+        report.failed.push({ address: addressOf(socket.url()), reason: "too large for the check (a WebSocket over its limit)" });
+        closeUpstream();
+        void socket.close({ code: 1009, reason: "too large for the check" }).catch(() => undefined);
+      };
+      const counted = (data: unknown): boolean => {
+        const size = byteSize(data);
+        relayed += size;
+        if (size > socketLimits.message || relayed > socketLimits.total) {
+          tooBig();
+          return false;
+        }
+        return true;
+      };
       upstream.onopen = () => {
         opened = true;
+        if (ended) return;
+        waitingBytes = 0;
         for (const message of waiting.splice(0)) upstream.send(message);
       };
       upstream.onmessage = (event) => {
         const data = event.data;
+        if (ended || !counted(data)) return;
         socket.send(typeof data === "string" ? data : Buffer.from(data as ArrayBuffer));
       };
       upstream.onerror = () => {
-        if (!opened) report.failed.push({ address: addressOf(socket.url()), reason: "failed (the WebSocket did not connect)" });
+        if (!opened && !ended) report.failed.push({ address: addressOf(socket.url()), reason: "failed (the WebSocket did not connect)" });
       };
       upstream.onclose = (event) => {
+        upstreams.delete(closeUpstream);
+        upstreamClosed = true;
+        if (ended) return;
+        ended = true;
         const code = event.code === 1000 || (event.code >= 3000 && event.code <= 4999) ? event.code : 1011;
         void socket.close({ code, reason: cut(event.reason, 100) }).catch(() => undefined);
       };
       socket.onMessage((message) => {
-        if (opened) upstream.send(message);
-        else waiting.push(message);
+        if (ended || !counted(message)) return;
+        if (opened) return upstream.send(message);
+        waitingBytes += byteSize(message);
+        if (waitingBytes > socketLimits.waiting) return tooBig();
+        waiting.push(message);
       });
-      socket.onClose(() => upstream.close());
+      socket.onClose(() => {
+        ended = true;
+        closeUpstream();
+      });
     });
     const page = await context.newPage();
     context.on("page", (other) => {
@@ -469,19 +626,24 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
     return report;
   };
   const running = run();
-  // Closed in every case: at once when it is open, and when its launch finishes when the time ran out before.
+  // Closed in every case: at once when it is open, and when its launch finishes when the time ran out before. Outside
+  // fetches still running are aborted and every outside WebSocket is closed (try 3), so nothing outlives the check.
   const closeBrowser = async (): Promise<void> => {
+    outboundStop.abort();
+    for (const closeUpstream of [...upstreams]) closeUpstream();
     await browser?.close().catch(() => undefined);
-    await disposeOutbound();
   };
-  void running.then(closeBrowser, closeBrowser);
-  try {
-    return await Promise.race([running, timeUp]);
-  } finally {
-    clearTimeout(timer);
-    stopped = true;
-    await closeBrowser();
-  }
+  const closed = running.then(closeBrowser, closeBrowser);
+  const result = (async () => {
+    try {
+      return await Promise.race([running, timeUp]);
+    } finally {
+      clearTimeout(timer);
+      stopped = true;
+      await closeBrowser();
+    }
+  })();
+  return { result, closed };
 }
 
 const list = <T>(title: string, items: readonly T[], line: (item: T) => string): string[] => {
@@ -540,14 +702,26 @@ export class PageChecks {
       done = resolve;
     });
     let report: PageCheckReport | undefined;
+    let started: StartedPageCheck | undefined;
     try {
       await before;
-      report = await checkPage(this.workspace, parsed.input.actions, parsed.input.viewOnly, this.deps);
+      started = startPageCheck(this.workspace, parsed.input.actions, parsed.input.viewOnly, this.deps);
+      report = await started.result;
     } catch {
       this.onCheck({ outcome: "error" });
       return textAnswer(PAGE_CHECK_FAILED, true);
     } finally {
-      done();
+      // The next check starts only once this one's browser is closed (a launch that finished after the time ran out
+      // included, try 3), but never waits longer than CLOSE_WAIT_MS for it.
+      const closeWait = this.deps.closeWaitMs ?? CLOSE_WAIT_MS;
+      let waitTimer: ReturnType<typeof setTimeout> | undefined;
+      const waited = new Promise<void>((resolve) => {
+        waitTimer = setTimeout(resolve, closeWait);
+      });
+      void Promise.race([started?.closed ?? Promise.resolve(), waited]).then(() => {
+        clearTimeout(waitTimer);
+        done();
+      });
     }
     if (report === undefined) {
       this.onCheck({ outcome: "timeout" });
@@ -591,7 +765,7 @@ export function pageCheckServer(checks: PageChecks): McpSdkServerConfigWithInsta
     version: "1.0.0",
     alwaysLoad: true,
     // Above the time a call may wait for the checks before it (one at a time) plus its own, so the check answers first.
-    timeout: (MAX_PAGE_CHECKS + 1) * PAGE_CHECK_TIMEOUT_MS,
+    timeout: (MAX_PAGE_CHECKS + 1) * (PAGE_CHECK_TIMEOUT_MS + CLOSE_WAIT_MS),
     tools: [
       tool(
         PAGE_CHECK_TOOL_NAME,
