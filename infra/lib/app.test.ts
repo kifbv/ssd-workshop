@@ -193,7 +193,7 @@ import {
   WAF_EMAIL_AUTH_BODY,
   WAF_EMAIL_AUTH_BODY_KEY,
   WAF_EMAIL_AUTH_RULE_NAME,
-  WAF_EMAIL_PATH_SEGMENT,
+  WAF_EMAIL_PATH_REGEX,
   WAF_EMAIL_RATE_BODY,
   WAF_EMAIL_RATE_BODY_KEY,
   WAF_EMAIL_RATE_LIMIT,
@@ -4277,10 +4277,7 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
             Statements: [
               { ByteMatchStatement: { FieldToMatch: { Method: {} }, PositionalConstraint: "EXACTLY", SearchString: "POST", TextTransformations: [{ Priority: 0, Type: "NONE" }] } },
               {
-                ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "STARTS_WITH", SearchString: "/api/apps/", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
-              },
-              {
-                ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "CONTAINS", SearchString: "/email", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+                RegexMatchStatement: { FieldToMatch: { UriPath: {} }, RegexString: "^/api/apps/[A-Za-z0-9-]{3,20}/email$", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
               },
               {
                 NotStatement: {
@@ -4309,10 +4306,7 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
                 Statements: [
                   { ByteMatchStatement: { FieldToMatch: { Method: {} }, PositionalConstraint: "EXACTLY", SearchString: "POST", TextTransformations: [{ Priority: 0, Type: "NONE" }] } },
                   {
-                    ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "STARTS_WITH", SearchString: "/api/apps/", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
-                  },
-                  {
-                    ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: "CONTAINS", SearchString: "/email", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
+                    RegexMatchStatement: { FieldToMatch: { UriPath: {} }, RegexString: "^/api/apps/[A-Za-z0-9-]{3,20}/email$", TextTransformations: [{ Priority: 0, Type: "URL_DECODE" }, { Priority: 1, Type: "NORMALIZE_PATH" }] },
                   },
                 ],
               },
@@ -4328,7 +4322,28 @@ describe("WAF web ACL on the distribution (ticket 3.13 criterion 1)", () => {
     expect(WAF_EMAIL_RATE_LIMIT).toBe(100);
     expect(WAF_EMAIL_RATE_LIMIT).toBeLessThan(500);
     expect(WAF_EMAIL_RATE_METHOD).toBe("POST");
-    expect(WAF_EMAIL_PATH_SEGMENT).toBe("/email");
+    // Try 3: the email route's path only, not visitors' server-code calls or an app whose nickname starts with "email".
+    // WAF's regex is PCRE; this pattern means the same in JavaScript. Paths are given as they are after URL_DECODE and
+    // NORMALIZE_PATH (`/api//apps/ada-42/./email` becomes `/api/apps/ada-42/email` before the match).
+    const emailPath = new RegExp(WAF_EMAIL_PATH_REGEX);
+    for (const path of ["/api/apps/ada-42/email", "/api/apps/Ada/email", "/api/apps/email-fan/email"]) expect(emailPath.test(path), path).toBe(true);
+    for (const path of [
+      "/api/apps/x/server/emails",
+      "/api/apps/ada-42/server/email",
+      "/api/apps/email-fan/data/x",
+      "/api/apps/email-fan/server/",
+      "/api/apps/email-fan/media/a",
+      "/api/apps/ada-42/data/email",
+      "/api/apps/ada-42/emails",
+      "/api/apps/ab/email",
+      "/api/apps/ada-42/email/x",
+    ]) {
+      expect(emailPath.test(path), path).toBe(false);
+    }
+    // Every WAF statement that names the email route uses this regex, never a byte match on "/email".
+    const aclText = JSON.stringify(acl()[2].Properties);
+    expect(aclText).not.toContain('"SearchString":"/email"');
+    expect(aclText.split('"RegexString":').length - 1).toBe(2);
     expect(WAF_EMAIL_RATE_LIMIT / WAF_RATE_WINDOW_SECONDS).toBeLessThan(APP_EMAIL_THROTTLE.rateLimit / 3);
     expect(JSON.parse(WAF_EMAIL_RATE_BODY)).toEqual({ message: "Too many emails from this address. Please wait a few minutes and try again." });
     // The same answer as the email route's own 401.

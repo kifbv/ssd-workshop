@@ -356,7 +356,12 @@ describe("the agent's settings (criterion 2)", () => {
     // The example sends only when the caller is the app's editor (server calls are public: no open email form).
     const example = agents.slice(agents.indexOf('request.path === "/remind"'), agents.indexOf("workshop.email.send({ to: "));
     expect(example).toContain("if (!request.editor)");
-    expect(example).toContain("status: 403");
+    expect(example).toContain("status: 401");
+    // Try 3: the workshop's rule is "401 (never 403)" (CloudFront turns a 403 into the 404 page), here too.
+    expect(example).not.toContain("403");
+    for (const text of [agents, SERVER_GUIDANCE]) expect(text.replace(/`/g, ""), "editor-only refusal").toContain("request.editor is true (else answer 401)");
+    expect(SERVER_GUIDANCE).not.toMatch(/else 403/);
+    expect(agents).not.toMatch(/else answer 403/);
   });
 
   it("ticket 3.25 try 2: both AGENTS.md and the guidance say workshop-data.js is index.html's first script, as the template has it and the deploy check requires", () => {

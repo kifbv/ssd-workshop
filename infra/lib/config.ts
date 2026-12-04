@@ -1011,19 +1011,23 @@ export const WAF_SERVER_PATH_SEGMENT = "/server";
 export const WAF_SERVER_RATE_BODY_KEY = "too-many-server-requests";
 export const WAF_SERVER_RATE_BODY = JSON.stringify({ message: "Too many requests to this app's server from this address. Please wait a few minutes and try again." });
 /**
- * Ticket 3.34 try 2: per address, at most WAF_EMAIL_RATE_LIMIT `POST`s to apps' email route (`/api/apps/<nickname>/email`,
- * matched as a path starting with `/api/apps/` that contains `/email`, after the media rules' transformations) in
- * WAF_RATE_WINDOW_SECONDS (priority 8), then 429 with its own body: the route's throttle (5/s, burst 10) is shared by
+ * Ticket 3.34 try 2: per address, at most WAF_EMAIL_RATE_LIMIT `POST`s to apps' email route (`/api/apps/<nickname>/email`)
+ * in WAF_RATE_WINDOW_SECONDS (priority 8), then 429 with its own body: the route's throttle (5/s, burst 10) is shared by
  * every app, so one address must not be able to hold it at 429 (100 per 5 minutes is 0.33/s: filling it takes at least
  * 3 addresses; the limit must stay below 500). Before it (priority 7), WAF_EMAIL_AUTH_RULE_NAME answers a `POST` there
- * without `Authorization: Bearer ...` (any case) with the route's own 401, a junk filter as for media writes. A data key
- * or nickname starting with `email` is matched too (harmless: the server key's wrapper always sends a Bearer, and 100 per
- * 5 minutes per address). Two more rules on the existing web ACL ($2 a month).
+ * without `Authorization: Bearer ...` (any case) with the route's own 401, a junk filter as for media writes. Two more
+ * rules on the existing web ACL ($2 a month).
+ * Try 3: both match the path with WAF_EMAIL_PATH_REGEX (an inline `RegexMatchStatement`, after the media rules'
+ * transformations), the email route only: try 2's `STARTS_WITH /api/apps/` + `CONTAINS /email` also caught visitors'
+ * server-code calls (`/api/apps/x/server/emails`) and every route of an app whose nickname starts with `email`, which
+ * got a 401 without CORS. An inline regex needs no RegexPatternSet (the deploy role's `WafManageWorkshopAcl` holds
+ * only web ACL actions) and costs fewer WCU than the two byte matches it replaces.
  */
 export const WAF_EMAIL_RATE_RULE_NAME = `${PREFIX}-email-rate`;
 export const WAF_EMAIL_RATE_LIMIT = 100;
 export const WAF_EMAIL_RATE_METHOD = "POST";
-export const WAF_EMAIL_PATH_SEGMENT = "/email";
+/** The email route's path exactly (nicknames are `[A-Za-z0-9-]{3,20}`, platform/api/settings.ts NICKNAME_PATTERN). */
+export const WAF_EMAIL_PATH_REGEX = "^/api/apps/[A-Za-z0-9-]{3,20}/email$";
 export const WAF_EMAIL_RATE_BODY_KEY = "too-many-emails";
 export const WAF_EMAIL_RATE_BODY = JSON.stringify({ message: "Too many emails from this address. Please wait a few minutes and try again." });
 export const WAF_EMAIL_AUTH_RULE_NAME = `${PREFIX}-email-auth`;

@@ -83,7 +83,7 @@ import {
   WAF_EMAIL_AUTH_BODY,
   WAF_EMAIL_AUTH_BODY_KEY,
   WAF_EMAIL_AUTH_RULE_NAME,
-  WAF_EMAIL_PATH_SEGMENT,
+  WAF_EMAIL_PATH_REGEX,
   WAF_EMAIL_RATE_BODY,
   WAF_EMAIL_RATE_BODY_KEY,
   WAF_EMAIL_RATE_LIMIT,
@@ -654,21 +654,9 @@ export class EdgeStack extends Stack {
                 {
                   byteMatchStatement: { fieldToMatch: { method: {} }, positionalConstraint: "EXACTLY", searchString: WAF_EMAIL_RATE_METHOD, textTransformations: [{ priority: 0, type: "NONE" }] },
                 },
+                // Try 3: the email route's path exactly (not `/server/emails`, not a nickname starting with `email`).
                 {
-                  byteMatchStatement: {
-                    fieldToMatch: { uriPath: {} },
-                    positionalConstraint: "STARTS_WITH",
-                    searchString: WAF_MEDIA_API_PREFIX,
-                    textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS,
-                  },
-                },
-                {
-                  byteMatchStatement: {
-                    fieldToMatch: { uriPath: {} },
-                    positionalConstraint: "CONTAINS",
-                    searchString: WAF_EMAIL_PATH_SEGMENT,
-                    textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS,
-                  },
+                  regexMatchStatement: { fieldToMatch: { uriPath: {} }, regexString: WAF_EMAIL_PATH_REGEX, textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS },
                 },
                 {
                   notStatement: {
@@ -704,21 +692,9 @@ export class EdgeStack extends Stack {
                     {
                       byteMatchStatement: { fieldToMatch: { method: {} }, positionalConstraint: "EXACTLY", searchString: WAF_EMAIL_RATE_METHOD, textTransformations: [{ priority: 0, type: "NONE" }] },
                     },
+                    // Try 3: the email route's path exactly (not `/server/emails`, not a nickname starting with `email`).
                     {
-                      byteMatchStatement: {
-                        fieldToMatch: { uriPath: {} },
-                        positionalConstraint: "STARTS_WITH",
-                        searchString: WAF_MEDIA_API_PREFIX,
-                        textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS,
-                      },
-                    },
-                    {
-                      byteMatchStatement: {
-                        fieldToMatch: { uriPath: {} },
-                        positionalConstraint: "CONTAINS",
-                        searchString: WAF_EMAIL_PATH_SEGMENT,
-                        textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS,
-                      },
+                      regexMatchStatement: { fieldToMatch: { uriPath: {} }, regexString: WAF_EMAIL_PATH_REGEX, textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS },
                     },
                   ],
                 },

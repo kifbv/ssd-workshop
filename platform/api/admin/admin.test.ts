@@ -4,7 +4,7 @@ import type { HttpRequest } from "../http.js";
 import { SESSION_COOKIE } from "../session/session.js";
 import type { Role } from "../types.js";
 import { FakeSettingsTable } from "../workshop/fakes.js";
-import { parseEmailDomains, PUBLIC_WEBMAIL_DOMAINS } from "../workshop/settings.js";
+import { isPublicWebmailDomain, parseEmailDomains, PUBLIC_WEBMAIL_DOMAINS } from "../workshop/settings.js";
 import {
   ADMIN_ROUTES,
   BAD_SETTINGS_MESSAGE,
@@ -368,6 +368,34 @@ describe("the company's email domains (ticket 3.34)", () => {
     }
     expect(parseEmailDomains(["gmail.com"])).toEqual({ ok: false, reason: "webmail" });
     expect(parseEmailDomains(["localhost"])).toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("ticket 3.34 try 3: WHEN a domain is a country domain of a wildcard webmail family or one of the added services THEN it is refused; a company domain that only contains the name is allowed", () => {
+    for (const domain of [
+      "hotmail.fr",
+      "outlook.de",
+      "yahoo.co.uk",
+      "live.fr",
+      "gmx.co.uk",
+      "yahoo.com.br",
+      "mail.yahoo.co.uk",
+      "t-online.de",
+      "posteo.de",
+      "freenet.de",
+      "msn.com",
+      "mail.com",
+      "zoho.com",
+      "tutanota.com",
+      "ymail.com",
+    ]) {
+      expect(isPublicWebmailDomain(domain), domain).toBe(true);
+      expect(parseEmailDomains([domain]), domain).toEqual({ ok: false, reason: "webmail" });
+    }
+    // `<name>.<sld>.<cctld>` only with sld co, com, net or org: a company's own domain named after a service stays allowed.
+    for (const domain of ["gmx.mycorp.com", "notgmail.com", "yahoo.mycorp.de", "outlook.company.example", "gmail.com.mycorp.de", "hotmailer.fr"]) {
+      expect(isPublicWebmailDomain(domain), domain).toBe(false);
+      expect(parseEmailDomains([domain]), domain).toEqual({ ok: true, domains: [domain] });
+    }
   });
 
   it("WHEN a participant or facilitator sets them THEN 404 and nothing changes; without a session 401", async () => {

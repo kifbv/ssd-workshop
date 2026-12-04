@@ -185,23 +185,32 @@ const EMAIL_DOMAIN_PATTERN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9
 
 /**
  * Ticket 3.34 try 2: public webmail domains, refused as company domains (anyone can have an address there, so naming
- * one would open apps' emails to the world). `gmx.*` and `yandex.*` stand for every country domain of those services;
- * a subdomain of any of them is refused too.
+ * one would open apps' emails to the world); a subdomain of any of them is refused too. An entry `<name>.*` (try 3)
+ * stands for every country domain of that service: `<name>.<tld>` (gmx.de, hotmail.fr) or `<name>.<sld>.<cctld>` where
+ * `<sld>` is one of WEBMAIL_SECOND_LEVEL (yahoo.co.uk, yahoo.com.br), so a company's own `gmx.mycorp.com` stays allowed.
  */
 export const PUBLIC_WEBMAIL_DOMAINS = [
   "gmail.com",
   "googlemail.com",
-  "outlook.com",
-  "hotmail.com",
-  "live.com",
-  "yahoo.com",
+  "outlook.*",
+  "hotmail.*",
+  "live.*",
+  "msn.com",
+  "yahoo.*",
+  "ymail.com",
   "icloud.com",
   "me.com",
   "aol.com",
   "proton.me",
   "protonmail.com",
+  "tutanota.com",
+  "zoho.com",
+  "mail.com",
   "gmx.*",
   "web.de",
+  "t-online.de",
+  "posteo.de",
+  "freenet.de",
   "yandex.*",
   "mail.ru",
   "orange.fr",
@@ -210,15 +219,19 @@ export const PUBLIC_WEBMAIL_DOMAINS = [
   "laposte.net",
 ] as const;
 
+/** The second-level labels a `<name>.*` entry accepts before a country domain (yahoo.co.uk, yahoo.com.br). */
+const WEBMAIL_SECOND_LEVEL: readonly string[] = ["co", "com", "net", "org"];
+
 /** True when the domain (lower-case) is, or is under, a public webmail domain. */
 export function isPublicWebmailDomain(domain: string): boolean {
   const labels = domain.split(".");
   return PUBLIC_WEBMAIL_DOMAINS.some((entry) => {
     if (entry.endsWith(".*")) {
-      // `gmx.*`: a domain whose last labels are `gmx.<tld>` or `gmx.<sld>.<tld>` (gmx.de, gmx.net, gmx.co.uk, mail.gmx.de).
       const name = entry.slice(0, -2);
       const at = labels.lastIndexOf(name);
-      return at >= 0 && labels.length - at >= 2 && labels.length - at <= 3;
+      if (at < 0) return false;
+      const after = labels.length - at - 1;
+      return after === 1 || (after === 2 && WEBMAIL_SECOND_LEVEL.includes(labels[at + 1] ?? ""));
     }
     return domain === entry || domain.endsWith(`.${entry}`);
   });

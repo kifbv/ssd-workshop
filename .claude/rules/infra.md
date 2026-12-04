@@ -410,3 +410,8 @@ paths:
   every shared-throttle route gets (a Bearer junk filter with the route's own 401 body, and a per-address rate rule below
   a third of the throttle; 3.34 try 2's `ssd-workshop-email-auth` / `-email-rate`): anyone can call it with a made-up
   key. Lambda functions outside a VPC share AWS's outgoing addresses, so size the limit for several apps behind one.
+- A WAF rule for ONE route under `/api/apps/<nick>/...` matches that route's path exactly (an inline `RegexMatchStatement`,
+  `^/api/apps/[A-Za-z0-9-]{3,20}/email$`, after `URL_DECODE` + `NORMALIZE_PATH`), never `STARTS_WITH` + `CONTAINS "/email"`:
+  that also caught `/api/apps/x/server/emails` and every route of an app named `email...` (3.34 try 3). The inline regex
+  needs only `wafv2:UpdateWebACL` (a RegexPatternSet is another resource the deploy role cannot make) and costs fewer
+  WCU than two byte matches; the synth test runs the regex on paths that must and must not match.

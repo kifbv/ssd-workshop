@@ -412,14 +412,14 @@ shell and no package manager. You cannot run or preview the app, so check your w
      counts once). It throws with a `message` when refused (the daily limit, sending stopped after bounces or spam
      reports, server code switched off): answer `{ status: 502, body: { message } }` and let the page show it.
      Anyone can call the server code, so an email whose recipients or text come from a visitor is for only the app's
-     editor: send it only when `request.editor` is `true` (else answer 403), or anyone could send their own text to
+     editor: send it only when `request.editor` is `true` (else answer 401), or anyone could send their own text to
      colleagues in the workshop's name. A scheduled or automatic email uses fixed recipients from the app's own data
      (saved by the editor), never an address a visitor typed.
 
      ```js
      export async function handle(request, workshop) {
        if (request.method === "POST" && request.path === "/remind") {
-         if (!request.editor) return { status: 403, body: { message: "Only the app's builder can send reminders." } };
+         if (!request.editor) return { status: 401, body: { message: "Only the app's builder can send reminders." } };
          const { to, note } = JSON.parse(request.body || "{}");
          await workshop.email.send({ to: to, subject: "Reminder: team lunch", text: "Hello,\n\n" + String(note || "") });
          return { body: { message: "Sent." } };
