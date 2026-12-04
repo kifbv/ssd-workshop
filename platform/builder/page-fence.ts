@@ -10,9 +10,11 @@
  * must have a dot, must not end in a local or reserved name (BLOCKED_NAME_ENDINGS, as for WebFetch) and every address it
  * resolves to here must be public.
  *
- * What is left (documented in docs/decisions.md, 3.37): the DNS answer checked here and the one Chromium uses are two
- * lookups, so a name whose answer changes between them (DNS rebinding with a very short TTL) could still reach a private
- * address for that one request; a name that does not resolve here is let through, since Chromium then fails on it as well.
+ * A name that does not resolve here is refused. What is left (docs/decisions.md, 3.37): the DNS answer checked here and
+ * the one the Node-side fetch uses are two lookups, so a name whose answer changes between them (DNS rebinding) could
+ * point one request at a private address. What protects the task then is that only https and wss go out, with
+ * certificates checked (`ignoreHTTPSErrors: false`): the task's own services (the Bedrock proxy, the metadata and
+ * credentials endpoints) speak plain HTTP and hold no certificate for the page's name, so the TLS handshake fails.
  */
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
@@ -27,6 +29,7 @@ export const FENCE_REASONS = {
   name: "refused by the check: a local, internal or reserved name",
   resolvesLocal: "refused by the check: its name leads to a local or private address",
   port: "refused by the check: a port used by the builder itself",
+  noAddress: "refused by the check: the address does not resolve",
 } as const;
 
 /** IPv4 ranges that are not the public internet (RFC 6890 and friends). */
@@ -107,9 +110,10 @@ export async function fenceRequest(address: string, options: FenceOptions = {}):
   try {
     addresses = await (options.resolve ?? resolveAll)(host);
   } catch {
-    // Not resolvable here: Chromium's own lookup fails too, so nothing is reached.
-    return { allow: true };
+    // Not resolvable here: refused (try 2, finding F2), never let through on another resolver's say.
+    return refuse(FENCE_REASONS.noAddress);
   }
+  if (addresses.length === 0) return refuse(FENCE_REASONS.noAddress);
   return addresses.every(isPublicAddress) ? { allow: true } : refuse(FENCE_REASONS.resolvesLocal);
 }
 

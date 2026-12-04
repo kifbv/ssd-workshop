@@ -63,11 +63,12 @@ describe("the page check's network fence (ticket 3.37)", () => {
     expect((await fenceRequest("https://creds.example.org/", { resolve: metadata })).allow).toBe(false);
   });
 
-  it("lets Chromium fail by itself when the name does not resolve here (nothing is reached either way)", async () => {
+  it("refuses a name that does not resolve here, or resolves to nothing (try 2, finding F2)", async () => {
     const none = async (): Promise<string[]> => {
       throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
     };
-    expect(await fenceRequest("https://no-such-host.example.org/", { resolve: none })).toEqual(allow);
+    expect(await fenceRequest("https://no-such-host.example.org/", { resolve: none })).toEqual({ allow: false, reason: "refused by the check: the address does not resolve" });
+    expect(await fenceRequest("https://empty.example.org/", { resolve: async () => [] })).toEqual({ allow: false, reason: "refused by the check: the address does not resolve" });
   });
 
   it("refuses the Bedrock proxy's port on any host, and gives a short reason without the address", async () => {

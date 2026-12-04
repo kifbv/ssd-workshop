@@ -6,9 +6,14 @@
  * builder asks for (click, type, hover, press, scroll, wait) at 375 px, then answers with uncaught errors (message and
  * file:line), console errors, failed and blocked requests (address and reason) and screenshots at 375 and 1280 px.
  *
- * Security (phase 3e, Franck's answer 2): every request leaves only through the fence (./page-fence.ts: https on the
- * public internet), WebSockets too; Chromium gets an empty profile (no cookie, key or token), an environment of PATH and
- * a home folder only, WebRTC without UDP, service workers blocked, and new tabs are closed. It runs as the task's user
+ * Security (phase 3e, Franck's answer 2): Chromium itself reaches no network at all: it is launched with a proxy that
+ * does not exist (`DEAD_PROXY`, loopback included), so a connection that skips Playwright's routing (a worker's
+ * WebSocket, WebRTC's TURN over TCP: found by try 1's security review) has nowhere to go. Every request it makes is
+ * routed: the app's own origin answered by the stand-in, anything else asked of the fence (./page-fence.ts: https on the
+ * public internet) and, when allowed, fetched from Node (`OutboundFetch`: redirects off, each one checked, answers over
+ * MAX_ANSWER_BYTES refused, certificates checked) and handed to the page. Allowed WebSockets are bridged the same way,
+ * through Node's own WebSocket. Chromium gets an empty profile (no cookie, key or token), an environment of PATH and
+ * a home folder only, WebRTC without UDP, service workers blocked, and new tabs are closed. Checks run one at a time. It runs as the task's user
  * (`node` in the image) with `chromiumSandbox: false` (Fargate allows no sandbox: accepted risk). A check stops after
  * PAGE_CHECK_TIMEOUT_MS, launch included, and a build gets at most MAX_PAGE_CHECKS.
  *
@@ -18,7 +23,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
-import { chromium, type Browser, type BrowserContext, type Locator, type Page, type Request } from "playwright-core";
+import { chromium, request as playwrightRequest, type APIRequestContext, type Browser, type BrowserContext, type LaunchOptions, type Locator, type Page, type Request } from "playwright-core";
 import { z } from "zod";
 import { readAppFolder, type AppFile } from "../api/build/check.js";
 import { withPlatformDataClient } from "../api/deploy/deploy.js";
@@ -31,6 +36,11 @@ import { routeWorkshop, type StandInWorkshop } from "./workshop-stand-in.js";
 export const MAX_PAGE_CHECKS = 12;
 /** A check stops after this long, Chromium's launch included (the brief). */
 export const PAGE_CHECK_TIMEOUT_MS = 30_000;
+/** An outside answer larger than this is not handed to the page (listed as failed): 50 MB. */
+export const MAX_ANSWER_BYTES = 50 * 1024 * 1024;
+/** Chromium's only proxy: nothing listens on port 9 (discard), and loopback is not bypassed (`<-loopback>`). */
+export const DEAD_PROXY = { server: "socks5://127.0.0.1:9", bypass: "<-loopback>" } as const;
+export const TOO_LARGE = `too large for the check (over ${MAX_ANSWER_BYTES / 1024 / 1024} MB)`;
 export const PHONE_VIEWPORT = { width: 375, height: 740 } as const;
 export const DESKTOP_VIEWPORT = { width: 1280, height: 800 } as const;
 /** Each list in the answer shows at most this many entries (and says how many more there were). */
@@ -72,13 +82,41 @@ export type PageCheckLog = { outcome: "done"; errors: number } | { outcome: "tim
 /** Errors one report counts (uncaught, console, failed and blocked requests); actions not done are not errors. */
 export const errorCount = (report: PageCheckReport): number => report.errors.length + report.consoleErrors.length + report.failed.length + report.blocked.length;
 
+/** One outside answer as the page check fetched it (redirects not followed); `body` is absent for TOO_LARGE ones. */
+export interface OutboundAnswer {
+  status: number;
+  location: string | undefined;
+  headers: Record<string, string>;
+  body?: Buffer;
+  tooLarge?: true;
+}
+
+/** Fetches one outside address for the page, from Node, never following a redirect. */
+export type OutboundFetch = (url: string, init: { method: string; headers: Record<string, string>; body: Buffer | undefined; timeoutMs: number }) => Promise<OutboundAnswer>;
+
+/** What the WebSocket bridge needs of an outside socket (Node's own WebSocket by default). */
+export interface OutboundSocket {
+  binaryType: string;
+  readyState: number;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: ((event: { code: number; reason: string }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  send(data: string | Buffer): void;
+  close(code?: number, reason?: string): void;
+}
+
 export interface PageCheckDeps {
-  /** Launches Chromium (tests and the eval may pass their own launch options through it). */
-  launch?: (options: Parameters<typeof chromium.launch>[0]) => Promise<Browser>;
+  /** Launches Chromium (tests may pass their own launch through it; the options always hold DEAD_PROXY). */
+  launch?: (options: LaunchOptions) => Promise<Browser>;
   /** The fence's resolver and blocked ports (the local Bedrock proxy's). */
   fence?: FenceOptions;
-  /** Local runs behind a session's HTTPS proxy only (the eval): Chromium goes through it. Never in the builder task. */
+  /** Local runs behind a session's HTTPS proxy only (the eval): Node's outside fetches go through it. Never in the builder task. */
   proxy?: string;
+  /** Fetches allowed outside addresses (default: Playwright's request context from Node, `outboundFetch`). */
+  outbound?: OutboundFetch;
+  /** Opens an allowed outside WebSocket (default: Node's own WebSocket). */
+  openWebSocket?: (url: string) => OutboundSocket;
   /** The platform's current workshop-data.js (default: platformDataClient()). */
   dataClient?: Uint8Array;
   timeoutMs?: number;
@@ -95,6 +133,74 @@ export function platformDataClient(): Uint8Array | undefined {
   }
   return undefined;
 }
+
+/** Chromium's launch options (exported for the test that pins them). */
+export function launchOptions(timeoutMs: number): LaunchOptions {
+  return {
+    headless: true,
+    // Fargate gives Chromium no sandbox of its own (accepted risk, phase 3e answer 2); the task runs it as `node`.
+    chromiumSandbox: false,
+    timeout: timeoutMs,
+    // No credential endpoint, token or proxy variable reaches the browser.
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmpdir() },
+    // Chromium reaches nothing by itself: every request is routed and answered from Node (try 2, finding F1).
+    proxy: { ...DEAD_PROXY },
+    // No UDP outside a proxy: WebRTC cannot reach the task's network around the fence.
+    args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-features=Prerender2,NoStatePrefetch"],
+  };
+}
+
+/**
+ * The options of the Node-side request context that fetches outside addresses: certificates are checked, except behind a
+ * session's proxy (local runs only), which re-signs HTTPS with its own authority.
+ */
+export function outboundContextOptions(proxy: string | undefined): Parameters<typeof playwrightRequest.newContext>[0] {
+  return proxy === undefined ? { ignoreHTTPSErrors: false } : { ignoreHTTPSErrors: true, proxy: { server: proxy } };
+}
+
+/** Request headers the page's request is fetched with: never a cookie, nor the ones the fetch sets itself. */
+export function outboundHeaders(headers: Record<string, string>): Record<string, string> {
+  const dropped = new Set(["cookie", "cookie2", "host", "content-length", "connection", "proxy-authorization", "authorization", "transfer-encoding"]);
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !dropped.has(name.toLowerCase())));
+}
+
+/** Answer headers handed to the page: the body is already decoded and whole, and no cookie is set. */
+export function pageHeaders(headers: Record<string, string>): Record<string, string> {
+  const dropped = new Set(["content-encoding", "content-length", "transfer-encoding", "set-cookie", "set-cookie2", "connection"]);
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !dropped.has(name.toLowerCase())));
+}
+
+/** Reads an answer's body unless its announced length, or then its real length, is over `max` (the body is then dropped). */
+export async function readCapped(response: { headers(): Record<string, string>; body(): Promise<Buffer> }, max: number = MAX_ANSWER_BYTES): Promise<Buffer | undefined> {
+  const announced = Number(response.headers()["content-length"]);
+  if (Number.isFinite(announced) && announced > max) return undefined;
+  const body = await response.body();
+  return body.length > max ? undefined : body;
+}
+
+/** The default OutboundFetch: one Playwright request context from Node (no browser, no cookie jar shared with it). */
+export function outboundFetch(context: APIRequestContext): OutboundFetch {
+  return async (url, init) => {
+    const response = await context.fetch(url, {
+      method: init.method,
+      headers: outboundHeaders(init.headers),
+      ...(init.body === undefined || init.body.length === 0 ? {} : { data: init.body }),
+      maxRedirects: 0,
+      failOnStatusCode: false,
+      timeout: init.timeoutMs,
+    });
+    try {
+      const headers = response.headers();
+      const body = await readCapped(response);
+      return { status: response.status(), location: headers.location, headers, ...(body === undefined ? { tooLarge: true as const } : { body }) };
+    } finally {
+      await response.dispose().catch(() => undefined);
+    }
+  };
+}
+
+/** Node's own WebSocket (Node 22), certificates checked, no redirects (WebSockets never follow one). */
+const nodeWebSocket = (url: string): OutboundSocket => new WebSocket(url) as unknown as OutboundSocket;
 
 /** The app's files as the deployer would publish them: without server code, with the platform's workshop-data.js. */
 async function servedFiles(workspace: string, dataClient: Uint8Array | undefined): Promise<AppFile[]> {
@@ -219,6 +325,7 @@ async function watch(context: BrowserContext, page: Page, report: PageCheckRepor
 export async function checkPage(workspace: string, actions: readonly PageAction[], viewOnly: boolean, deps: PageCheckDeps = {}): Promise<PageCheckReport | undefined> {
   const timeoutMs = deps.timeoutMs ?? PAGE_CHECK_TIMEOUT_MS;
   let browser: Browser | undefined;
+  let disposeOutbound: () => Promise<void> = () => Promise.resolve();
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeUp = new Promise<undefined>((resolve) => {
@@ -229,17 +336,7 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
   });
   const run = async (): Promise<PageCheckReport> => {
     const launch = deps.launch ?? ((options) => chromium.launch(options));
-    const launched = await launch({
-      headless: true,
-      // Fargate gives Chromium no sandbox of its own (accepted risk, phase 3e answer 2); the task runs it as `node`.
-      chromiumSandbox: false,
-      timeout: timeoutMs,
-      // No credential endpoint, token or proxy variable reaches the browser.
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmpdir() },
-      // No UDP outside a proxy: WebRTC cannot reach the task's network around the fence.
-      args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-features=Prerender2,NoStatePrefetch"],
-      ...(deps.proxy === undefined ? {} : { proxy: { server: deps.proxy } }),
-    });
+    const launched = await launch(launchOptions(timeoutMs));
     browser = launched;
     if (stopped) throw new Error("stopped");
     const report: PageCheckReport = { viewOnly, actions: [], errors: [], consoleErrors: [], failed: [], blocked: [], notes: [], screenshots: [] };
@@ -248,11 +345,17 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
       viewport: { ...PHONE_VIEWPORT },
       serviceWorkers: "block",
       acceptDownloads: false,
-      // Behind a session's proxy (local runs only), HTTPS answers are re-signed by the proxy's own authority.
-      ignoreHTTPSErrors: deps.proxy !== undefined,
-      // route.fetch (below) goes out from here, through the same proxy in local runs.
-      ...(deps.proxy === undefined ? {} : { proxy: { server: deps.proxy } }),
+      // Chromium fetches nothing itself (every answer comes from Node), and never ignores a certificate.
+      ignoreHTTPSErrors: false,
     });
+    let outbound = deps.outbound;
+    if (outbound === undefined) {
+      const requests = await playwrightRequest.newContext(outboundContextOptions(deps.proxy));
+      disposeOutbound = () => requests.dispose().catch(() => undefined);
+      outbound = outboundFetch(requests);
+    }
+    const fetchOutside = outbound;
+    const openWebSocket = deps.openWebSocket ?? nodeWebSocket;
     // Every request of every page and frame passes the fence first; the app's own origin is answered by the page's
     // routes below (registered later on the page, so they come first) and never reaches the network.
     const refused = new WeakSet<Request>();
@@ -266,13 +369,20 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
           report.blocked.push({ address: addressOf(request.url()), reason: decision.reason });
           return route.abort("blockedbyclient");
         }
-        // Fetched here with redirects off, each redirect checked by the fence (Chromium would follow it unasked).
+        // Fetched from Node with redirects off, each redirect checked by the fence (Chromium would follow it unasked).
         try {
-          const result = await fetchThroughFence(request.url(), request.method(), async (url, method) => {
-            const response = await route.fetch({ url, method, maxRedirects: 0, timeout: timeoutMs });
-            return { status: response.status(), location: response.headers().location, response };
-          }, deps.fence);
-          if ("answer" in result) return await route.fulfill({ response: result.answer.response });
+          const headers = request.headers();
+          const body = request.postDataBuffer() ?? undefined;
+          const result = await fetchThroughFence(request.url(), request.method(), (url, method) => fetchOutside(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, timeoutMs }), deps.fence);
+          if ("answer" in result) {
+            const answer = result.answer;
+            if (answer.body === undefined) {
+              refused.add(request);
+              report.failed.push({ address: addressOf(request.url()), reason: TOO_LARGE });
+              return await route.abort("failed");
+            }
+            return await route.fulfill({ status: answer.status, headers: pageHeaders(answer.headers), body: answer.body });
+          }
           refused.add(request);
           report.blocked.push({ address: addressOf(result.refused), reason: result.reason });
           return await route.abort("blockedbyclient");
@@ -284,14 +394,46 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
         }
       },
     );
+    // WebSockets: an allowed one is bridged through Node's own WebSocket (never `connectToServer()`, which would let
+    // Chromium connect by itself).
     await context.routeWebSocket(/.*/, async (socket) => {
       const decision = await fenceRequest(socket.url(), deps.fence);
-      if (decision.allow) {
-        socket.connectToServer();
+      if (!decision.allow) {
+        report.blocked.push({ address: addressOf(socket.url()), reason: decision.reason });
+        await socket.close({ code: 1008, reason: "refused by the check" }).catch(() => undefined);
         return;
       }
-      report.blocked.push({ address: addressOf(socket.url()), reason: decision.reason });
-      await socket.close({ code: 1008, reason: "refused by the check" });
+      let upstream: OutboundSocket;
+      try {
+        upstream = openWebSocket(socket.url());
+      } catch {
+        report.failed.push({ address: addressOf(socket.url()), reason: "failed (the WebSocket could not be opened)" });
+        await socket.close({ code: 1011, reason: "failed" }).catch(() => undefined);
+        return;
+      }
+      upstream.binaryType = "arraybuffer";
+      const waiting: (string | Buffer)[] = [];
+      let opened = false;
+      upstream.onopen = () => {
+        opened = true;
+        for (const message of waiting.splice(0)) upstream.send(message);
+      };
+      upstream.onmessage = (event) => {
+        const data = event.data;
+        socket.send(typeof data === "string" ? data : Buffer.from(data as ArrayBuffer));
+      };
+      upstream.onerror = () => {
+        if (!opened) report.failed.push({ address: addressOf(socket.url()), reason: "failed (the WebSocket did not connect)" });
+      };
+      upstream.onclose = (event) => {
+        const code = event.code === 1000 || (event.code >= 3000 && event.code <= 4999) ? event.code : 1011;
+        void socket.close({ code, reason: cut(event.reason, 100) }).catch(() => undefined);
+      };
+      socket.onMessage((message) => {
+        if (opened) upstream.send(message);
+        else waiting.push(message);
+      });
+      socket.onClose(() => upstream.close());
     });
     const page = await context.newPage();
     context.on("page", (other) => {
@@ -328,7 +470,10 @@ export async function checkPage(workspace: string, actions: readonly PageAction[
   };
   const running = run();
   // Closed in every case: at once when it is open, and when its launch finishes when the time ran out before.
-  const closeBrowser = (): Promise<void> => browser?.close().catch(() => undefined) ?? Promise.resolve();
+  const closeBrowser = async (): Promise<void> => {
+    await browser?.close().catch(() => undefined);
+    await disposeOutbound();
+  };
   void running.then(closeBrowser, closeBrowser);
   try {
     return await Promise.race([running, timeUp]);
@@ -371,6 +516,8 @@ const textAnswer = (text: string, isError = false): ToolAnswer => ({ content: [{
  */
 export class PageChecks {
   private used = 0;
+  /** The check in progress: calls run one at a time, so never more than one Chromium at once (try 2, finding F5). */
+  private running: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly workspace: string,
@@ -387,12 +534,20 @@ export class PageChecks {
       return textAnswer(PAGE_CHECKS_SPENT, true);
     }
     this.used += 1;
+    const before = this.running;
+    let done: () => void = () => undefined;
+    this.running = new Promise<void>((resolve) => {
+      done = resolve;
+    });
     let report: PageCheckReport | undefined;
     try {
+      await before;
       report = await checkPage(this.workspace, parsed.input.actions, parsed.input.viewOnly, this.deps);
     } catch {
       this.onCheck({ outcome: "error" });
       return textAnswer(PAGE_CHECK_FAILED, true);
+    } finally {
+      done();
     }
     if (report === undefined) {
       this.onCheck({ outcome: "timeout" });
@@ -435,8 +590,8 @@ export function pageCheckServer(checks: PageChecks): McpSdkServerConfigWithInsta
     name: PAGE_CHECK_SERVER,
     version: "1.0.0",
     alwaysLoad: true,
-    // Above the check's own limit, so the check always answers first.
-    timeout: PAGE_CHECK_TIMEOUT_MS + 30_000,
+    // Above the time a call may wait for the checks before it (one at a time) plus its own, so the check answers first.
+    timeout: (MAX_PAGE_CHECKS + 1) * PAGE_CHECK_TIMEOUT_MS,
     tools: [
       tool(
         PAGE_CHECK_TOOL_NAME,
@@ -446,7 +601,7 @@ export function pageCheckServer(checks: PageChecks): McpSdkServerConfigWithInsta
           view_only: z.boolean().optional().describe("true: open the app as a visitor, without its edit link"),
         },
         (args) => checks.call(args),
-        { annotations: { readOnlyHint: true, openWorldHint: true } },
+        { annotations: { openWorldHint: true } },
       ),
     ],
   });

@@ -2,12 +2,34 @@
 // file line, failed and blocked loads, actions before the screenshots, the network fence, and the per-build limits.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { checkPage, errorCount, type PageCheckReport, MAX_PAGE_CHECKS, PAGE_CHECK_TOO_LONG, PAGE_CHECKS_SPENT, PageChecks, reportText, type PageCheckLog } from "./page-check.js";
+import {
+  checkPage,
+  DEAD_PROXY,
+  errorCount,
+  launchOptions,
+  MAX_ANSWER_BYTES,
+  MAX_PAGE_CHECKS,
+  outboundContextOptions,
+  outboundHeaders,
+  PAGE_CHECK_TIMEOUT_MS,
+  PAGE_CHECK_TOO_LONG,
+  PAGE_CHECKS_SPENT,
+  pageHeaders,
+  PageChecks,
+  readCapped,
+  reportText,
+  TOO_LARGE,
+  type OutboundFetch,
+  type OutboundSocket,
+  type PageCheckLog,
+  type PageCheckReport,
+} from "./page-check.js";
 
 const folders: string[] = [];
 afterAll(() => {
@@ -207,10 +229,25 @@ describe("check_page in Chromium (ticket 3.37)", () => {
     expect(localHits).toEqual([]);
   }, 30_000);
 
-  it("criterion 4: the browser holds no cookie or stored key, and the edit secret is the stand-in's only", async () => {
-    const dir = app({ "app.js": 'document.querySelector("#c").textContent = JSON.stringify({ cookie: (() => { try { return document.cookie; } catch (e) { return "no access"; } })() });' }, '<p id="c"></p>');
-    const report = await finished(dir, [], true, { fence: PUBLIC_DNS });
-    expect(report.errors).toEqual([]);
+  it("criterion 4: the page can neither read nor set a cookie, and an outside request is sent without one (checker 4)", async () => {
+    const seen: Record<string, string>[] = [];
+    const outbound: OutboundFetch = async (_url, init) => {
+      seen.push(init.headers);
+      return { status: 200, location: undefined, headers: { "content-type": "application/json", "access-control-allow-origin": "null", "access-control-allow-credentials": "true", "set-cookie": "sid=1" }, body: Buffer.from("{}") };
+    };
+    const dir = app({
+      "app.js": [
+        'let cookie; try { document.cookie = "a=b"; cookie = JSON.stringify(document.cookie); } catch (e) { cookie = e.name; }',
+        'fetch("https://api.example.org/data", { credentials: "include" }).then(() => { let again; try { again = JSON.stringify(document.cookie); } catch (e) { again = e.name; } throw new Error("cookie " + cookie + " then " + again); });',
+      ].join("\n"),
+    });
+    const report = await finished(dir, [], true, { fence: PUBLIC_DNS, outbound });
+    // The apps' sandbox (opaque origin) has no cookie jar at all: reading it throws.
+    expect(report.errors.map((e) => e.message)).toEqual(["(in promise) Error: cookie SecurityError then SecurityError"]);
+    expect(seen).toHaveLength(1);
+    expect(Object.keys(seen[0] ?? {}).map((name) => name.toLowerCase())).not.toContain("cookie");
+    expect(outboundHeaders({ Cookie: "a=b", authorization: "Bearer x", accept: "*/*", Host: "x" })).toEqual({ accept: "*/*" });
+    expect(pageHeaders({ "set-cookie": "a=b", "content-encoding": "gzip", "content-type": "text/plain" })).toEqual({ "content-type": "text/plain" });
   }, 30_000);
 
   it("criterion 5: a check that takes longer than its limit is stopped with a short answer, and the browser is closed", async () => {
@@ -231,6 +268,32 @@ describe("check_page in Chromium (ticket 3.37)", () => {
     const answer = await checks.call({});
     expect(answer).toEqual({ content: [{ type: "text", text: PAGE_CHECK_TOO_LONG }], isError: true });
     expect(logs).toEqual([{ outcome: "timeout" }]);
+  }, 30_000);
+
+  it("criterion 5: the limit is 30 s and counts Chromium's launch: a launch that never ends, or ends late, gets the short refusal in time (checker 1)", async () => {
+    expect(PAGE_CHECK_TIMEOUT_MS).toBe(30_000);
+    const logs: PageCheckLog[] = [];
+    const never = new PageChecks(app({}), (entry) => logs.push(entry), { fence: PUBLIC_DNS, timeoutMs: 1500, launch: () => new Promise<Browser>(() => undefined) });
+    let started = Date.now();
+    expect(await never.call({})).toEqual({ content: [{ type: "text", text: PAGE_CHECK_TOO_LONG }], isError: true });
+    expect(Date.now() - started).toBeLessThan(2500);
+    let late: Browser | undefined;
+    const slowLaunch = new PageChecks(app({}), (entry) => logs.push(entry), {
+      fence: PUBLIC_DNS,
+      timeoutMs: 1500,
+      launch: async (options) => {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        late = await chromium.launch(options);
+        return late;
+      },
+    });
+    started = Date.now();
+    expect(await slowLaunch.call({})).toEqual({ content: [{ type: "text", text: PAGE_CHECK_TOO_LONG }], isError: true });
+    expect(Date.now() - started).toBeLessThan(2500);
+    // The browser that started after the limit is closed as soon as it is up.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    expect(late?.isConnected()).toBe(false);
+    expect(logs).toEqual([{ outcome: "timeout" }, { outcome: "timeout" }]);
   }, 30_000);
 
   it("criterion 5: the 13th check of a build is refused with a short answer (a stand-in check counts the calls)", async () => {
@@ -297,4 +360,123 @@ describe("the in-process MCP server (ticket 3.37)", () => {
       await client.close();
     }
   }, 30_000);
+});
+
+describe("try 2: no connection around the routing, outside answers from Node, one check at a time", () => {
+  it("F1: launches Chromium behind a proxy that does not exist (loopback included), and checks certificates when no session proxy is given", () => {
+    const options = launchOptions(30_000);
+    expect(options.proxy).toEqual({ server: "socks5://127.0.0.1:9", bypass: "<-loopback>" });
+    expect(DEAD_PROXY).toEqual({ server: "socks5://127.0.0.1:9", bypass: "<-loopback>" });
+    expect(options.chromiumSandbox).toBe(false);
+    expect(Object.keys(options.env ?? {}).sort()).toEqual(["HOME", "PATH"]);
+    expect(outboundContextOptions(undefined)).toEqual({ ignoreHTTPSErrors: false });
+    expect(outboundContextOptions("http://proxy.local:3128")).toEqual({ ignoreHTTPSErrors: true, proxy: { server: "http://proxy.local:3128" } });
+  });
+
+  it("F1: a worker's WebSocket and a TURN-over-TCP connection from a framed outside page reach no local listener", async () => {
+    const connections: string[] = [];
+    const listen = async (name: string): Promise<{ port: number; close: () => void }> => {
+      const server = createTcpServer((socket) => {
+        connections.push(name);
+        socket.on("error", () => undefined);
+        socket.destroy();
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+      return { port: (server.address() as AddressInfo).port, close: () => server.close() };
+    };
+    const turn = await listen("turn-tcp");
+    const wss = await listen("worker-wss");
+    // The framed page comes from "outside" (no CSP of the apps), answered by the stand-in outbound fetch.
+    const framed = `<!doctype html><script>
+const pc = new RTCPeerConnection({ iceServers: [{ urls: "turn:127.0.0.1:${turn.port}?transport=tcp", username: "u", credential: "p" }], iceTransportPolicy: "relay" });
+pc.createDataChannel("x"); pc.createOffer().then((o) => pc.setLocalDescription(o));
+new Worker(URL.createObjectURL(new Blob(['new WebSocket("wss://127.0.0.1:${wss.port}/")'], { type: "text/javascript" })));
+</script>`;
+    const outbound: OutboundFetch = async () => ({ status: 200, location: undefined, headers: { "content-type": "text/html" }, body: Buffer.from(framed) });
+    try {
+      const dir = app({ "app.js": 'const f = document.createElement("iframe"); f.src = "https://frame.example.org/"; document.body.append(f);' });
+      await finished(dir, [{ do: "wait", ms: 3000 }], false, { fence: PUBLIC_DNS, outbound });
+      expect(connections).toEqual([]);
+    } finally {
+      turn.close();
+      wss.close();
+    }
+  }, 30_000);
+
+  it("F1: an allowed outside script, data call and WebSocket still work, answered from Node; a redirect to loopback is refused", async () => {
+    const asked: string[] = [];
+    const outbound: OutboundFetch = async (url) => {
+      asked.push(url);
+      if (url === "https://cdn.example.org/lib.js") return { status: 200, location: undefined, headers: { "content-type": "text/javascript" }, body: Buffer.from("window.libLoaded = true;") };
+      if (url === "https://api.example.org/moved") return { status: 302, location: `http://127.0.0.1:${localPort}/secret`, headers: {} };
+      return { status: 200, location: undefined, headers: { "content-type": "application/json", "access-control-allow-origin": "*" }, body: Buffer.from('{"temperature":17}') };
+    };
+    const opened: string[] = [];
+    const openWebSocket = (url: string): OutboundSocket => {
+      opened.push(url);
+      const socket: OutboundSocket = {
+        binaryType: "blob",
+        readyState: 0,
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send: (data) => setTimeout(() => socket.onmessage?.({ data: `echo ${String(data)}` }), 10),
+        close: () => undefined,
+      };
+      setTimeout(() => socket.onopen?.({}), 10);
+      return socket;
+    };
+    const dir = app(
+      {
+        "app.js": [
+          'fetch("https://api.example.org/weather").then((r) => r.json()).then((d) => { if (!window.libLoaded) throw new Error("no lib"); throw new Error("weather " + d.temperature); });',
+          'fetch("https://api.example.org/moved").catch(() => undefined);',
+          'const ws = new WebSocket("wss://echo.example.org/"); ws.onopen = () => ws.send("hi"); ws.onmessage = (e) => { throw new Error("socket " + e.data); };',
+        ].join("\n"),
+      },
+      '<script src="https://cdn.example.org/lib.js"></script>',
+    );
+    const report = await finished(dir, [{ do: "wait", ms: 1000 }], false, { fence: PUBLIC_DNS, outbound, openWebSocket });
+    expect(report.errors.map((e) => e.message).sort()).toEqual(["(in promise) Error: weather 17", "Error: socket echo hi"]);
+    expect(opened).toEqual(["wss://echo.example.org/"]);
+    expect(report.blocked).toEqual([{ address: `http://127.0.0.1:${localPort}/secret`, reason: expect.stringMatching(/^refused by the check: only https.*\(a redirect\)$/) }]);
+    expect(asked).not.toContain(`http://127.0.0.1:${localPort}/secret`);
+    expect(localHits).toEqual([]);
+  }, 30_000);
+
+  it("checker 2: an outside answer over 50 MB is listed as failed and never handed to the page", async () => {
+    expect(MAX_ANSWER_BYTES).toBe(50 * 1024 * 1024);
+    const outbound: OutboundFetch = async () => ({ status: 200, location: undefined, headers: { "content-type": "text/javascript" }, tooLarge: true });
+    const dir = app({}, '<script src="https://cdn.example.org/huge.js"></script>');
+    const report = await finished(dir, [], false, { fence: PUBLIC_DNS, outbound });
+    expect(report.failed).toEqual([{ address: "https://cdn.example.org/huge.js", reason: TOO_LARGE }]);
+    // The announced length is enough to refuse (the body is never read), else the real length.
+    let read = false;
+    const big = { headers: () => ({ "content-length": String(MAX_ANSWER_BYTES + 1) }), body: async () => ((read = true), Buffer.alloc(1)) };
+    expect(await readCapped(big)).toBeUndefined();
+    expect(read).toBe(false);
+    expect(await readCapped({ headers: () => ({}), body: async () => Buffer.alloc(11) }, 10)).toBeUndefined();
+    expect(await readCapped({ headers: () => ({ "content-length": "5" }), body: async () => Buffer.alloc(5) }, 10)).toHaveLength(5);
+  }, 30_000);
+
+  it("F5: calls made at the same time run one after the other, never two browsers at once", async () => {
+    let open = 0;
+    let most = 0;
+    const checks = new PageChecks(app({}), () => undefined, {
+      fence: PUBLIC_DNS,
+      launch: async (options) => {
+        const browser = await chromium.launch(options);
+        open += 1;
+        most = Math.max(most, open);
+        browser.on("disconnected", () => {
+          open -= 1;
+        });
+        return browser;
+      },
+    });
+    const answers = await Promise.all([checks.call({}), checks.call({}), checks.call({})]);
+    expect(answers.every((answer) => answer.isError === undefined)).toBe(true);
+    expect(most).toBe(1);
+  }, 60_000);
 });

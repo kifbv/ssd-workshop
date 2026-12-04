@@ -505,10 +505,14 @@ paths:
   filters: a deploy check reason a participant pastes into the chat goes through `secretValueIn` (`quotedKeyName`).
 - Fencing a page's network with Playwright (3.37's `check_page`, `platform/builder/page-fence.ts`): Chromium follows a
   redirect WITHOUT asking the route again, both after `route.fallback()`/`continue()` and after `route.fulfill()` with a
-  3xx (proved: a 302 to `http://127.0.0.1/` was fetched). Fetch allowed requests from Node (`route.fetch({ maxRedirects:
-  0 })`), check each `location` before following it, and fulfill with the final answer only. Route WebSockets too
-  (`context.routeWebSocket`), close new tabs, block service workers, and give `chromium.launch` an explicit `env`
-  (it passes all of `process.env` to the browser by default).
+  3xx (proved: a 302 to `http://127.0.0.1/` was fetched). Fetch allowed requests from Node with `maxRedirects: 0`,
+  check each `location` before following it, and fulfill with the final answer only. Routing alone is not a fence:
+  a worker's WebSocket and WebRTC's TURN-over-TCP connect without passing the route (3.37 try 2). Launch Chromium with a
+  dead proxy (`proxy: { server: "socks5://127.0.0.1:9", bypass: "<-loopback>" }`) so anything that skips the route has
+  nowhere to go. `route.fetch()` goes through that launch proxy too, so fetch from a separate `request.newContext()`
+  (`ignoreHTTPSErrors: false`), and bridge allowed WebSockets through Node's `WebSocket`, never `connectToServer()`.
+  Close new tabs, block service workers, and give `chromium.launch` an explicit `env` (it passes all of `process.env`
+  to the browser by default). Uncaught errors from inside a promise get the message prefix "(in promise) ".
 - `newContext({ serviceWorkers: "block" })` injects a script that throws "Service worker is disabled because the context is
   sandboxed" in every page under the apps' CSP sandbox: filter that exact message out of a page's errors. Take uncaught
   errors' file and line from the DevTools protocol (`Runtime.exceptionThrown`, 0-based `lineNumber`: add 1), not from

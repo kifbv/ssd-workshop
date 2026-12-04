@@ -181,21 +181,35 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, the documentation, benchmark and multicast ranges; IPv6 only
   2000::/3 minus 2001::/23, 2001:db8::/32 and 2002::/16, so ::1, mapped, NAT64, ULA and link-local are out); names need a
   dot, no local or reserved ending (WebFetch's `BLOCKED_NAME_ENDINGS`) and every address they resolve to must be public;
-  the Bedrock proxy's port is refused on any host. A name that does not resolve here is let through (Chromium fails on
-  it as well).
+  the Bedrock proxy's port is refused on any host. A name that does not resolve here, or resolves to nothing, is refused
+  ("refused by the check: the address does not resolve"; try 2).
 - **Redirects (found while building):** Chromium follows a redirect without asking Playwright's routing again, both
   after `route.fallback()` and after a fulfilled 3xx (proved in this session: a 302 to `http://127.0.0.1/` was fetched).
-  So allowed requests are fetched by Playwright from Node (`route.fetch`, `maxRedirects: 0`) and each redirect is
-  checked by the fence before it is followed (at most 5, `fetchThroughFence`); the page gets only the final answer.
+  So allowed requests are fetched from Node (`maxRedirects: 0`) and each redirect is checked by the fence before it is
+  followed (at most 5, `fetchThroughFence`); the page gets only the final answer.
+- **Nothing around the routing (try 2):** a worker's WebSocket and WebRTC's TURN over TCP connect without passing
+  Playwright's routing. Chromium is launched with a dead proxy (`socks5://127.0.0.1:9`, bypass `<-loopback>`), so any
+  connection the routing does not answer goes nowhere. `route.fetch()` uses that proxy too, so allowed requests are
+  fetched by a separate Playwright request context in Node (one per check, `ignoreHTTPSErrors: false`; only behind the
+  task's own web proxy is it true, as the proxy's certificate is the task's). Cookie, authorization, host and proxy
+  headers are not sent out; set-cookie and encoding headers are not passed back. Allowed WebSockets are bridged through
+  Node's `WebSocket` after the fence's check, never through Playwright's `connectToServer()`.
+- **Answer size (try 2):** an outside answer over 50 MB (`content-length` first, then the real length) is not handed to
+  Chromium; the request is listed as failed "too large for the check (over 50 MB)".
 - **Left open (accepted under answer 2):** DNS rebinding between the fence's lookup and the fetch's own (a name whose
-  answer changes within the same second could reach a private address once); the page may use the task's internet
+  answer changes within the same second could reach a private address once). What protects the task is https/wss only
+  plus certificate checks: its own services (metadata, credentials, the Bedrock proxy) speak plain HTTP or cannot show a
+  certificate for a public name. A Chromium exploit would run as the runner's user (`node`, `chromiumSandbox: false`),
+  so `playwright-core` must be bumped when Chromium ships a security release (F3). The page may use the task's internet
   access for up to 30 s. Chromium gets an empty profile, an environment of `PATH` and `HOME` only, WebRTC without UDP
   (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`), Prerender off, service workers blocked, downloads off,
   and new tabs are closed at once (the fence still judges their requests).
 - **Limits:** 12 checks per build (a 13th answers "This build has used its 12 page checks; carry on with what you know.",
   `isError`), 30 s per check with the launch included (the browser is closed when time runs out; answer "The page check
   took longer than 30 s and was stopped ..."); a check that cannot start Chromium answers that and counts too. The MCP
-  server's own call timeout is 60 s, above the check's.
+  server's own call timeout is 13 x 30 s, since checks run one at a time inside `PageChecks.call` (try 2) and a call may
+  wait for the ones before it. The tool's annotations are `openWorldHint` only (`readOnlyHint` removed: the page's
+  actions can reach outside services).
 - **Log (counts only):** the `writing` line gains `pageChecks` (checks that ran, stopped ones included), `pageCheckErrors`
   (the error count of each finished check, in order), `pageChecksRefused` and `pageChecksStopped`. The check itself never
   logs.
@@ -204,7 +218,8 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   "You cannot run or preview the app" is gone.
 - **Image:** Playwright's `chromium-headless-shell` (the build playwright-core 1.63.0 expects; 283 MB against 392 MB for
   the full Chromium; Debian's `chromium` package was not chosen: its version would not match playwright-core's protocol),
-  installed with `--with-deps` as root under `/ms-playwright`, run as `node` with `chromiumSandbox: false` (accepted
+  installed with `--with-deps` as root under `/ms-playwright` (`--with-deps` takes Debian's packages unpinned; Chromium
+  comes from Playwright's CDN, its build pinned through the playwright-core version), run as `node` with `chromiumSandbox: false` (accepted
   risk). `playwright-core` stays outside the bundle, like the Agent SDK. Smoke run in the deploy workflow after
   `docker build`, before the push (`platform/builder/chromium-smoke.mjs`, refuses to run as root); not in CI (CI does not
   build the image, and ECR Public rate-limits anonymous pulls).
