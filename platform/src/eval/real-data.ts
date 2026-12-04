@@ -328,7 +328,7 @@ export function globeLibraryScripts(files: readonly AppFile[]): string[] {
   const found = new Set<string>();
   for (const file of files) {
     if (file.kind !== "file" || !file.path.toLowerCase().endsWith(".html")) continue;
-    for (const tag of new TextDecoder().decode(file.bytes).matchAll(/<script\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)) {
+    for (const tag of new TextDecoder().decode(file.bytes).matchAll(/<script\b[^>]{0,2000}?\bsrc\s*=\s*["']([^"']{1,2000})["']/gi)) {
       const request = packageRequest(tag[1] ?? "");
       if (request !== undefined && (GLOBE_LIBRARIES as readonly string[]).includes(request.name)) found.add(`${request.name}@${request.version}`);
     }
