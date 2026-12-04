@@ -415,3 +415,5 @@ paths:
   that also caught `/api/apps/x/server/emails` and every route of an app named `email...` (3.34 try 3). The inline regex
   needs only `wafv2:UpdateWebACL` (a RegexPatternSet is another resource the deploy role cannot make) and costs fewer
   WCU than two byte matches; the synth test runs the regex on paths that must and must not match.
+- Some sessions have no Docker daemon at all (`/var/run/docker.sock` missing, ticket 3.37): the builder image then cannot be
+  built from the session; say so, and rely on the deploy workflow's build and smoke run (`chromium-smoke.mjs`).

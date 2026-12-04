@@ -77,7 +77,8 @@ jobs:
 
       # Ticket 2.9: the builder image, tagged with the commit and pinned by digest in the task
       # definition, so a later push to a tag cannot change what build tasks run. The build is tried
-      # three times with a growing pause, for a pull that is still refused.
+      # three times with a growing pause, for a pull that is still refused. Ticket 3.37: a smoke run
+      # starts Chromium in it as the non-root user before the push.
       - name: Build and push the builder image
         id: builder
         env:
@@ -95,6 +96,8 @@ jobs:
             echo "Attempt $attempt: docker build failed, retrying in $((attempt * 30)) seconds"
             sleep $((attempt * 30))
           done
+          # Ticket 3.37: Chromium (the page check's) starts in the image as the non-root user, without network.
+          docker run --rm --network none "$image" node /app/chromium-smoke.mjs
           docker push "$image"
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)
           if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then

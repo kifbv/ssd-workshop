@@ -505,6 +505,29 @@ paths:
   detector (three tries that relaxed `keysIn` for "- NASA_API_KEY: ..." were each reviewed unsafe; the fix after 3.34
   changed the spec's Secrets format to "- NAME (what it is for)"). The platform's own messages must pass its own
   filters: a deploy check reason a participant pastes into the chat goes through `secretValueIn` (`quotedKeyName`).
+- Fencing a page's network with Playwright (3.37's `check_page`, `platform/builder/page-fence.ts`): Chromium follows a
+  redirect WITHOUT asking the route again, both after `route.fallback()`/`continue()` and after `route.fulfill()` with a
+  3xx (proved: a 302 to `http://127.0.0.1/` was fetched). Fetch allowed requests from Node with `maxRedirects: 0`,
+  check each `location` before following it, and fulfill with the final answer only. Routing alone is not a fence:
+  a worker's WebSocket and WebRTC's TURN-over-TCP connect without passing the route (3.37 try 2). Launch Chromium with a
+  dead proxy (`proxy: { server: "socks5://127.0.0.1:9", bypass: "<-loopback>" }`) so anything that skips the route has
+  nowhere to go. `route.fetch()` goes through that launch proxy too, and Playwright's `APIRequestContext.fetch` buffers
+  and decompresses the whole body before you can check its size (a 407 KB gzip answer reached 996 MB RSS): fetch with a
+  streaming `node:https` request, count wire AND decoded bytes (zlib streams) and tear it down past the cap (3.37 try 3,
+  `nodeOutboundFetch`). Bridge allowed WebSockets through Node's `WebSocket`, never `connectToServer()`, with per-message
+  and queued-bytes limits (close 1009; Node's client `close()` takes only 1000 or 3000-4999), and close them with the check.
+  Close new tabs, block service workers, and give `chromium.launch` an explicit `env` (it passes all of `process.env`
+  to the browser by default). Uncaught errors from inside a promise get the message prefix "(in promise) ".
+- `newContext({ serviceWorkers: "block" })` injects a script that throws "Service worker is disabled because the context is
+  sandboxed" in every page under the apps' CSP sandbox: filter that exact message out of a page's errors. Take uncaught
+  errors' file and line from the DevTools protocol (`Runtime.exceptionThrown`, 0-based `lineNumber`: add 1), not from
+  Playwright's `pageerror` stack, whose line numbers are 0-based too.
+- An in-process tool for the Claude Agent SDK (`createSdkMcpServer` + `tool`, zod schema): the SDK bundles its own zod,
+  and a schema from the repository's `zod` converts fine (tested through a real MCP client over `InMemoryTransport` in
+  `page-check.test.ts`). `tools` lists built-in tools only; the MCP tool (`mcp__<server>__<tool>`) goes in
+  `allowedTools` and through the same PreToolUse hook.
+- The builder image bundles only `platform/builder`, `platform/api` and `infra/lib/config.ts` (a constants file without
+  imports): builder code must never import `platform/src/` (eval) code; share it from `platform/builder/` instead.
 - Removing a step that wrote stored data (3.39, the guardrail): keep the statuses and fields it left readable (old items
   stay in the table and the history shows them), drop it from the write types and from the writer's IAM attribute list,
   and seed such old items in tests with `FakeConversationTable.seedFlagged`/`seedDeclined`, never through the removed code.

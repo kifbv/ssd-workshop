@@ -31,9 +31,12 @@
     "@aws-sdk/client-transcribe": "^3.1176.0",
     "@aws-sdk/credential-provider-node": "^3.972.98",
     "@smithy/node-http-handler": "^4.14.2",
-    "@smithy/signature-v4": "^5.7.5"
+    "@smithy/signature-v4": "^5.7.5",
+    "playwright-core": "1.63.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "esbuild": "^0.28.2",
     "jsqr": "1.4.0",
     "mermaid": "12.3.0",

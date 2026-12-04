@@ -31,6 +31,9 @@ describe("the builder's image bundle (ticket 2.9)", () => {
   it("imports the Claude Agent SDK from beside it instead of bundling it", () => {
     const code = readFileSync(outfile, "utf8");
     expect(code).toMatch(/from "@anthropic-ai\/claude-agent-sdk"/);
+    // Ticket 3.37: playwright-core too, and the page check's data client is read from beside the bundle.
+    expect(code).toMatch(/from "playwright-core"/);
+    expect(code).toContain('new URL("./workshop-data.js", import.meta.url)');
   });
 
   it("starts, and refuses a job without BUILD_ID or BUILDER_GITHUB_TOKEN with exit code 1, naming only the variable", () => {
@@ -48,6 +51,11 @@ describe("the builder's image bundle (ticket 2.9)", () => {
     expect(dockerfile).toContain("RUN npx tsx platform/builder/bundle.ts /out/main.mjs");
     expect(dockerfile).toContain('CMD ["node", "/app/main.mjs"]');
     expect(dockerfile).toContain("USER node");
+    // Ticket 3.37: Chromium (Playwright's headless shell, matching playwright-core) and what the bundle reads beside it.
+    expect(dockerfile).toContain("COPY --from=bundle /src/node_modules/playwright-core ./node_modules/playwright-core");
+    expect(dockerfile).toContain("node node_modules/playwright-core/cli.js install --with-deps --only-shell --no-progress chromium");
+    expect(dockerfile).toContain("COPY templates/basic/workshop-data.js ./workshop-data.js");
+    expect(dockerfile).toContain("COPY infra/lib/config.ts infra/lib/config.ts");
     // No secret or token is baked into the image.
     expect(dockerfile).not.toMatch(/^\s*(ENV|ARG)\s+[A-Z_]*(TOKEN|SECRET|KEY)/m);
   });
