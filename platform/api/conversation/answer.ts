@@ -8,7 +8,7 @@
 // one reminder, the first time photos come up, not to photograph people or confidential papers. Ticket 3.23 (clarify-v7): it
 // may offer the workshop's four AI tasks (tags for a photo, fields read from a photo, a text sorted into categories, a
 // recording turned into text) as suggestions the person keeps or changes, and steers away from any other AI; business
-// cards get a version that keeps no contact details, never "type them in" (the 3.16 guardrail declines collecting them).
+// cards get a version that keeps no contact details, never "type them in" (the 3.16 guardrail declined collecting them, until ticket 3.39).
 // Ticket 3.29 (clarify-v8, phase 3d spec delta: no idea refused, cost is the only limit): it helps shape any idea (logins,
 // emails, outside services with keys, any AI, videos, server work and schedules); it may ask which outside accounts the idea
 // needs, by name only, and sends secret values to the Secrets form, never the chat; payments get the same app without

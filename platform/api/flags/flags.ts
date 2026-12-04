@@ -22,7 +22,7 @@ export function declineReply(suggestion: string | undefined): string {
 }
 
 /** A short noun phrase: no sentence punctuation, no quotes, at most 100 characters, cut at a word. */
-function suggestionPhrase(suggestion: string | undefined): string {
+export function suggestionPhrase(suggestion: string | undefined): string {
   let phrase = (suggestion ?? "")
     .replace(/[.!?;:"“”<>{}[\]]/g, " ")
     .replace(/\s+/g, " ")
