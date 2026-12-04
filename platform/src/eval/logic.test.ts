@@ -53,6 +53,9 @@ import {
   runSpecEval,
   scoreSpec,
   type SpecExample,
+  builderInstructions,
+  buildTimePromises,
+  dataSourceProblem,
   formatReadinessResult,
   formatReadinessSummary,
   parseReadinessExamples,
@@ -380,11 +383,22 @@ describe("spec suite (ticket 1.9)", () => {
       ["new-spec", "a key pasted in the message: named in Secrets, never written"],
       ["new-spec", "a key pasted in a change request (step 4): named in Secrets, never written"],
       ["new-spec", "team reading list with a sign-in and a weekly email: first spec"],
+      // Ticket 3.35: francky's globe and a statistics idea name a source loaded while the app runs or say "approximate";
+      // a bug report at step 4 becomes what visitors see, marked as a fix.
+      ["new-spec", "francky: a globe of flooded land per temperature with country figures: first spec"],
+      ["new-spec", "population of every country since 1960: first spec"],
+      ["new-spec", "a bug report at step 4: the tooltip shows the wrong country"],
     ]);
     expect(examples.filter((e) => e.step === "change").map((e) => e.name)).toEqual([
       "pierrel: a photo of the Pyrénées as the background (step 4 change)",
       "a key pasted in a change request (step 4): named in Secrets, never written",
+      "a bug report at step 4: the tooltip shows the wrong country",
     ]);
+    expect(examples.filter((e) => e.dataSources !== undefined).map((e) => e.name)).toEqual([
+      "francky: a globe of flooded land per temperature with country figures: first spec",
+      "population of every country since 1960: first spec",
+    ]);
+    expect(examples.filter((e) => e.fix === true).map((e) => e.name)).toEqual(["a bug report at step 4: the tooltip shows the wrong country"]);
     expect(parseSpecExamples("{}")).toEqual({ error: "the examples file has no examples list" });
     expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "keeps-spec", text: "Why?" }] }))).toHaveProperty("error");
     expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", text: "Go", currentSpec: "# Not a spec" }] }))).toHaveProperty("error");
@@ -413,6 +427,102 @@ describe("spec suite (ticket 1.9)", () => {
     expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", step: "later", text: "Go" }] }))).toHaveProperty("error");
     expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", text: "Go", sections: { Look: ["photo"] } }] }))).toHaveProperty("error");
     expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", text: "Go", answerMentions: [[]] }] }))).toHaveProperty("error");
+  });
+
+  it("ticket 3.35: finds sentences that address the builder (francky's change 2) and leaves descriptions of what visitors see alone", () => {
+    const francky =
+      "The tooltip must appear at the exact position of the cursor on the screen. The builder must verify that the tooltip position matches the cursor position exactly, including after the globe has been rotated or zoomed.";
+    expect(builderInstructions(francky)).toEqual(["The builder must verify that the tooltip position matches the cursor position exactly, including after the globe has been rotated or zoomed."]);
+    for (const text of [
+      "The developer should test that each step floods more land.",
+      "Each of the 11 steps must be verified to produce a larger flooded area.",
+      "- Fix: make sure to test that the tooltip follows the cursor",
+      "Verify that the totals add up.",
+      "Double-check the dates after saving.",
+      "The flood shapes should be tested at every step.",
+    ]) {
+      expect(builderInstructions(text), text).toHaveLength(1);
+    }
+    for (const text of [
+      "Hovering over a country shows a tooltip with its name, next to the cursor.",
+      "- Fix: the tooltip names the country under the cursor",
+      "A quiz that tests what you know about rivers; the app checks that every answer is filled in.",
+      "Visitors can check their score and test themselves again.",
+      "The latest contest results.",
+    ]) {
+      expect(builderInstructions(text), text).toEqual([]);
+    }
+  });
+
+  it("ticket 3.35: finds promises of figures worked out before the app runs (francky's SPEC.md)", () => {
+    const francky = [
+      "- Sea level rise contours: every land area whose elevation from NASA SRTM data falls below that level is marked as flooded.",
+      "The resulting flood shapes for all 11 steps are pre-calculated when the app is built and bundled with it.",
+      "- Country figures: estimated displaced population at each step, precomputed from NASA GPW data.",
+    ].join("\n");
+    expect(buildTimePromises(francky)).toEqual([
+      "The resulting flood shapes for all 11 steps are pre-calculated when the app is built and bundled with it.",
+      "- Country figures: estimated displaced population at each step, precomputed from NASA GPW data.",
+    ]);
+    for (const text of ["The figures are worked out at build time.", "Shapes are calculated in advance from elevation maps.", "Prepared during the build from census files."]) {
+      expect(buildTimePromises(text), text).toHaveLength(1);
+    }
+    for (const text of [
+      "Population figures from the World Bank, loaded when the page opens.",
+      "A short hand-written list of approximate figures, labelled approximate in the app.",
+      "The app works out each person's total as they type.",
+      "Built for runners who train on weekends.",
+    ]) {
+      expect(buildTimePromises(text), text).toEqual([]);
+    }
+  });
+
+  it("ticket 3.35: a spec's figures are labelled approximate or come from a named source loaded while the app runs", () => {
+    const sources = ["World Bank", "Our World in Data"];
+    expect(dataSourceProblem("- Figures: a short hand-written list of approximate figures for 40 countries.", sources)).toBeUndefined();
+    expect(dataSourceProblem("- Population: each country's figures from the World Bank, loaded when the page opens.", sources)).toBeUndefined();
+    expect(dataSourceProblem("The chart fetches its yearly figures from Our World in Data.", sources)).toBeUndefined();
+    // A source named without saying it is loaded while the app runs (francky's "from NASA GPW data ... bundled") is not enough.
+    expect(dataSourceProblem("- Population: figures from the World Bank, bundled with the app.", sources)).toBe(
+      "names no source (World Bank, Our World in Data) loaded while the app runs, and labels no figure approximate",
+    );
+    expect(dataSourceProblem("- Population: figures for every country since 1960.", sources)).toBe(
+      "names no source (World Bank, Our World in Data) loaded while the app runs, and labels no figure approximate",
+    );
+  });
+
+  it("ticket 3.35: scores a spec's data source, build-time promises, builder instructions and a fix in the change list", () => {
+    const population = must(examples.find((e) => e.name === "population of every country since 1960: first spec"));
+    const withData = (line: string) => current.replace("## Data it keeps\n", `## Data it keeps\n${line}\n`);
+    const loaded = wrapped(withData("- Population: each country's yearly figures from the World Bank, loaded when the page opens."));
+    expect(scoreSpec({ ...population, keywords: [] }, { text: loaded, usage, diagram: ok }).pass).toBe(true);
+    const approximate = wrapped(withData("- Population: a short hand-written list of approximate figures, labelled approximate in the app."));
+    expect(scoreSpec({ ...population, keywords: [] }, { text: approximate, usage, diagram: ok }).pass).toBe(true);
+    const invented = wrapped(withData("- Population: figures for every country since 1960, pre-calculated when the app is built."));
+    expect(scoreSpec({ ...population, keywords: [] }, { text: invented, usage, diagram: ok }).detail).toBe(
+      "the spec promises work before the app runs (- Population: figures for every country since 1960, pre-calculated when the app is built.); " +
+        `the spec ${must(dataSourceProblem("x", must(population.dataSources)))}`,
+    );
+    // Every new spec and change list is checked for instructions to the builder, whatever the example.
+    const told = wrapped(withData("- Runs: the builder must verify each total."));
+    expect(scoreSpec(newSpec, { text: told, usage, diagram: ok }).detail).toBe("the spec or the list gives instructions to the builder (- Runs: the builder must verify each total.)");
+
+    const bug = must(examples.find((e) => e.name === "a bug report at step 4: the tooltip shows the wrong country"));
+    expect(bug).toMatchObject({ step: "change", fix: true });
+    const live = must(bug.currentSpec);
+    const answer = (list: string) => `${wrapped(live, "I made the tooltip name the country under the cursor.")}\n<changes>\n${list}\n</changes>`;
+    expect(scoreSpec(bug, { text: answer("- Fix: the tooltip names the country under the cursor"), usage, diagram: ok }).pass).toBe(true);
+    expect(scoreSpec(bug, { text: answer("- The tooltip names the country under the cursor"), usage, diagram: ok }).detail).toBe('no list line marked "Fix:"');
+    expect(scoreSpec(bug, { text: answer("- Fix: the builder must verify the tooltip position"), usage, diagram: ok }).detail).toBe(
+      "the spec or the list gives instructions to the builder (- Fix: the builder must verify the tooltip position)",
+    );
+    // A change that is not a bug report never gets "Fix:".
+    const photo = must(examples.find((e) => e.name === "pierrel: a photo of the Pyrénées as the background (step 4 change)"));
+    const look = `${wrapped(`${current}\n\n## Look\n- Background: a photo of the Pyrénées.`, "Done.")}\n<changes>\n- Fix: adds a photo of the Pyrénées\n</changes>`;
+    expect(scoreSpec(photo, { text: look, usage, diagram: ok }).detail).toBe('a list line marked "Fix:" for a change that is not a bug report');
+    // Shapes: dataSources is a non-empty word list, fix a boolean.
+    expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", text: "Go", dataSources: [] }] }))).toHaveProperty("error");
+    expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", text: "Go", fix: "yes" }] }))).toHaveProperty("error");
   });
 
   it("passes a new spec of the right shape whose diagram parses and draws and that names the keywords", () => {

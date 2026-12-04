@@ -31,6 +31,31 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 - **Estimates in apps (Q4, spec delta ADDED):** when no public source exists, an app may show a short hand-written
   list of figures labelled "approximate" in the app and in README.md; figures are never presented as measured.
 
+
+### 3.35 Specs promise only what can be built
+
+- **Data rule (spec-v6, change-v6, shared `SPEC_FORMAT_AND_RULES`):** a spec says where the information comes from, one of
+  three ways: typed by visitors; a public file or service the page loads while the app runs, named only when the AI knows
+  one that really exists (never an invented or unnamed source); or a short hand-written list labelled "approximate"
+  (Franck's answer 4). "Short" is written as a number: at most about 20 entries, the main cases only (eval run: "a short
+  list" alone gave 80 to 200 countries). Shapes on a map or globe follow the same rule (a known public file, or drawn
+  simply and labelled approximate). Never "pre-calculated" or "calculated when the app is built" from raw datasets.
+- **What visitors see:** specs never address the builder ("the builder must") and never ask anyone to verify, test or
+  check the app.
+- **Bug reports at step 4 (change-v6):** the spec states the behaviour visitors should see, and its What changes line starts
+  with `Fix: ` (English whatever the participant's language, like the readiness brackets: a fixed marker the code and
+  the builder read), for example `- Fix: the tooltip names the country under the cursor`. Only a bug report gets it. The
+  builder's `changePrompt` receives the line as it is (no builder change in 3.35; 3.36 teaches the builder what it means).
+- **Older live specs:** when the live spec holds a build-time promise or an order to the builder, the change AI rewrites
+  those sentences with the change and lists it (so francky's next change cleans its SPEC.md).
+- **Clarify (clarify-v9) and suggestions (suggestions-v3)** carry the same data rule in one sentence each; suggestions never
+  ask to test, verify or check the app. Clarify also speaks to the participant directly ("you", "vous" in French): the
+  existing French eval case failed 2 of 4 runs on clarify-v8 already (an impersonal "on"), 5 of 5 pass with it. Readiness is unchanged (readiness-v7): approximate figures were never a problem there.
+- **Eval:** every new spec and change list in `npm run eval -- spec` is checked by `buildTimePromises` and
+  `builderInstructions` (`src/eval/logic.ts`); `dataSources` (an example's list of acceptable public sources) requires a
+  named source in a sentence saying it is loaded while the app runs, or the word "approximate"; `fix: true` requires a
+  `Fix:` line, and any other change example must have none.
+
 ## Phase 3d: any idea, limited only by cost
 
 - **Direction (Franck, 2026-12-03, project thread):** first "we need to relax the spec rules a lot" (after tester `pierrel`'s background image became a dark colour), then: no blocking of any idea; the only limit is that apps cost no more than X; anything secret or personal an app needs is stored and deployed outside the AI. Brief and questions: `docs/phases/phase-3d.md`.

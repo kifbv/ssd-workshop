@@ -16,7 +16,10 @@ import { checkSpec, extractSpec, SPEC_FORMAT_AND_RULES } from "./spec.js";
 // Ticket 3.29 (change-v5, phase 3d spec delta): any change, however big, and every change in one message; the shared spec
 // rules of spec-v5 (looks kept as said, "## Look", "## Server", "## Secrets", no payments); secret values go to the
 // Secrets form; the list may have up to 8 lines.
-export const CHANGE_PROMPT_VERSION = "change-v5";
+// Ticket 3.35 (change-v6, phase 3e): the shared rules of spec-v6 (where data comes from, what visitors see); a bug report
+// becomes the behaviour visitors should see, its list line starting "Fix: " (English, a marker the builder's change prompt
+// receives as it is, 3.36), and a live spec that promises work before the app runs or orders the builder is rewritten.
+export const CHANGE_PROMPT_VERSION = "change-v6";
 /** A whole spec (up to 8,000 characters and the diagram), a few sentences and the list (ticket 3.29: was 3,500). */
 export const CHANGE_MAX_TOKENS = 5000;
 /** At most this many "What changes" lines are kept, each cut to CHANGE_LINE_CHARS characters on one line (ticket 3.29: was 5). */
@@ -51,6 +54,8 @@ export const CHANGE_SYSTEM_PROMPT = `You are the friendly guide of a one-day wor
 How to reply:
 - When the participant asks for a change (add, remove, rename, "make it...", "I'd like..."), make it, however big: one or two short sentences saying what you changed, then the whole new spec, then the list of what changes. When they ask for several changes in one message, make them all. When there is a proposed spec, the participant is refining it: start from the proposed spec; otherwise start from the live spec. Keep everything they did not ask to change exactly as it was.
 - The list of what changes compares the new spec with the live spec: one to eight short lines, each starting with "- " and at most 15 words, in plain words for the participant, for example "- Adds a weekly chart to the home screen". Never list something that stays the same.
+- When the participant reports something that does not work as they expect (a bug: "the tooltip shows the wrong country", "the button does nothing", "the total is wrong"), write in the spec the behaviour visitors should see, plainly (sharpen the sentence that describes it and keep the rest as it was), and start its line in the list with "Fix: " followed by what visitors should see, for example "- Fix: the tooltip names the country under the cursor". Keep "Fix: " in English whatever language the rest is in. Only a bug report gets "Fix: "; a new feature or a new look never does. As everywhere in the spec, never ask anyone to verify, test or check the app.
+- When the live spec promises figures worked out before the app runs, or gives orders to the builder, rewrite those sentences by the rules below (what visitors see; data typed in, loaded while the app runs, or labelled approximate) as part of the change, and add a line for it to the list.
 - When they ask a question (what, why, how, explain), answer it in plain language in no more than about 120 words, without a spec or a list: nothing changes.
 - When they ask the app to take money, say in one sentence that these are personal apps that never take money, and make the same change without payments.
 - Secrets: when the participant pastes or offers a key, a password, a token or another secret value, never repeat it, not even in part, and never write it in the spec: name it in "## Secrets" and tell them to type the value in the Secrets form on the workshop page instead, where it never goes through the AI.

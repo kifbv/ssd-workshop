@@ -489,3 +489,6 @@ paths:
   also needs a running total reset only by the turn-on (3.34 try 2), or a sender stays just under the daily line.
 - Every per-app item partition a new feature adds (3.34's `APPEMAIL#<nick>`) is deleted by the shared cleanup
   (`deleteAppServer` / `deleteAppSecrets`, used by `participant reset` and `allowlist remove`) in the same ticket.
+- A size word in a prompt ("a short list") is read loosely: write the number (3.35: "short" gave 80 to 200 countries,
+  "at most about 20 entries" kept it short), and say "never an invented or unnamed source" where a prompt asks the model
+  to name a source, or it names "a public dataset" that does not exist.

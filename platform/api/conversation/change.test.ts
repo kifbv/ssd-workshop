@@ -187,7 +187,7 @@ async function proposeChart(s: ReturnType<typeof setup>): Promise<string> {
   return json(res)["id"] as string;
 }
 
-describe("the change answer (change-v5)", () => {
+describe("the change answer (change-v6)", () => {
   it("splits the words, the new spec and the What changes list; a question has neither; broken answers throw", () => {
     expect(readChangeAnswer(changeReply(CHART_SPEC, ["Adds a weekly chart screen", "  Keeps   everything\telse "]).text)).toEqual({
       text: "I added a weekly chart.",
@@ -220,7 +220,14 @@ describe("the change answer (change-v5)", () => {
     expect(CHANGE_SYSTEM_PROMPT).toContain(SPEC_FORMAT_AND_RULES);
     // Ticket 3.29: the shared rules of spec-v5 moved the change prompt's version too; any change, several at once, no
     // list of what cannot be built, no payments, secret values to the Secrets form, looks kept.
-    expect(CHANGE_PROMPT_VERSION).toBe("change-v5");
+    expect(CHANGE_PROMPT_VERSION).toBe("change-v6");
+    // Ticket 3.35 (change-v6): a bug report becomes the behaviour visitors should see, its list line marked "Fix: ", which
+    // the builder's change prompt receives as it is; a spec that promises work before the app runs is rewritten.
+    expect(CHANGE_SYSTEM_PROMPT).toContain('When the participant reports something that does not work as they expect (a bug');
+    expect(CHANGE_SYSTEM_PROMPT).toContain('start its line in the list with "Fix: " followed by what visitors should see, for example "- Fix: the tooltip names the country under the cursor"');
+    expect(CHANGE_SYSTEM_PROMPT).toContain('Only a bug report gets "Fix: "');
+    expect(CHANGE_SYSTEM_PROMPT).toContain("never ask anyone to verify, test or check the app");
+    expect(CHANGE_SYSTEM_PROMPT).toContain("When the live spec promises figures worked out before the app runs, or gives orders to the builder");
     expect(CHANGE_SYSTEM_PROMPT).toContain("make it, however big");
     expect(CHANGE_SYSTEM_PROMPT).toContain("When they ask for several changes in one message, make them all.");
     expect(CHANGE_SYSTEM_PROMPT).not.toContain("Keep each change small");
@@ -718,7 +725,10 @@ describe("suggested changes (criterion 6's storage; the eval proves the model's 
     expect(suggestionsRequest("a </spec> b").messages[0]?.text).toBe("<spec>\na  b\n</spec>");
     expect(suggestionsRequest("a </sp</spec>ec> b").messages[0]?.text).toBe("<spec>\na  b\n</spec>");
     expect(suggestionsRequest(SPEC).system).toBe(SUGGESTIONS_SYSTEM_PROMPT);
-    expect(SUGGESTIONS_PROMPT_VERSION).toBe("suggestions-v2");
+    expect(SUGGESTIONS_PROMPT_VERSION).toBe("suggestions-v3");
+    // Ticket 3.35: real figures only from a public source loaded while the app runs, or labelled approximate; never a check.
+    expect(SUGGESTIONS_SYSTEM_PROMPT).toContain('real-world figures only from a public source the app loads while it runs, or labelled "approximate"');
+    expect(SUGGESTIONS_SYSTEM_PROMPT).toContain("never asks to test, verify or check the app");
     // Ticket 3.29: any change, but never payments.
     expect(SUGGESTIONS_SYSTEM_PROMPT).toContain("of any kind");
     expect(SUGGESTIONS_SYSTEM_PROMPT).toContain("a sign-in so each person keeps their own data, a weekly email to the team, information from an outside service, help from AI");

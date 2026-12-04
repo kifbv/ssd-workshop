@@ -8,7 +8,9 @@ import type { TokenUsage } from "../types.js";
 import { usageOf, type ModelClient, type ModelRequest } from "./model.js";
 import { withoutTags } from "./tags.js";
 
-export const SUGGESTIONS_PROMPT_VERSION = "suggestions-v2";
+// Ticket 3.35 (suggestions-v3, phase 3e): real-world figures only from a public source loaded while the app runs, or labelled
+// approximate; never a suggestion to test, verify or check the app.
+export const SUGGESTIONS_PROMPT_VERSION = "suggestions-v3";
 export const SUGGESTIONS_MAX_TOKENS = 400;
 /** Exactly this many suggestions are stored. */
 export const SUGGESTION_COUNT = 3;
@@ -24,6 +26,7 @@ Each suggestion:
 - is written as the participant would ask for it, starting with a verb, for example "Add a weekly total to the home screen";
 - is at most 60 characters, plain words, no quotes, no technical words;
 - never takes money (no prices, payments, subscriptions or donations): these are personal apps;
+- asks for real-world figures only from a public source the app loads while it runs, or labelled "approximate", and never asks to test, verify or check the app;
 - never asks for personal data about real people.
 
 The three suggestions are different from each other and do not repeat what the app already does.

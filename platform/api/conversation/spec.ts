@@ -29,7 +29,11 @@
 // limit (MAX_SPEC_CHARS stays), a diagram of up to about 16 boxes, looks kept as said in "## Look", server work in
 // "## Server", secrets named (never their values) in "## Secrets", any outside service, AI, emails to colleagues, videos
 // and files, logins with private data per person; no payments (Franck: personal apps, not monetised).
-export const SPEC_PROMPT_VERSION = "spec-v5";
+// Ticket 3.35 (spec-v6, phase 3e, francky's globe): the shared rules say where an app's data comes from (typed by visitors, a
+// public file or service the page loads while it runs, or a short hand-written list labelled "approximate": Franck's answer
+// 4), never figures worked out from raw datasets "when the app is built" (the builder runs no code), and describe what
+// visitors see, never orders to the builder ("the builder must verify").
+export const SPEC_PROMPT_VERSION = "spec-v6";
 
 /** The sections every spec has, in this order (criterion 1). */
 export const SPEC_SECTIONS = ["What it does", "Screens", "Data it keeps"] as const;
@@ -52,7 +56,7 @@ export const DEFAULT_SPEC_ANSWER = "Here is your spec. Ask me anything about it,
 
 /**
  * The spec's format and rules, shared by the step 2 prompt and the change prompt (ticket 3.6, ./change.ts), so both
- * write the same shape (a change here moves both versions: `spec-v5` and `change-v5`, ticket 3.29).
+ * write the same shape (a change here moves both versions: `spec-v6` and `change-v6`, ticket 3.35).
  */
 export const SPEC_FORMAT_AND_RULES = `The spec goes between a line that is exactly <spec> and a line that is exactly </spec>, in this format:
 <spec>
@@ -92,6 +96,8 @@ Rules for the spec:
 - Plain English for people who are not developers: no technical words (database, API, framework, cron) where plain words will do. Write as much as the app needs, but the whole spec must stay under 8,000 characters.
 - Look: when the participant said how the app should look (colours, a theme, a background picture or photo, drawings, the style of the fonts, animations), write it in "## Look" as they said it. A photo or a picture stays a photo or a picture, never a colour or a pattern instead: for example "put a photo of the Pyrénées as the background" becomes "- Background: a photo of the Pyrénées". When nothing was said about looks, leave "## Look" out and the builder picks a clean look.
 - Outside services: the app may use any outside service or website, free or paid, with or without a key or an account (for example summaries and pictures from Wikipedia, film posters included, books and covers from Open Library, weather, maps, music, sports results, calendars, text messages). When it does, name the information and its source in plain words where the app uses it (for example "movie posters and summaries from Wikipedia"), and say that the app shows a friendly message when the source does not answer. Never write web addresses, keys or technical words about it. The app may also load anything from the web: maps, embedded videos, fonts, pictures, ready-made building blocks.
+- Data: say in plain words where the information the app shows comes from, in one of three ways: what visitors type in; a public file or service that the page loads while the app runs, named when you know one that really exists (for example "each country's population from the World Bank, loaded when the page opens"), never an invented or unnamed source; or, when no public source you know gives it ready to show, a short list written by hand that the app labels "approximate": at most about 20 entries, for the main cases only (for example the 20 countries most affected), never an entry for every country or every year, and never said to be worked out from a dataset (for example "- Country figures: a short hand-written list of approximate figures for the 20 countries most affected, labelled approximate in the app"). Shapes on a map or a globe (flooded land, zones, routes) follow the same rule: from a public file you know, or drawn simply and labelled approximate. Never promise figures, maps or shapes worked out from large raw datasets (elevation maps, satellite pictures, census files) before the app runs: never "pre-calculated" or "calculated when the app is built". Calculations the page makes while it runs, on what visitors type or what it loads, are fine.
+- Describe the app as its visitors see and use it: what they see, do and get. The spec is never instructions to whoever builds it: no "the builder must", and never ask anyone to verify, test or check the app; write the behaviour visitors see instead (for example "hovering over a country shows its name next to the cursor").
 - Secrets: anything the app needs that is a key, a password, a token or an account's details is a secret. List each one in "## Secrets" as "- NAME_IN_CAPITALS_WITH_UNDERSCORES: what it is for and where the participant finds it", for example "- WEATHER_KEY: the key of your OpenWeather account, to read the forecast". Never write a secret's value in the spec, even when the participant gave it: the participant types each value in the Secrets form on the workshop page, and values never go through the AI.
 - Server: when the app needs work done away from the page, run by the workshop, say what in "## Server", one line each in plain words: a sign-in so each person keeps their own private data, sending emails, work done on a schedule or in the background (for example "every Monday at 8"), reading other websites, calling a service with a secret.
 - Logins: the app may have its own sign-in, so each person sees and keeps their own private data, personal details included; say so in "## Server" and in "Data it keeps". Without one, everyone with the app's link sees and changes the same information.

@@ -101,7 +101,7 @@ describe("the ready marker (clarify-v2 and later)", () => {
   });
 
   it("asks for numbered questions about a new idea, follows a changed idea and names the marker in the prompt", () => {
-    expect(CLARIFY_PROMPT_VERSION).toBe("clarify-v8");
+    expect(CLARIFY_PROMPT_VERSION).toBe("clarify-v9");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("3 to 5 questions as a numbered list");
     expect(CLARIFY_SYSTEM_PROMPT).toContain("drop the old idea completely");
     expect(CLARIFY_SYSTEM_PROMPT).toContain(`end your reply with this exact line on its own: ${READY_MARKER}`);
@@ -118,6 +118,14 @@ describe("the ready marker (clarify-v2 and later)", () => {
     expect(CLARIFY_SYSTEM_PROMPT).not.toContain("too big");
     // Infrastructure is on-path: the workshop runs what the app needs.
     expect(CLARIFY_SYSTEM_PROMPT).toContain("say in one short sentence that the workshop provides and runs what the app needs");
+  });
+
+  it("says where real-world figures can come from: a public source loaded while the app runs, or labelled approximate (clarify-v9, ticket 3.35)", () => {
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("When the idea shows real-world figures (statistics, science, history, rankings), say in plain words where they can come from");
+    expect(CLARIFY_SYSTEM_PROMPT).toContain('a short list of figures written by hand and labelled "approximate" in the app');
+    expect(CLARIFY_SYSTEM_PROMPT).toContain("Never promise figures worked out from large raw datasets");
+    // The French case answered with an impersonal "on" in 2 of 4 runs on clarify-v8 too: the reply speaks to the participant.
+    expect(CLARIFY_SYSTEM_PROMPT).toContain('speaking to the participant directly ("you", "vous" in French), also in your questions');
   });
 
   it("sends secret values to the Secrets form and never repeats them (clarify-v8, ticket 3.29)", () => {
@@ -169,7 +177,7 @@ describe("the ready marker (clarify-v2 and later)", () => {
     const replies = [...must(s.table.replies.get("me-1")).values()];
     expect(replies.map((r) => r.offersSpec)).toEqual([undefined, true]);
     expect(replies[1]?.text).not.toContain("READY");
-    expect(replies.map((r) => r.promptVersion)).toEqual(["clarify-v8", "clarify-v8"]);
+    expect(replies.map((r) => r.promptVersion)).toEqual(["clarify-v9", "clarify-v9"]);
     // The history sent to the model holds the stored text, never the marker.
     s.model.push(verdictReply("on-path"), { text: "Sure.", inputTokens: 1, outputTokens: 1 });
     await s.call(send("one more thing"));

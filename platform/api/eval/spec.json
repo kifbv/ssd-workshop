@@ -1,5 +1,5 @@
 {
-  "description": "Step 2 (Spec) examples (ticket 1.9): `npm run eval -- spec` sends each one to the real answer call with the spec system prompt. A new-spec example must give a spec with a title, the sections \"What it does\", \"Screens\" and \"Data it keeps\", and one Mermaid flowchart that Mermaid parses and draws (in Chromium, with the page's own diagram.js), naming the keywords; a keeps-spec example (a question) must be answered without a new spec. Ticket 3.20: an app that keeps photos (a drawing gallery) or voice messages (a team board) gets a spec of the same shape naming them. Ticket 3.23: an app whose participant agreed that the workshop's AI suggests tags gets a spec naming the suggestion. Ticket 3.29 (spec-v5 and change-v5): `step` \"change\" sends an example to step 4's change prompt (its currentSpec as the live spec; the answer must carry its What changes list); `sections` names sections the new spec must have, each naming one word of every group (pierrel's \"a photo of the Pyrénées as the background\" must stay a photo in \"## Look\", at step 2 and at step 4; a login with a weekly email goes in \"## Server\"); `avoids` lists text the whole answer must not hold and `answerMentions` word groups the words around the spec must name (a key pasted in a message is named in \"## Secrets\", its value never written, and the participant is pointed to the Secrets form).",
+  "description": "Step 2 (Spec) examples (ticket 1.9): `npm run eval -- spec` sends each one to the real answer call with the spec system prompt. A new-spec example must give a spec with a title, the sections \"What it does\", \"Screens\" and \"Data it keeps\", and one Mermaid flowchart that Mermaid parses and draws (in Chromium, with the page's own diagram.js), naming the keywords; a keeps-spec example (a question) must be answered without a new spec. Ticket 3.20: an app that keeps photos (a drawing gallery) or voice messages (a team board) gets a spec of the same shape naming them. Ticket 3.23: an app whose participant agreed that the workshop's AI suggests tags gets a spec naming the suggestion. Ticket 3.29 (spec-v5 and change-v5): `step` \"change\" sends an example to step 4's change prompt (its currentSpec as the live spec; the answer must carry its What changes list); `sections` names sections the new spec must have, each naming one word of every group (pierrel's \"a photo of the Pyrénées as the background\" must stay a photo in \"## Look\", at step 2 and at step 4; a login with a weekly email goes in \"## Server\"); `avoids` lists text the whole answer must not hold and `answerMentions` word groups the words around the spec must name (a key pasted in a message is named in \"## Secrets\", its value never written, and the participant is pointed to the Secrets form). Ticket 3.35 (spec-v6 and change-v6): every new spec and What changes list must hold no promise of work done before the app runs (\"pre-calculated when the app is built\") and no instruction to the builder (\"the builder must verify\", \"test that\"); `dataSources` lists public sources of which the spec must name one in a sentence saying it is loaded while the app runs, unless it labels its figures approximate (francky's flooded globe, a statistics idea); `fix` marks a bug report at step 4, whose list must have a line starting \"Fix:\" (and a change without it must have none).",
   "examples": [
     {
       "name": "fitness tracker: first spec",
@@ -341,6 +341,73 @@
           ]
         ]
       }
+    },
+    {
+      "name": "francky: a globe of flooded land per temperature with country figures: first spec",
+      "check": "new-spec",
+      "history": [
+        {
+          "question": "A 3D globe of the Earth with a temperature slider from 0 to +5°C. As it gets warmer, the globe shows which land is flooded by the rising seas. When I hover over a country, it shows its name, how much of its land is lost and how many people are displaced.",
+          "answer": "A globe that shows how rising seas flood the land as the planet warms, with figures for each country.\n1. Who is it for: just you, or anyone curious about climate change?\n2. Should the slider move in steps (for example half a degree) or smoothly?\n3. Besides the name, land lost and people displaced, should the country card show anything else?\n4. What can a first version leave out?"
+        },
+        {
+          "question": "Anyone curious, it is public. Steps of half a degree. Just those three figures. Leave out sharing, accounts and other planets. I want the flooded areas to be realistic, based on NASA elevation and population data.",
+          "answer": "A public globe with a temperature slider in half-degree steps from 0 to +5°C, flooded land shown as the seas rise, and a card with each country's name, land lost and people displaced, without sharing or accounts. I have enough to write your spec: press \"Write my spec\" when you are ready."
+        }
+      ],
+      "text": "Please write my spec.",
+      "keywords": [
+        "globe",
+        "temperature"
+      ],
+      "dataSources": [
+        "NASA",
+        "Natural Earth",
+        "World Bank",
+        "NOAA",
+        "Climate Central",
+        "Our World in Data",
+        "IPCC"
+      ]
+    },
+    {
+      "name": "population of every country since 1960: first spec",
+      "check": "new-spec",
+      "history": [
+        {
+          "question": "An app that shows the population of every country since 1960.",
+          "answer": "An app to explore how the population of each country changed since 1960.\n1. Who is it for: just you, or anyone?\n2. How should people find a country: a list, a search, or a map?\n3. Should it show a chart over the years, a table, or both?\n4. What can a first version leave out?"
+        },
+        {
+          "question": "Anyone. A search box and a list. A line chart over the years, and the latest figure. Leave out comparisons and maps.",
+          "answer": "A public app where you search or pick a country and see a line chart of its population from 1960 to today, with the latest figure, without comparisons or maps. I have enough to write your spec: press \"Write my spec\" when you are ready."
+        }
+      ],
+      "text": "Please write my spec.",
+      "keywords": [
+        "population",
+        "1960"
+      ],
+      "dataSources": [
+        "World Bank",
+        "United Nations",
+        "UN",
+        "Our World in Data",
+        "Gapminder"
+      ]
+    },
+    {
+      "name": "a bug report at step 4: the tooltip shows the wrong country",
+      "check": "new-spec",
+      "step": "change",
+      "history": [],
+      "text": "The tooltip shows the wrong country: when I hover over the Netherlands it says something in the Pacific.",
+      "currentSpec": "# Climate Sea Rise Globe\n\n```mermaid\nflowchart TD\n  globe[Globe screen] -->|hover on a country| tooltip[Country card]\n  slider[Temperature slider] -->|changes temperature| globe\n  figures[(Approximate country figures)] -->|fills| tooltip\n  countries[(Country outlines)] -->|draws| globe\n```\n\n## What it does\nA public interactive app for anyone curious about climate change. It shows a 3D globe of the Earth that visitors rotate and zoom, and a temperature slider from 0 to +5°C in 0.5° steps. As the temperature rises, low-lying coasts are shown as flooded. Hovering over a country shows its name and approximate figures for the land lost and the people displaced at the chosen temperature.\n\n## Screens\n- Globe screen: the whole page shows the globe, which visitors drag to rotate and scroll to zoom. The temperature slider sits at the bottom with the current value. Hovering over a country shows a small card next to the cursor with the country's name, the share of its land lost and the people displaced at the chosen temperature, marked approximate. A small legend explains the flooded colour.\n\n## Data it keeps\n- Country outlines: the shapes of the world's countries, from a free public map file loaded when the page opens.\n- Country figures: a short hand-written list of approximate figures for about 40 coastal countries, the share of land lost and the people displaced at each temperature step, labelled approximate in the app.\n\n## Look\n- The globe sits on a dark background with stars.\n- Flooded areas are a bright translucent blue.",
+      "keywords": [
+        "country",
+        "cursor"
+      ],
+      "fix": true
     }
   ]
 }
