@@ -1,7 +1,7 @@
 # Phase 3e: The builder checks its work and never invents data
 
 Spec sections: 3 (steps 2 to 4: spec, build, change), 5 (security). Spec:
-[AI Workshop Platform: Spec](https://claude.ai/artifact/6mNkKPKQysWNoj7eL6Gyus). Status: draft, questions open.
+[AI Workshop Platform: Spec](https://claude.ai/artifact/6mNkKPKQysWNoj7eL6Gyus). Status: questions answered by Franck 2026-12-04 10:44 UTC ("yes to all"); ready for approval.
 
 ## Why
 
@@ -185,8 +185,16 @@ Acceptance criteria (each starts as FAIL):
    "approximate". Suggested: yes. Alternative: the spec AI refuses such figures and the app shows only what it can
    load (some ideas, like francky's, would lose their numbers).
 
+## Answers (Franck, 2026-12-04 10:44 UTC, project thread: "yes to all")
+
+1. Yes: Chromium in the builder image, task memory 4 GB.
+2. Accepted, with the mitigations listed.
+3. Publish with the note on step 3.
+4. Yes: hand-written figures allowed when labelled "approximate".
+
+Recorded in `docs/decisions.md` (Phase 3e).
+
 ## Blocked
 
-- 3.37 and 3.38 wait on answers 1 to 3.
 - francky's app: once 3.38 is live, a change ("fix the flooded areas and the tooltip") rebuilds it; until then a
   change would hit the same blind spots.

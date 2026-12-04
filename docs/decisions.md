@@ -12,6 +12,25 @@ Choices made while building that the specification left open. Newest phase first
 - **Spec deltas:** a change to signed-off behaviour is recorded here as ADDED, CHANGED or REMOVED,
   with the date and the pull request.
 
+## Phase 3e: the builder checks its work and never invents data
+
+Brief: `docs/phases/phase-3e.md` (from the review of francky's globe app, 2026-12-04). Franck answered all four
+questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggested answer stands:
+
+- **Chromium in the builder (Q1):** the builder image gets Chromium (about +350 MB, builds start 10 to 30 s later) and
+  the builder task goes from 2 GB to 4 GB; about $0.05 to $0.15 more per build (memory plus screenshots read by the
+  model). No new AWS service.
+- **AI-written page code runs inside the build (Q2, accepted risk):** `check_page` runs the app's page in Chromium in
+  the builder task. Mitigations: https on the public internet only (localhost, private and link-local addresses such
+  as the Bedrock proxy and the task metadata endpoint refused, http: refused), no cookie, key or token in the browser,
+  non-root user, 30 s per check, 12 checks per build. Remaining risk accepted: the page may use the task's internet
+  access for up to 30 s (as WebFetch already can), and Chromium runs without its own sandbox inside Fargate.
+- **Errors left after the fix turn (Q3, spec delta ADDED):** the build publishes anyway, the build record keeps the
+  error count, and step 3 shows "The app was published, but it still shows an error. Ask for a change and describe
+  what you see."
+- **Estimates in apps (Q4, spec delta ADDED):** when no public source exists, an app may show a short hand-written
+  list of figures labelled "approximate" in the app and in README.md; figures are never presented as measured.
+
 ## Phase 3d: any idea, limited only by cost
 
 - **Direction (Franck, 2026-12-03, project thread):** first "we need to relax the spec rules a lot" (after tester `pierrel`'s background image became a dark colour), then: no blocking of any idea; the only limit is that apps cost no more than X; anything secret or personal an app needs is stored and deployed outside the AI. Brief and questions: `docs/phases/phase-3d.md`.
