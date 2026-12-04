@@ -12,6 +12,9 @@ import {
   actionResult,
   appCostLine,
   appCostsTotalLine,
+  emailOnPath,
+  emailOnResult,
+  emailStopLine,
   buildText,
   canRetry,
   conversationResult,
@@ -25,11 +28,13 @@ import {
   stepText,
   usageText,
   type AppCosts,
+  type EmailStop,
   type ParticipantList,
   type Row,
 } from "./dashboard-view.js";
 import {
   APP_AI_PATH,
+  APP_EMAIL_DOMAINS_PATH,
   APP_SERVERS_PATH,
   CAP_FIELDS,
   RESUME_PATH,
@@ -38,6 +43,10 @@ import {
   appAiText,
   appServersText,
   capsBody,
+  domainsBody,
+  domainsResult,
+  domainsState,
+  domainsText,
   fieldValue,
   saveResult,
   settingsResult,
@@ -64,6 +73,7 @@ const LABELS = {
   yours: (group: string) => `${group} (your group)`,
   count: (shown: number, all: number) => (shown === all ? `${all} ${all === 1 ? "participant" : "participants"}` : `Showing ${shown} of ${all} participants`),
   paused: "Paused",
+  emailOn: "Turn sending back on",
 } as const;
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -304,6 +314,47 @@ function render(): void {
   renderFlags(current.participants, rows);
   renderRows(rows);
   renderAppCosts(current.appCosts);
+  renderEmailStops(current.emailStops ?? []);
+}
+
+/** Ticket 3.34: one card per app whose sending stopped, kept by nickname so a busy button survives the next read. */
+const emailStopCards = new Map<string, { item: HTMLLIElement; line: HTMLParagraphElement; message: HTMLParagraphElement }>();
+
+function renderEmailStops(stops: readonly EmailStop[]): void {
+  const listed = new Set(stops.map((stop) => stop.nickname));
+  for (const nickname of [...emailStopCards.keys()]) if (!listed.has(nickname)) emailStopCards.delete(nickname);
+  const items = stops.map((stop) => {
+    let card = emailStopCards.get(stop.nickname);
+    if (card === undefined) {
+      const item = element("li", "participant");
+      item.dataset["alert"] = "email";
+      const name = element("strong", "participant-name", stop.nickname);
+      const line = element("p", "participant-line");
+      const button = element("button", "secondary", LABELS.emailOn);
+      button.type = "button";
+      const message = element("p", "message");
+      message.setAttribute("role", "status");
+      button.addEventListener("click", () => void turnEmailOn(button, message, stop.nickname));
+      item.append(name, line, button, message);
+      card = { item, line, message };
+      emailStopCards.set(stop.nickname, card);
+    }
+    card.line.textContent = emailStopLine(stop);
+    return card.item;
+  });
+  byId("email-stop-list").replaceChildren(...items);
+  byId("email-stops").hidden = items.length === 0;
+}
+
+/** The card goes at the next read that no longer lists the app (within 5 s). */
+async function turnEmailOn(button: HTMLButtonElement, message: HTMLParagraphElement, nickname: string): Promise<void> {
+  if (isBusy(button)) return;
+  message.textContent = "";
+  const result = emailOnResult(await whileBusy(button, () => call("POST", emailOnPath(nickname))));
+  if (result.kind === "signed-out") return goToSignIn();
+  message.dataset["tone"] = result.kind === "done" ? "info" : "error";
+  message.textContent = result.message;
+  if (result.kind === "done") button.hidden = true;
 }
 
 /** Ticket 3.33: each app's running cost today and the total (hidden when the API sent none). Text only. */
@@ -545,6 +596,7 @@ async function loadAdmin(): Promise<void> {
   showStopped(result.settings.stopped);
   showAppAi(result.settings.appAiEnabled);
   showAppServers(result.settings.appServersEnabled);
+  showDomains(result.settings.appEmailDomains ?? [], true);
   adminState = "shown";
   byId("admin").hidden = false;
 }
@@ -564,6 +616,24 @@ function markInvalid(invalid: readonly CapField[]): void {
     if (bad) capInput(name).setAttribute("aria-invalid", "true");
     else capInput(name).removeAttribute("aria-invalid");
   }
+}
+
+/** Ticket 3.34: the domains line, and the field (filled once, then after each save: never from a poll). */
+function showDomains(domains: readonly string[], fill: boolean): void {
+  if (fill) byId<HTMLInputElement>("email-domains").value = domainsText(domains);
+  byId("email-domains-state").textContent = domainsState(domains);
+}
+
+async function saveDomains(): Promise<void> {
+  const save = byId<HTMLButtonElement>("email-domains-save");
+  if (isBusy(save)) return;
+  byId("message-email-domains").textContent = "";
+  const result = domainsResult(await whileBusy(save, () => call("PUT", APP_EMAIL_DOMAINS_PATH, domainsBody(byId<HTMLInputElement>("email-domains").value))));
+  if (result.kind === "signed-out") return goToSignIn();
+  if (result.kind === "not-admin") return hideAdmin("denied");
+  if (result.kind !== "saved") return say("message-email-domains", result.message, "error");
+  showDomains(result.settings.appEmailDomains ?? [], true);
+  say("message-email-domains", result.message, "info");
 }
 
 async function saveCaps(): Promise<void> {
@@ -746,6 +816,10 @@ byId<HTMLButtonElement>("stop-yes").addEventListener("click", () => void switchW
 byId<HTMLButtonElement>("resume-button").addEventListener("click", () => void switchWorkshop("resume", byId<HTMLButtonElement>("resume-button")));
 byId<HTMLInputElement>("app-ai-switch").addEventListener("change", () => void switchAppAi());
 byId<HTMLInputElement>("app-servers-switch").addEventListener("change", () => void switchAppServers());
+byId<HTMLFormElement>("email-domains-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void saveDomains();
+});
 byId<HTMLFormElement>("caps-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void saveCaps();

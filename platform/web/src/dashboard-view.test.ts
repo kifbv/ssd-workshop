@@ -11,6 +11,9 @@ import {
   canRetry,
   conversationResult,
   costText,
+  emailOnPath,
+  emailOnResult,
+  emailStopLine,
   groupsOf,
   initialFilter,
   listResult,
@@ -167,5 +170,34 @@ describe("the apps' running costs today (ticket 3.33)", () => {
     expect(appCostLine({ nickname: "ada", costUsd: 1, atCap: true }, 1)).toBe(`$1.000 of $1.00 today. ${DASHBOARD_TEXTS.appAtCap}`);
     expect(appCostsTotalLine(appCosts)).toBe("All apps: $1.042 of $15.00 today");
     expect(appCostsTotalLine({ ...appCosts, totalUsd: 15 })).toBe(`All apps: $15.000 of $15.00 today. ${DASHBOARD_TEXTS.appsAtCap}`);
+  });
+});
+
+describe("dashboard view: apps' emails stopped (ticket 3.34)", () => {
+  const base = { viewer: { role: "facilitator", group: "" }, stopped: false, participants: [] };
+
+  it("reads the stopped apps when the API lists them (other shapes left out), and nothing from an older API", () => {
+    const list = parseList({ ...base, emailStops: [{ nickname: "ada-42", kind: "complaints", since: "2026-12-04T10:05:00.000Z" }, { nickname: "bo", kind: "x", since: null }, { kind: "bounces" }, "ada"] });
+    expect(list?.emailStops).toEqual([
+      { nickname: "ada-42", kind: "complaints", since: "2026-12-04T10:05:00.000Z" },
+      { nickname: "bo", kind: "bounces", since: null },
+    ]);
+    expect(parseList(base)).not.toHaveProperty("emailStops");
+  });
+
+  it("says why and since when (UTC)", () => {
+    expect(emailStopLine({ nickname: "ada-42", kind: "bounces", since: "2026-12-04T10:05:00.000Z" })).toBe(`${DASHBOARD_TEXTS.emailStoppedBounces} Since 10:05 UTC.`);
+    expect(emailStopLine({ nickname: "ada-42", kind: "complaints", since: null })).toBe(DASHBOARD_TEXTS.emailStoppedComplaints);
+    expect(emailStopLine({ nickname: "ada-42", kind: "complaints", since: "not a date" })).toBe(DASHBOARD_TEXTS.emailStoppedComplaints);
+  });
+
+  it("turns sending back on through the facilitator route: 200, or 409 (already on), is done", () => {
+    expect(emailOnPath("ada-42")).toBe("/api/facilitator/apps/ada-42/email-on");
+    expect(emailOnPath("a/b")).toBe("/api/facilitator/apps/a%2Fb/email-on");
+    expect(emailOnResult({ status: 200, body: { message: "Sending is back on." } })).toEqual({ kind: "done", message: "Sending is back on." });
+    expect(emailOnResult({ status: 409, body: { message: "Not stopped." } })).toEqual({ kind: "done", message: "Not stopped." });
+    expect(emailOnResult({ status: 401, body: {} })).toEqual({ kind: "signed-out" });
+    expect(emailOnResult({ status: 0, body: undefined })).toEqual({ kind: "error", message: DASHBOARD_TEXTS.actionOffline });
+    expect(emailOnResult({ status: 500, body: {} })).toEqual({ kind: "error", message: DASHBOARD_TEXTS.emailOnFailed });
   });
 });

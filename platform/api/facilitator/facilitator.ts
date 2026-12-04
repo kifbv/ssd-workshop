@@ -39,8 +39,10 @@ export const RESUME_ROUTE = `POST ${BASE}/{nickname}/resume`;
 export const BUDGET_ROUTE = `POST ${BASE}/{nickname}/budget`;
 export const APPROVE_ROUTE = `POST ${BASE}/{nickname}/flag/approve`;
 export const REJECT_ROUTE = `POST ${BASE}/{nickname}/flag/reject`;
+/** Ticket 3.34: turns an app's email sending back on after bounces or spam reports stopped it (`{nickname}` is the app's). */
+export const EMAIL_ON_ROUTE = "POST /api/facilitator/apps/{nickname}/email-on";
 
-export type FacilitatorRoute = "list" | "conversation" | "retry" | "pause" | "resume" | "budget" | "approve" | "reject" | "unknown";
+export type FacilitatorRoute = "list" | "conversation" | "retry" | "pause" | "resume" | "budget" | "approve" | "reject" | "email-on" | "unknown";
 
 const ROUTES: Record<string, FacilitatorRoute> = {
   [LIST_ROUTE]: "list",
@@ -51,6 +53,7 @@ const ROUTES: Record<string, FacilitatorRoute> = {
   [BUDGET_ROUTE]: "budget",
   [APPROVE_ROUTE]: "approve",
   [REJECT_ROUTE]: "reject",
+  [EMAIL_ON_ROUTE]: "email-on",
 };
 export const FACILITATOR_ROUTES = Object.keys(ROUTES);
 
@@ -69,6 +72,8 @@ export const FACILITATOR_TEXTS = {
   paused: "Paused: the participant's next message and build wait until you press Resume.",
   resumed: "Resumed: the participant's messages and builds go ahead.",
   budgetAdded: `Added $${String(BUDGET_STEP_USD)} of AI budget.`,
+  emailOn: "Sending is back on: the app can send emails again.",
+  emailNotStopped: "This app's sending is not stopped.",
 } as const;
 
 export type FacilitatorOutcome =
@@ -77,6 +82,7 @@ export type FacilitatorOutcome =
   | "paused"
   | "resumed"
   | "added"
+  | "email-on"
   | "approved"
   | "approved-not-queued"
   | "rejected"
@@ -128,7 +134,21 @@ export interface Roster {
   retries: Set<string>;
   /** Ticket 3.33: the apps' running-cost figures by UTC day (`nickname` null: all apps together). */
   appCosts: { nickname: string | null; day: string; usd: number }[];
+  /** Ticket 3.34: apps whose email sending is stopped (bounces or spam reports), with why and since when. */
+  emailStops: EmailStop[];
 }
+
+/** Ticket 3.34: an app whose sending is stopped, as the list answers it. */
+export interface EmailStop {
+  nickname: string;
+  /** `bounces` or `complaints` (spam reports). */
+  kind: string;
+  since: string | null;
+}
+
+/** Ticket 3.34: the stopped apps by nickname. */
+export const emailStopsOf = (roster: Pick<Roster, "emailStops">): EmailStop[] =>
+  [...roster.emailStops].sort((a, b) => (a.nickname < b.nickname ? -1 : a.nickname > b.nickname ? 1 : 0));
 
 /** Ticket 3.33: the apps' running costs today, as the list answers them (dollars, 1e-6). */
 export interface AppCostsToday {
@@ -181,6 +201,8 @@ export interface FacilitatorStore extends FlagDecisionStore, Pick<ConversationSt
   addBudget(participantId: string, dollars: number): Promise<number | undefined>;
   /** Stores a Retry request for the build and moves the conversation's `updatedAt`. */
   requestRetry(buildId: string, participantId: string, nowIso: string): Promise<void>;
+  /** Ticket 3.34: ends the app's email stop; false when the app's sending was not stopped. */
+  turnEmailOn(app: string): Promise<boolean>;
 }
 
 export interface FacilitatorDeps {
@@ -229,7 +251,7 @@ const minutesSince = (iso: string | undefined, now: number): number | null => {
 /** A participant's text for a facilitator: email-shaped text removed (an address typed into a message is not shown). */
 export const shownText = (text: string): string => removeEmailAddresses(text);
 
-async function listRows(deps: FacilitatorDeps, group: string | undefined): Promise<{ rows: ParticipantRow[]; settings: WorkshopSettings; appCosts: AppCostsToday }> {
+async function listRows(deps: FacilitatorDeps, group: string | undefined): Promise<{ rows: ParticipantRow[]; settings: WorkshopSettings; appCosts: AppCostsToday; emailStops: EmailStop[] }> {
   const [roster, settings] = await Promise.all([deps.store.roster(), deps.store.getSettings()]);
   const now = deps.now().getTime();
   const profiles = roster.profiles.filter((p) => p.role === "participant" && (group === undefined || p.group === group));
@@ -275,7 +297,7 @@ async function listRows(deps: FacilitatorDeps, group: string | undefined): Promi
   );
   // Rows by group, then nickname (any letter case); participants without a nickname yet last in their group.
   const key = (row: ParticipantRow): string => `${row.group ?? "~"}\u0000${row.nickname === null ? "~" : row.nickname.toLowerCase()}`;
-  return { rows: rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0)), settings, appCosts: appCostsToday(roster, settings, deps.now()) };
+  return { rows: rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0)), settings, appCosts: appCostsToday(roster, settings, deps.now()), emailStops: emailStopsOf(roster) };
 }
 
 /** `building` for over STUCK_BUILD_MS (the launcher's check uses the same rule before it acts on a Retry). */
@@ -358,15 +380,25 @@ async function route(request: HttpRequest, deps: FacilitatorDeps, which: Facilit
   if (which === "list") {
     const raw = request.queryStringParameters?.["group"];
     const group = raw === undefined || raw.trim() === "" ? undefined : raw.trim();
-    const { rows: participants, settings, appCosts } = await listRows(deps, group);
+    const { rows: participants, settings, appCosts, emailStops } = await listRows(deps, group);
     return {
       outcome: "ok",
       // The viewer's own role and group (from the allow-list), so the page can start its filter on that group. Ticket
       // 3.33: every app's running cost today (all groups: apps are not grouped) and the workshop's total.
-      response: jsonResponse(200, { viewer: { role: session.role, group: session.participant.group }, stopped: settings.stopped, participants, appCosts }),
+      response: jsonResponse(200, { viewer: { role: session.role, group: session.participant.group }, stopped: settings.stopped, participants, appCosts, emailStops }),
     };
   }
+  if (which === "email-on") return emailOn(request, deps);
   return act(which, request, deps, session.participant.id);
+}
+
+/** Ticket 3.34: "Turn sending back on" for an app stopped by bounces or spam reports (any app: apps are not grouped). */
+async function emailOn(request: HttpRequest, deps: FacilitatorDeps): Promise<Result> {
+  const nickname = request.pathParameters?.["nickname"];
+  if (typeof nickname !== "string" || !NICKNAME_PATTERN.test(nickname)) return { outcome: "not-found", response: notFoundResponse() };
+  if (!isJsonContentType(request)) return { outcome: "unsupported-media-type", response: unsupportedMediaTypeResponse() };
+  if (!(await deps.store.turnEmailOn(nickname.toLowerCase()))) return refused(FACILITATOR_TEXTS.emailNotStopped);
+  return { outcome: "email-on", response: jsonResponse(200, { message: FACILITATOR_TEXTS.emailOn }) };
 }
 
 /** Routes one request; table failures give a 500 with a generic message (logged by error name only). */

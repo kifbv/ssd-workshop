@@ -14,6 +14,7 @@ import {
   APPROVE_ROUTE,
   BUDGET_ROUTE,
   CONVERSATION_ROUTE,
+  EMAIL_ON_ROUTE,
   FACILITATOR_ROUTES,
   FACILITATOR_TEXTS,
   handleFacilitatorRequest,
@@ -126,6 +127,7 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
       "POST /api/facilitator/participants/{nickname}/budget",
       "POST /api/facilitator/participants/{nickname}/flag/approve",
       "POST /api/facilitator/participants/{nickname}/flag/reject",
+      "POST /api/facilitator/apps/{nickname}/email-on",
     ]);
   });
 
@@ -228,6 +230,37 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
   });
 });
 
+describe("apps' email sending (ticket 3.34)", () => {
+  it("WHEN an app's sending is stopped THEN the list shows it (by nickname, with why and since when), for every group", async () => {
+    const s = setup();
+    s.table.emailStops.set("zed-1", { kind: "complaints", since: "2026-11-26T09:00:00.000Z" });
+    s.table.emailStops.set("ada", { kind: "bounces", since: "2026-11-26T09:30:00.000Z" });
+    const body = json(await s.call(list(FACILITATOR, "green")));
+    expect(body["emailStops"]).toEqual([
+      { nickname: "ada", kind: "bounces", since: "2026-11-26T09:30:00.000Z" },
+      { nickname: "zed-1", kind: "complaints", since: "2026-11-26T09:00:00.000Z" },
+    ]);
+    expect(JSON.stringify(body["emailStops"])).not.toContain("@");
+  });
+
+  it("WHEN a facilitator (or the admin) turns an app's sending back on THEN its stop is gone; a second press is refused (409); a participant gets 404", async () => {
+    const s = setup();
+    s.table.emailStops.set("ada", { kind: "bounces", since: "2026-11-26T09:30:00.000Z" });
+    expect((await s.call(action(EMAIL_ON_ROUTE, "Ada", ADA))).statusCode).toBe(404);
+    expect(s.table.emailStops.size).toBe(1);
+    const on = await s.call(action(EMAIL_ON_ROUTE, "Ada"));
+    expect(on.statusCode).toBe(200);
+    expect(json(on)).toEqual({ message: FACILITATOR_TEXTS.emailOn });
+    expect(s.table.emailStops.size).toBe(0);
+    const again = await s.call(action(EMAIL_ON_ROUTE, "ada", ADMIN));
+    expect(again.statusCode).toBe(409);
+    expect(json(again)).toEqual({ message: FACILITATOR_TEXTS.emailNotStopped });
+    expect((await s.call({ ...action(EMAIL_ON_ROUTE, "ada"), headers: { "content-type": "text/plain" } })).statusCode).toBe(415);
+    expect((await s.call(action(EMAIL_ON_ROUTE, "a/b"))).statusCode).toBe(404);
+    expect(s.logs.filter((l) => l.route === "email-on").map((l) => l.outcome)).toEqual(["not-found", "email-on", "refused", "unsupported-media-type", "not-found"]);
+  });
+});
+
 describe("who may call the facilitator routes (ticket 3.10)", () => {
   const every = (who: string | null): HttpRequest[] =>
     FACILITATOR_ROUTES.map((routeKey) => (routeKey === LIST_ROUTE ? list(who) : action(routeKey, "Ada", who, "{}")));
@@ -303,7 +336,8 @@ describe("who may call the facilitator routes (ticket 3.10)", () => {
     // Bob's allow-list entry was removed: `npm run allowlist -- remove` marks his profile.
     s.table.profiles.set("p-bob", { ...must(s.table.profiles.get("p-bob")), role: "removed" as never });
     const before = JSON.stringify([...s.table.profiles]);
-    const actions = FACILITATOR_ROUTES.filter((routeKey) => routeKey !== LIST_ROUTE);
+    // Ticket 3.34's email-on acts on an app, not a person (any app's sending may be turned back on): not in this list.
+    const actions = FACILITATOR_ROUTES.filter((routeKey) => routeKey !== LIST_ROUTE && routeKey !== EMAIL_ON_ROUTE);
     for (const [who, nickname] of [
       [FACILITATOR, "Fran"],
       [FACILITATOR, "root"],

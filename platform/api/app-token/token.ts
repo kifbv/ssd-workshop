@@ -154,6 +154,18 @@ function sameHash(stored: string, hash: string): boolean {
 }
 
 /**
+ * Ticket 3.34: a check that accepts ONLY this app's server key (`Authorization: Bearer <key>`, its SHA-256 equal to the
+ * app's `serverKeyHash`, timing-safe): never an edit link, so a page (which holds at most the edit link) cannot pass it.
+ * Table errors are thrown to the caller.
+ */
+export async function checkServerKey(request: HttpRequest, app: string, tokens: Pick<AppTokenReader, "getServerKeyHash">): Promise<boolean> {
+  const token = readBearerToken(request);
+  if (token === undefined) return false;
+  const serverHash = await tokens.getServerKeyHash(app.toLowerCase());
+  return serverHash !== undefined && sameHash(serverHash, hashAppToken(token));
+}
+
+/**
  * The one write check of every app route: the request carries the edit secret of this app (`app` compared
  * lower-cased), whose lookup item is an edit link's (`kind` = "edit"). Gives the writer: the app's builder's nickname.
  * "New edit link", a reset or an allow-list removal deletes the lookup item, so the old secret is then unknown. Table

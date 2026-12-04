@@ -174,3 +174,32 @@ export function limitsFromItem(item: Record<string, AttributeValue> | undefined)
 export function budgetFor(settings: Pick<WorkshopSettings, "aiBudgetUsd">, limits: Pick<ParticipantLimits, "extraBudget">): number {
   return toCents(settings.aiBudgetUsd + limits.extraBudget);
 }
+
+/**
+ * Ticket 3.34: the company's email domains, an admin setting (`appEmailDomains` on `SETTINGS`, a list; empty by default).
+ * Apps' emails reach an address only when it is on the workshop's allow-list or its domain (after the `@`, exactly,
+ * lower-cased; no subdomains) is one of these. The company's domain is not known to the workshop: Franck sets it.
+ */
+export const MAX_EMAIL_DOMAINS = 10;
+const EMAIL_DOMAIN_PATTERN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** The domains from a request (`["example.com", ...]`, trimmed, lower-cased, repeats removed), or undefined when not valid. */
+export function parseEmailDomains(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_EMAIL_DOMAINS) return undefined;
+  const domains: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") return undefined;
+    const domain = raw.trim().toLowerCase();
+    if (!EMAIL_DOMAIN_PATTERN.test(domain)) return undefined;
+    if (!domains.includes(domain)) domains.push(domain);
+  }
+  return domains;
+}
+
+/** The stored domains (a list of strings); malformed entries are left out, a missing or malformed value is none. */
+export function emailDomainsFromItem(item: Record<string, AttributeValue> | undefined): string[] {
+  const list = item?.["appEmailDomains"]?.L;
+  if (list === undefined) return [];
+  const domains = list.flatMap((v) => (typeof v.S === "string" && EMAIL_DOMAIN_PATTERN.test(v.S) ? [v.S] : []));
+  return [...new Set(domains)].slice(0, MAX_EMAIL_DOMAINS);
+}

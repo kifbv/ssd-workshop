@@ -26,6 +26,8 @@ flowchart LR
   Stack --> User[user ssd-workshop-claude]
   Stack --> Budget[budget ssd-workshop-monthly]
   Stack --> ConfigSet[SES configuration set<br/>ssd-workshop-email]
+  ConfigSet -- bounces and complaints, 3.34 --> Rule[EventBridge rule<br/>ssd-workshop-email-events]
+  Rule --> EventsFn[function<br/>ssd-workshop-api-app-email-events]
   Deploy --> Role
   Read --> Role
   Read --> User
@@ -280,6 +282,22 @@ flowchart LR
 | --- | --- |
 | `OwnSecrets` | `ssm:GetParameters` on `parameter/ssd-workshop/apps/${aws:PrincipalTag/ssd-workshop-app}/*`: the app's own secrets, which the deployer's wrapper reads at start and every 5 minutes (aws/ssm decrypts through its own key policy, as for 3.31's writes). |
 | `OwnLogs` | `logs:CreateLogStream` and `logs:PutLogEvents` on the app's own log group `ssd-workshop-app-server-<nick>` (made by the deployer, kept 3 days). |
+
+**Apps' email events** (ticket 3.34: two resources, no policy change):
+
+```mermaid
+flowchart LR
+  App[app's server code] -->|workshop.email.send| Route[ssd-workshop-api-app-email]
+  Route -->|SendEmail, set ssd-workshop-email,<br/>tag ssd-workshop-app=nick| SES[SES]
+  SES -->|bounce, complaint| Bus[default event bus]
+  Bus -->|rule ssd-workshop-email-events:<br/>aws.ses + both tags| Fn[ssd-workshop-api-app-email-events]
+  Fn -->|count, STOP at 3 bounces or 1 complaint| Table[(ssd-workshop-data)]
+```
+
+| Resource | Why |
+| --- | --- |
+| `SesEmailEvents` | An event destination on `ssd-workshop-email`: only `bounce` and `complaint` events, to the account's default EventBridge bus (SNS is not used). The deploy rights cannot change SES resources, so it lives here, beside the set. |
+| `EmailEventsRule` | The rule `ssd-workshop-email-events` on the default bus: source `aws.ses`, detail types `Email Bounced` and `Email Complaint Received`, and both tags `ses:configuration-set=ssd-workshop-email` and `ssd-workshop-app` (sign-in codes carry no app tag, so they never reach it). Its one target is the function `ssd-workshop-api-app-email-events`, whose invoke permission (made by the API stack) names this rule's ARN and the account. Here because the deploy rights may only make rules whose source is `ssd-workshop.*`. The events hold recipients' addresses; the function never logs them. |
 
 Not granted to sessions on purpose (ticket 2.12): every deploy right, `ecs:DescribeTaskDefinition`,
 `ecr:GetAuthorizationToken` and the other credential-returning reads (`sts:GetFederationToken`/`GetSessionToken`,

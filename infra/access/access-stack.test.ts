@@ -9,6 +9,8 @@ import {
   AI_WORKER_FUNCTION_NAME,
   APP_AI_FUNCTION_NAME,
   APP_AI_ROLE_ARN,
+  APP_EMAIL_EVENTS_FUNCTION_NAME,
+  APP_EMAIL_EVENTS_RULE_NAME,
   APP_MEDIA_BUCKET_NAME,
   APP_SECRETS_PARAMETER_PATH,
   APP_SERVER_APP_TAG,
@@ -1096,6 +1098,38 @@ describe("access stack: ECS, EventBridge, ACM and SES (try 4)", () => {
     );
     expect(sesScopeGaps(claudeStatements(otherSet))).toEqual(["SesForTesting"]);
     expect(sesScopeGaps(boundaryStatements(otherSet))).toEqual(["SendCodes"]);
+  });
+
+  it("ticket 3.34: sends only bounces and complaints of the workshop's set to the default bus, and one rule hands apps' ones to the counting function", () => {
+    const destinations = Object.values(template.Resources).filter((r) => r.Type === "AWS::SES::ConfigurationSetEventDestination");
+    expect(destinations.map((r) => r.Properties)).toEqual([
+      {
+        ConfigurationSetName: { Ref: "SesConfigurationSet" },
+        EventDestination: {
+          Name: "ssd-workshop-email-events",
+          Enabled: true,
+          MatchingEventTypes: ["bounce", "complaint"],
+          EventBridgeDestination: { EventBusArn: { "Fn::Sub": "arn:aws:events:${AWS::Region}:${AWS::AccountId}:event-bus/default" } },
+        },
+      },
+    ]);
+    // No SNS (Franck: SNS is not used for this), and no other event destination.
+    expect(templateText).not.toContain("SnsDestination");
+    const rules = Object.values(template.Resources).filter((r) => r.Type === "AWS::Events::Rule");
+    expect(rules).toHaveLength(1);
+    const rule = rules[0]?.Properties as Record<string, unknown>;
+    expect(rule["Name"]).toBe(APP_EMAIL_EVENTS_RULE_NAME);
+    expect(rule["EventBusName"]).toBe("default");
+    expect(rule["Tags"]).toEqual([{ Key: "project", Value: "ssd-workshop" }]);
+    expect(rule["EventPattern"]).toEqual({
+      source: ["aws.ses"],
+      "detail-type": ["Email Bounced", "Email Complaint Received"],
+      detail: { mail: { tags: { "ses:configuration-set": ["ssd-workshop-email"], "ssd-workshop-app": [{ exists: true }] } } },
+    });
+    // One target: the event function, in this account and region (its invoke permission names this rule's ARN).
+    expect(rule["Targets"]).toEqual([
+      { Id: APP_EMAIL_EVENTS_FUNCTION_NAME, Arn: { "Fn::Sub": `arn:aws:lambda:\${AWS::Region}:\${AWS::AccountId}:function:${APP_EMAIL_EVENTS_FUNCTION_NAME}` } },
+    ]);
   });
 });
 

@@ -26,6 +26,8 @@
  *   secrets, hidden like them) as the bearer: `workshop.data.get(key)`, `.set(key, value)`, `.remove(key)`,
  *   `workshop.media.upload(bytes)` (answers the file's address) and `.remove(address)`. The same limits as the page's
  *   edit link apply (sizes, daily write budgets).
+ * - Ticket 3.34: `workshop.email.send({ to, subject, text })` (Python: `workshop.email.send(to=..., subject=..., text=...)`)
+ *   posts to the app's email route with the server key (../app-email/email.ts): the only way an app sends email.
  */
 
 import { SERVER_KEY_NAME, SITE_DOMAIN } from "../settings.js";
@@ -151,6 +153,14 @@ export const workshop = Object.freeze({
     },
     remove: async (address) => {
       await call("DELETE", "/media/" + mediaId(address));
+    },
+  }),
+  // Ticket 3.34: an email through the workshop's sender (plain text; recipients the workshop does not allow are left out).
+  email: Object.freeze({
+    send: async (message) => {
+      const { to, subject, text } = message || {};
+      const answer = await call("POST", "/email", JSON.stringify({ to, subject, text }), "application/json");
+      return { message: answer && typeof answer.message === "string" ? answer.message : "Accepted." };
     },
   }),
 });
@@ -385,9 +395,21 @@ class _Media:
         _call("DELETE", "/media/" + media_id)
 
 
+class _Email:
+    """Ticket 3.34: an email through the workshop's sender (plain text; recipients the workshop does not allow are left out)."""
+
+    def send(self, to=None, subject=None, text=None):
+        if isinstance(to, dict):
+            to, subject, text = to.get("to"), to.get("subject"), to.get("text")
+        answer = _call("POST", "/email", json.dumps({"to": to, "subject": subject, "text": text}).encode("utf-8"), "application/json")
+        message = answer.get("message") if isinstance(answer, dict) else None
+        return {"message": message if isinstance(message, str) else "Accepted."}
+
+
 class _Workshop:
     data = _Data()
     media = _Media()
+    email = _Email()
 
 
 workshop = _Workshop()

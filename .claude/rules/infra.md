@@ -401,3 +401,8 @@ paths:
   (`GetLogEvents`, `FilterLogEvents`, `StartQuery`, `StartLiveTail`, `GetLogRecord`, `GetQueryResults`, all on
   `log-group:`; `GetLogEvents` on a log stream, which the group's `*` covers) in `-deploy-read`
   (`NoAppServerLogsForSessions`), never by dropping the general log read.
+- SES bounce and complaint events (ticket 3.34): a configuration set event destination to the default EventBridge bus
+  (`AWS::SES::ConfigurationSetEventDestination`, `MatchingEventTypes` lower-case `bounce`/`complaint`) plus a rule on
+  `aws.ses` that matches `detail.mail.tags` (`ses:configuration-set` and the app's own tag): both in the access stack,
+  since the deploy policies deny rules whose source is not `ssd-workshop.*`. The API stack adds only the function's
+  invoke permission (`events.amazonaws.com`, `sourceArn` the rule's fixed ARN from `config.ts`, `sourceAccount`).

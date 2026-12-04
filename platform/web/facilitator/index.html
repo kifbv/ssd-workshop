@@ -63,6 +63,18 @@
             <p id="message-app-servers" class="message" role="status" aria-live="polite"></p>
           </div>
 
+          <!-- Ticket 3.34: the company's email domains apps may email, besides the allow-list (none by default). -->
+          <form id="email-domains-form" class="caps" novalidate>
+            <h4>Apps' emails</h4>
+            <div class="cap">
+              <label for="email-domains">Company email domains (comma-separated)</label>
+              <input id="email-domains" name="domains" type="text" autocomplete="off" aria-describedby="email-domains-state" />
+              <p id="email-domains-state" class="help"></p>
+            </div>
+            <button id="email-domains-save" type="submit">Save domains</button>
+            <p id="message-email-domains" class="message" role="status" aria-live="polite"></p>
+          </form>
+
           <form id="caps-form" class="caps" novalidate>
             <h4>Caps</h4>
             <div class="cap">
@@ -117,6 +129,12 @@
           <p id="app-costs-total" class="help"></p>
           <ul id="app-cost-list" class="rows"></ul>
           <p id="app-costs-empty" class="help" hidden></p>
+        </section>
+
+        <!-- Ticket 3.34: apps whose email sending stopped (bounces or spam reports), with Turn sending back on. -->
+        <section id="email-stops" aria-labelledby="email-stops-heading" hidden>
+          <h3 id="email-stops-heading">Apps' emails stopped</h3>
+          <ul id="email-stop-list" class="rows"></ul>
         </section>
 
         <h3 id="rows-heading">Participants</h3>

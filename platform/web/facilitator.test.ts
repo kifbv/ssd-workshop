@@ -156,15 +156,25 @@ function room(): TestRow[] {
 
 /** A stand-in for the facilitator API (ticket 3.10): the list, and every action, with its answers. */
 function fakeFacilitatorApi(rows: TestRow[] = room(), viewer = { role: "facilitator", group: "g1" }) {
-  const state = { rows, viewer, stopped: false, lists: 0, appCosts: undefined as unknown };
+  const state = { rows, viewer, stopped: false, lists: 0, appCosts: undefined as unknown, emailStops: undefined as { nickname: string; kind: string; since: string | null }[] | undefined };
   const find = (call: Call) => state.rows.find((r) => r.nickname !== null && call.path.startsWith(`${LIST}/${r.nickname}/`));
   const handlers: Record<string, Handler> = {
     [`GET ${LIST}`]: () => {
       state.lists++;
       const costs = state.appCosts === undefined ? {} : { appCosts: state.appCosts };
-      return { status: 200, body: { viewer: state.viewer, stopped: state.stopped, participants: state.rows, ...costs } };
+      const stops = state.emailStops === undefined ? {} : { emailStops: state.emailStops };
+      return { status: 200, body: { viewer: state.viewer, stopped: state.stopped, participants: state.rows, ...costs, ...stops } };
     },
   };
+  // Ticket 3.34: "Turn sending back on" (any app; 409 when it is not stopped).
+  for (const nickname of ["ada-42", "bo"]) {
+    handlers[`POST /api/facilitator/apps/${nickname}/email-on`] = () => {
+      const before = state.emailStops ?? [];
+      if (!before.some((stop) => stop.nickname === nickname)) return { status: 409, body: { message: "This app's sending is not stopped." } };
+      state.emailStops = before.filter((stop) => stop.nickname !== nickname);
+      return { status: 200, body: { message: "Sending is back on: the app can send emails again." } };
+    };
+  }
   for (const r of rows) {
     if (r.nickname === null) continue;
     const base = `${LIST}/${r.nickname}`;
@@ -631,8 +641,8 @@ const SETTINGS = "/api/admin/settings";
 function fakeAdminApi() {
   const api = fakeFacilitatorApi(room(), { role: "admin", group: "staff" });
   const caps = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15 };
-  const admin = { caps, failSwitch: undefined as "applied" | "lost" | undefined, settingsReads: 0, appAiEnabled: false, appServersEnabled: false };
-  const body = () => ({ status: 200, body: { ...admin.caps, stopped: api.state.stopped, appAiEnabled: admin.appAiEnabled, appServersEnabled: admin.appServersEnabled } });
+  const admin = { caps, failSwitch: undefined as "applied" | "lost" | undefined, settingsReads: 0, appAiEnabled: false, appServersEnabled: false, appEmailDomains: [] as string[] };
+  const body = () => ({ status: 200, body: { ...admin.caps, stopped: api.state.stopped, appAiEnabled: admin.appAiEnabled, appServersEnabled: admin.appServersEnabled, appEmailDomains: admin.appEmailDomains } });
   const ranges = { aiBudgetUsd: [0, 50, false], changeRequestsPerPerson: [0, 20, true], buildsAtOnce: [1, 30, true], appDailyCapUsd: [0, 5, false], allAppsDailyCapUsd: [0, 15, false] } as const;
   const switchTo = (stopped: boolean): Reply => {
     const failing = admin.failSwitch;
@@ -683,6 +693,16 @@ function fakeAdminApi() {
       admin.appServersEnabled = sent["enabled"];
       return body();
     },
+    // Ticket 3.34: the company's email domains (a stand-in for the API's check: letters, digits, dots and dashes).
+    "PUT /api/admin/app-email-domains": (call: Call) => {
+      const sent = JSON.parse(call.body ?? "{}") as Record<string, unknown>;
+      const domains = sent["domains"];
+      if (!Array.isArray(domains) || !domains.every((d) => typeof d === "string" && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))) {
+        return { status: 400, body: { message: "Send domains as a list of up to 10 domain names, such as company.example." } };
+      }
+      admin.appEmailDomains = domains as string[];
+      return body();
+    },
   } satisfies Record<string, Handler>);
   return { ...api, admin };
 }
@@ -708,7 +728,7 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     expect(await page.getByLabel("AI budget per person ($)").isVisible()).toBe(true);
     expect(await page.getByLabel("Change requests per person").isVisible()).toBe(true);
     expect(await page.getByLabel("Builds at once").isVisible()).toBe(true);
-    expect(await page.getByRole("button", { name: "Save" }).isVisible()).toBe(true);
+    expect(await page.getByRole("button", { name: "Save", exact: true }).isVisible()).toBe(true);
     expect(await page.getByRole("button", { name: "Stop the workshop" }).isVisible()).toBe(true);
     expect(await page.locator("#workshop-state").textContent()).toBe(ADMIN_TEXTS.workshopRunning);
     expect(await page.locator("#resume-button").isVisible()).toBe(false);
@@ -755,7 +775,7 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     // A list read meanwhile does not overwrite what the admin typed.
     await listAfter(5_000);
     expect(await page.locator("#cap-aiBudgetUsd").inputValue()).toBe("7.5");
-    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => page.locator("#message-caps").textContent()).toBe(ADMIN_TEXTS.saved);
     const puts = calls.filter((c) => c.method === "PUT" && c.path === SETTINGS);
     expect(puts.length).toBe(1);
@@ -777,7 +797,7 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     await page.getByLabel("Builds at once").fill("");
     // Try 2: the all-apps cap goes up to $15 (Franck's approved figure).
     await page.getByLabel("Running cost of all apps per day ($)").fill("20");
-    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => page.locator("#message-caps").getAttribute("data-tone")).toBe("error");
     expect(await page.locator("#message-caps").textContent()).toContain("Send aiBudgetUsd (0 to 50 dollars)");
     const put = calls.find((c) => c.method === "PUT");
@@ -794,7 +814,7 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     await page.getByLabel("AI budget per person ($)").fill("20");
     await page.getByLabel("Builds at once").fill("12");
     await page.getByLabel("Running cost of all apps per day ($)").fill("15");
-    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => page.locator("#message-caps").textContent()).toBe(ADMIN_TEXTS.saved);
     expect(await page.locator("#cap-aiBudgetUsd-error").isVisible()).toBe(false);
     expect(await page.locator("#cap-allAppsDailyCapUsd-error").isVisible()).toBe(false);
@@ -984,4 +1004,59 @@ describe("admin screenshot (ticket 3.12)", () => {
     await page.locator("#admin").screenshot({ path: join(target, "admin-375.png") });
     await expectNoSideScroll();
   }, 30_000);
+});
+
+describe("apps' emails on the dashboard (ticket 3.34)", () => {
+  it("WHEN an app's sending stopped THEN the dashboard shows it with why and since when, and Turn sending back on calls the route; the card goes at the next read", async () => {
+    const api = fakeFacilitatorApi();
+    api.state.emailStops = [
+      { nickname: "ada-42", kind: "bounces", since: "2026-11-26T09:30:00.000Z" },
+      { nickname: "bo", kind: "complaints", since: null },
+    ];
+    const calls = await mockApi(api.handlers);
+    await openDashboard();
+    await expectDashboard();
+    await expect.poll(() => page.locator("#email-stops").isVisible()).toBe(true);
+    const cards = page.locator("#email-stop-list > li");
+    expect(await cards.locator(".participant-line").allTextContents()).toEqual([`${DASHBOARD_TEXTS.emailStoppedBounces} Since 09:30 UTC.`, DASHBOARD_TEXTS.emailStoppedComplaints]);
+    await expectNoSideScroll();
+    await cards.first().getByRole("button", { name: "Turn sending back on" }).click();
+    await expect.poll(() => cards.first().locator(".message").textContent()).toBe("Sending is back on: the app can send emails again.");
+    expect(calls.filter((c) => c.path.endsWith("/email-on")).map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/facilitator/apps/ada-42/email-on"]);
+    await listAfter(5_000);
+    expect(await cards.locator(".participant-name").allTextContents()).toEqual(["bo"]);
+    api.state.emailStops = [];
+    await listAfter(5_000);
+    expect(await page.locator("#email-stops").isVisible()).toBe(false);
+  });
+
+  it("hides the section when the list sends no stopped apps (or none at all, an older API)", async () => {
+    await mockApi(fakeFacilitatorApi().handlers);
+    await openDashboard();
+    await expectDashboard();
+    expect(await page.locator("#email-stops").isVisible()).toBe(false);
+  });
+
+  it("WHEN the admin opens the dashboard THEN the company's domains show none by default; saving sends them and shows the API's reason for a bad one", async () => {
+    const api = fakeAdminApi();
+    const calls = await mockApi(api.handlers);
+    await openDashboard();
+    await expectAdmin();
+    expect(await page.locator("#email-domains").inputValue()).toBe("");
+    expect(await page.locator("#email-domains-state").textContent()).toBe(ADMIN_TEXTS.domainsNone);
+    await page.locator("#email-domains").fill("company.example, mail.company.example");
+    await page.locator("#email-domains-save").click();
+    await expect.poll(() => page.locator("#message-email-domains").textContent()).toBe(ADMIN_TEXTS.domainsSaved);
+    expect(api.admin.appEmailDomains).toEqual(["company.example", "mail.company.example"]);
+    expect(await page.locator("#email-domains-state").textContent()).toBe("Apps may email people on the allow-list and at company.example, mail.company.example.");
+    await page.locator("#email-domains").fill("not a domain!");
+    await page.locator("#email-domains-save").click();
+    await expect.poll(() => page.locator("#message-email-domains").textContent()).toBe("Send domains as a list of up to 10 domain names, such as company.example.");
+    expect(api.admin.appEmailDomains).toEqual(["company.example", "mail.company.example"]);
+    expect(calls.filter((c) => c.path === "/api/admin/app-email-domains").map((c) => c.body)).toEqual([
+      JSON.stringify({ domains: ["company.example", "mail.company.example"] }),
+      JSON.stringify({ domains: ["not", "a", "domain!"] }),
+    ]);
+    await expectNoSideScroll();
+  });
 });

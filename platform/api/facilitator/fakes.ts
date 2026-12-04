@@ -10,10 +10,12 @@ export class FakeFacilitatorTable extends FakeConversationTable implements Facil
   rosterCalls = 0;
   /** Ticket 3.33: the apps' running-cost figures the index would list. */
   appCosts: Roster["appCosts"] = [];
+  /** Ticket 3.34: apps whose email sending is stopped, by lower-cased nickname. */
+  readonly emailStops = new Map<string, { kind: string; since: string }>();
 
   async roster(): Promise<Roster> {
     this.rosterCalls += 1;
-    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries: new Set(this.retryRequests.keys()), appCosts: [...this.appCosts] };
+    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries: new Set(this.retryRequests.keys()), appCosts: [...this.appCosts], emailStops: [...this.emailStops].map(([nickname, s]) => ({ nickname, kind: s.kind, since: s.since })) };
     for (const p of this.profiles.values()) {
       roster.profiles.push({
         participantId: p.id,
@@ -77,6 +79,10 @@ export class FakeFacilitatorTable extends FakeConversationTable implements Facil
     this.retryRequests.set(buildId, nowIso);
     const conversation = this.conversations.get(participantId);
     if (conversation !== undefined) this.conversationUpdatedAt.set(participantId, nowIso);
+  }
+
+  async turnEmailOn(app: string): Promise<boolean> {
+    return this.emailStops.delete(app.toLowerCase());
   }
 
   /** The conversation's `updatedAt` as Retry moves it (the participant's page reads the build again). */

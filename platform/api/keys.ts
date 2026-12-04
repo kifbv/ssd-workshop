@@ -185,6 +185,17 @@ export const APP_COST_TOTAL_PK = "APPCOST_TOTAL";
 export const appCostTotalKey = (day: string): ItemKey => ({ pk: APP_COST_TOTAL_PK, sk: dayId(day) });
 
 /**
+ * Ticket 3.34: an app's emails, `APPEMAIL#<lower-cased nickname>`: one item per UTC day (`DAY#<YYYY-MM-DD>`: `sent`,
+ * `bounces`, `complaints`, `expiresAt`), and `STOP` while the app's sending is stopped (bounces or spam reports; listed
+ * on the by-type index as "app-email" until a facilitator turns sending back on). Never an address. Its own prefix:
+ * `APPEDIT#*` and every other app prefix never match `APPEMAIL#...`, and `APPEMAIL#*` matches none of theirs.
+ */
+export const APP_EMAIL_PREFIX = "APPEMAIL#";
+const appEmailPk = (nickname: string): string => `${APP_EMAIL_PREFIX}${checkId("nickname", nickname).toLowerCase()}`;
+export const appEmailDayKey = (nickname: string, day: string): ItemKey => ({ pk: appEmailPk(nickname), sk: dayId(day) });
+export const appEmailStopKey = (nickname: string): ItemKey => ({ pk: appEmailPk(nickname), sk: "STOP" });
+
+/**
  * An edit link's lookup item (ticket 3.26; 3.24's app write tokens used the same key), by the SHA-256 (hex) of the
  * secret: `APPTOKEN#<hash>` / `TOKEN`. Its own partition prefix: IAM's `APP#*` and `APPDATA#*` never match
  * `APPTOKEN#...` (the character after `APP` is `T`), nor `APPEDIT#*`.

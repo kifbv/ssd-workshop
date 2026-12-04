@@ -314,6 +314,9 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
   // Ticket 3.32 try 2: the switch "Apps may run server code" and when it last changed.
   "appServersEnabled",
   "appServersChangedAt",
+  // Ticket 3.34: the company's email domains apps may email, and when they last changed.
+  "appEmailDomains",
+  "appEmailDomainsChangedAt",
 ] as const;
 
 /**
@@ -342,7 +345,7 @@ export const BY_TYPE_INDEX_NAME = `${PREFIX}-by-type`;
 /** Ticket 3.10: the partition key of BY_TYPE_INDEX_NAME (same value as the item's `type`, on the four listed kinds only). */
 export const BY_TYPE_INDEX_KEY = "listType";
 /** Ticket 3.10: the item types the facilitator role may query in BY_TYPE_INDEX_NAME. */
-export const FACILITATOR_INDEX_TYPES = ["participant", "conversation", "usage", "build", "app-cost"] as const;
+export const FACILITATOR_INDEX_TYPES = ["participant", "conversation", "usage", "build", "app-cost", "app-email"] as const;
 /**
  * Ticket 3.10: the non-key attributes BY_TYPE_INDEX_NAME projects (INCLUDE): what one dashboard row needs from a profile
  * (`id`, `nickname`, `role`, `group`, `step`, `stepSince`, `createdAt`, `paused`, `extraBudget`, `changeRequestsUsed`),
@@ -1032,6 +1035,29 @@ export const COST_ANOMALY_FREQUENCY = "DAILY";
 export const COST_ANOMALY_THRESHOLD_USD = 10;
 
 /**
+ * Ticket 3.34: apps' emails. The route `POST /api/apps/{nickname}/email` (server key only) sends through SES; the event
+ * function counts SES's bounce and complaint events per app (EventBridge rule APP_EMAIL_EVENTS_RULE_NAME, made by the
+ * access stack, which alone may name the `aws.ses` source) and stops an app's sending at the threshold. Items:
+ * `APPEMAIL#<nick>` / `DAY#<day>` and `/ STOP` (platform/api/keys.ts). Never an address in them.
+ */
+export const APP_EMAIL_FUNCTION_NAME = `${PREFIX}-api-app-email`;
+export const APP_EMAIL_EVENTS_FUNCTION_NAME = `${PREFIX}-api-app-email-events`;
+export const APP_EMAIL_EVENTS_RULE_NAME = `${PREFIX}-email-events`;
+/** The rule's ARN (default bus): the only source the event function's invoke permission accepts. */
+export const APP_EMAIL_EVENTS_RULE_ARN = `arn:aws:events:${REGION}:${ACCOUNT}:rule/${APP_EMAIL_EVENTS_RULE_NAME}`;
+export const APP_EMAIL_LEADING_KEYS = ["APPEMAIL#*"] as const;
+/** What the route reads of the allow-list (GetItem of `EMAIL#<address>` / `ALLOW`, projected to `email`, as the sign-in). */
+export const APP_EMAIL_ALLOW_READ_ATTRIBUTES = ["pk", "sk", "email"] as const;
+/** What the route reads of `SETTINGS` (the company's email domains, projected). */
+export const APP_EMAIL_SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "appEmailDomains"] as const;
+/** What the route reads (whether `STOP` exists) and updates (the day's `sent`) in `APPEMAIL#*`. */
+export const APP_EMAIL_ROUTE_READ_ATTRIBUTES = ["pk", "sk"] as const;
+export const APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "day", "expiresAt", "sent"] as const;
+/** What the event function updates (the day's `bounces` and `complaints`, read back) and puts (`STOP`) in `APPEMAIL#*`. */
+export const APP_EMAIL_EVENT_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "day", "expiresAt", "bounces", "complaints"] as const;
+export const APP_EMAIL_STOP_PUT_ATTRIBUTES = ["pk", "sk", "type", "listType", "nickname", "status", "kind", "createdAt"] as const;
+
+/**
  * Ticket 3.33: the apps' running-cost figures, one item per app and UTC day (`APPCOST#<nickname>` / `DAY#<day>`) and one
  * for all apps (`APPCOST_TOTAL` / `DAY#<day>`), listed on the by-type index (`listType` "app-cost", FACILITATOR_INDEX_TYPES).
  * `APPCOST#*` never matches `APPCOST_TOTAL` (the character after `APPCOST` is `_`), and no other role's pattern
@@ -1049,4 +1075,5 @@ export const APP_COST_WRITER_FUNCTIONS = [
   APP_SCHEDULES_FUNCTION_NAME,
   APP_DATA_FUNCTION_NAME,
   APP_MEDIA_FUNCTION_NAME,
+  APP_EMAIL_FUNCTION_NAME,
 ] as const;

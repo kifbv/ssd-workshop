@@ -177,6 +177,10 @@ export const DASHBOARD_TEXTS = {
   appAtCap: "At its limit: server code and AI wait until midnight UTC.",
   /** Ticket 3.33: beside the total when all apps together reached the workshop's cap. */
   appsAtCap: "At the workshop's limit: every app's server code and AI wait until midnight UTC.",
+  /** Ticket 3.34: beside an app whose email sending stopped. */
+  emailStoppedBounces: "Emails stopped: too many bounced today (addresses that do not exist).",
+  emailStoppedComplaints: "Emails stopped: a recipient reported one as spam.",
+  emailOnFailed: "Sending could not be turned back on just now. Please try again in a moment.",
 } as const;
 
 /** Ticket 3.11: after Add $2 ("Added $2 of AI budget. Budget now $7.00."). */
@@ -216,6 +220,10 @@ export const ADMIN_TEXTS = {
   appServersOff: "Apps may not run server code. Their server calls answer that server code is not switched on, and no schedule runs.",
   appServersStopped: "Apps may run server code, but the workshop is stopped, so it is off until you press Resume.",
   appAiFailed: "The switch did not change, or its answer was lost. The state beside it was read again: check it before trying again.",
+  /** Ticket 3.34: the company's email domains apps may email (besides the allow-list). */
+  domainsSaved: "Saved. Apps' emails reach people on the allow-list and at these domains.",
+  domainsNone: "No company domain is set: apps' emails reach only people on the workshop's allow-list.",
+  domainsSaveFailed: "The domains could not be saved just now. Please try again in a moment.",
 } as const;
 
 /** Ticket 3.12: the error beside one cap's field, from the API's own ranges (decision "(3.2) PUT rules"). */

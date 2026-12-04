@@ -474,3 +474,9 @@ paths:
   or adds are dropped and settlements keep whole reservations (3.33 try 2). Reserve only for a subject that exists (the
   router reads the app's registry item first), or callers create figures under made-up names. An index's projection
   cannot change in place: a new listed kind reuses names the index already projects (`costUsd` in dollars), or it needs a new index.
+- A route that sends to addresses a stranger chooses (3.34's app emails) must not tell who is listed: count the request
+  against its limit BEFORE any lookup (an all-dropped email counts too), look up every address whatever its domain,
+  charge for every address asked for (not the kept ones), answer the same body at one fixed time racing the work, never
+  report a failed send, and log counts only. Server-only routes check `checkServerKey` (`app-token/token.ts`), which
+  never accepts an edit link. SES events reach a function through EventBridge only by a rule the access stack makes
+  (`aws.ses` source); the event holds recipients' addresses, so the handler logs names and counts only.

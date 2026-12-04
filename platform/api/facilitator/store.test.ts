@@ -95,6 +95,8 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
               { pk: { S: "OTHER#x" }, sk: { S: "DAY#2026-12-04" }, costUsd: { N: "1" } },
             ],
           };
+        case "app-email":
+          return { Items: [{ nickname: { S: "ada" }, kind: { S: "complaints" }, createdAt: { S: "t" } }, { nickname: { S: "bob" }, kind: { S: "odd" } }, { kind: { S: "bounces" } }] };
         default:
           return {};
       }
@@ -113,6 +115,11 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
       { nickname: "ada", day: "2026-12-04", usd: 0.25 },
       { nickname: null, day: "2026-12-04", usd: 3.5 },
     ]);
+    // Ticket 3.34: apps whose sending is stopped (an unknown reason reads as bounces; an item without a name is left out).
+    expect(roster.emailStops).toEqual([
+      { nickname: "ada", kind: "complaints", since: "t" },
+      { nickname: "bob", kind: "bounces", since: null },
+    ]);
     expect(sent.every((c) => c.name === "QueryCommand")).toBe(true);
     for (const { input } of sent) {
       const query = input as unknown as QueryCommandInput & Named;
@@ -129,8 +136,8 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
         for (const name of attributeNames(query)) expect(FACILITATOR_INDEX_READ_ATTRIBUTES as readonly string[], name).toContain(name);
       }
     }
-    // Five types (the profiles over two pages) and the Retry requests.
-    expect(sent).toHaveLength(7);
+    // Seven types (the profiles over two pages) and the Retry requests.
+    expect(sent).toHaveLength(8);
   });
 
   it("writes Pause, Add budget, Retry and both flag decisions with only the role's attribute names and limited return values", async () => {
@@ -200,5 +207,18 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
       placeholdersMatch(input as Named);
       expect(input["ProjectionExpression"]).toBeDefined();
     }
+  });
+});
+
+describe("DynamoFacilitatorStore: turning an app's sending back on (ticket 3.34)", () => {
+  it("removes only the app's STOP item, only while it exists, returning nothing; false when it was not stopped", async () => {
+    let calls = 0;
+    const { client, sent } = stub(() => (++calls === 2 ? conditionFailed() : {}));
+    const store = new DynamoFacilitatorStore(client, TABLE);
+    expect(await store.turnEmailOn("Ada-42")).toBe(true);
+    expect(await store.turnEmailOn("ada-42")).toBe(false);
+    expect(sent[0]?.name).toBe("DeleteItemCommand");
+    expect(sent[0]?.input).toEqual({ TableName: TABLE, Key: { pk: { S: "APPEMAIL#ada-42" }, sk: { S: "STOP" } }, ConditionExpression: "attribute_exists(#pk)", ExpressionAttributeNames: { "#pk": "pk" } });
+    placeholdersMatch(sent[0]?.input as Named);
   });
 });

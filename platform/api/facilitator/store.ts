@@ -4,11 +4,13 @@
 // IAM statements allow (infra/lib/config.ts FACILITATOR_INDEX_READ_ATTRIBUTES, FACILITATOR_PARTICIPANT_UPDATE_ATTRIBUTES,
 // RETRY_REQUEST_ATTRIBUTES; checked by ./store.test.ts).
 import {
+  DeleteItemCommand,
   GetItemCommand,
   PutItemCommand,
   QueryCommand,
   UpdateItemCommand,
   type AttributeValue,
+  type DeleteItemCommandOutput,
   type GetItemCommandOutput,
   type PutItemCommandOutput,
   type QueryCommandOutput,
@@ -17,7 +19,7 @@ import {
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
 import { DynamoFlagDecisions } from "../flags/flags.js";
-import { APP_COST_PREFIX, APP_COST_TOTAL_PK, BUILD_ID_PATTERN, BUILD_RETRIES_PK, buildKey, conversationKey, nicknameKey, participantKey, retryRequestKey, type ItemKey } from "../keys.js";
+import { APP_COST_PREFIX, APP_COST_TOTAL_PK, appEmailStopKey, BUILD_ID_PATTERN, BUILD_RETRIES_PK, buildKey, conversationKey, nicknameKey, participantKey, retryRequestKey, type ItemKey } from "../keys.js";
 import { BY_TYPE_INDEX_KEY, BY_TYPE_INDEX_NAME } from "../settings.js";
 import type { BuildStatus } from "../types.js";
 import { limitsFromItem } from "../workshop/settings.js";
@@ -30,6 +32,7 @@ export interface FacilitatorSender {
   send(command: TransactWriteItemsCommand): Promise<TransactWriteItemsCommandOutput>;
   send(command: UpdateItemCommand): Promise<UpdateItemCommandOutput>;
   send(command: PutItemCommand): Promise<PutItemCommandOutput>;
+  send(command: DeleteItemCommand): Promise<DeleteItemCommandOutput>;
 }
 
 const str = (value: string): AttributeValue => ({ S: value });
@@ -47,6 +50,8 @@ export const ROSTER_PROJECTIONS = {
   build: ["buildId", "participantId", "status", "launchedAt", "kind", "changeNumber"],
   // Ticket 3.33: the apps' running-cost figures (one item per app and day, and all apps'), read from their keys.
   "app-cost": ["pk", "sk", "costUsd"],
+  // Ticket 3.34: apps whose email sending is stopped (one `APPEMAIL#<nick>` / `STOP` item each).
+  "app-email": ["nickname", "kind", "createdAt"],
 } as const;
 
 export class DynamoFacilitatorStore extends DynamoFlagDecisions implements FacilitatorStore {
@@ -104,15 +109,21 @@ export class DynamoFacilitatorStore extends DynamoFlagDecisions implements Facil
   }
 
   async roster(): Promise<Roster> {
-    const [profiles, conversations, usage, builds, retries, costs] = await Promise.all([
+    const [profiles, conversations, usage, builds, retries, costs, stops] = await Promise.all([
       this.byType("participant"),
       this.byType("conversation"),
       this.byType("usage"),
       this.byType("build"),
       this.retryRequests(),
       this.byType("app-cost"),
+      this.byType("app-email"),
     ]);
-    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries, appCosts: [] };
+    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries, appCosts: [], emailStops: [] };
+    for (const item of stops) {
+      const nickname = item.nickname?.S;
+      if (nickname === undefined) continue;
+      roster.emailStops.push({ nickname, kind: item.kind?.S === "complaints" ? "complaints" : "bounces", since: item.createdAt?.S ?? null });
+    }
     for (const item of costs) {
       const pk = item.pk?.S;
       const day = item.sk?.S?.startsWith("DAY#") === true ? item.sk.S.slice(4) : undefined;
@@ -279,6 +290,25 @@ export class DynamoFacilitatorStore extends DynamoFlagDecisions implements Facil
       );
     } catch (error) {
       if (!itemConditionFailed(error)) throw error;
+    }
+  }
+
+  /** Ticket 3.34: ends the app's email stop (DeleteItem of its STOP item, only while it exists; nothing comes back). */
+  async turnEmailOn(app: string): Promise<boolean> {
+    const key = appEmailStopKey(app);
+    try {
+      await this.sender.send(
+        new DeleteItemCommand({
+          TableName: this.table,
+          Key: { pk: str(key.pk), sk: str(key.sk) },
+          ConditionExpression: "attribute_exists(#pk)",
+          ExpressionAttributeNames: { "#pk": "pk" },
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (itemConditionFailed(error)) return false;
+      throw error;
     }
   }
 }

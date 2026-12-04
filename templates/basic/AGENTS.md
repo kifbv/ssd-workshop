@@ -61,10 +61,10 @@ shell and no package manager. You cannot run or preview the app, so check your w
      public and the deploy check refuses them. A service that needs a key (the ones `SPEC.md` names under
      "## Secrets", or under "## Server") is never called from the page: the app's server code calls it, with the key
      the workshop gives it by name (rule 17), and the page asks the server code. Never ask the visitor for the key.
-     What server code cannot do yet (sending emails, a sign-in of the app's own): build everything else the spec
-     asks for, and where that part would show, show a friendly note with the class `status`:
-     "This part is not available in the workshop yet." (a disabled "Send email" button with it next to
-     it). Free services that need no key are built in full in the page.
+     Emails go through the workshop (rule 17, `workshop.email.send`), never through an outside mail service. What
+     server code cannot do yet (a sign-in of the app's own): build everything else the spec asks for, and where that
+     part would show, show a friendly note with the class `status`: "This part is not available in the workshop yet."
+     Free services that need no key are built in full in the page.
    - Prefer these services: they need no key and answer browsers (they allow other sites to read
      them). Use the one that fits; any other service that needs no key is allowed too.
      - Wikipedia, summaries and pictures of any article, film posters included (the summary's
@@ -402,6 +402,28 @@ shell and no package manager. You cannot run or preview the app, so check your w
      `workshop.data.get(key)`, `.set(key, value)`, `.remove(key)`, `workshop.media.upload(data)` (`bytes`) and
      `.remove(address)`. It reaches only this app's data and files, whoever called: check `request.editor` before
      a write that only the app's builder may make.
+   - Emails (only when `SPEC.md` asks the app to send one): the server code sends it with
+     `await workshop.email.send({ to, subject, text })` (Python: `workshop.email.send(to=..., subject=..., text=...)`),
+     never from the page and never through another mail service. `to` is one address or a list of at most 10;
+     `subject` one line of at most 200 characters; `text` plain text of at most 10,000 characters (no HTML, no
+     attachments). The workshop sends it from its own address with a last line naming the app, only to colleagues on
+     the workshop's list or at the company's email domain: other recipients are left out without a word, so never
+     promise the visitor that a given person got it ("Sent." is enough). At most 50 a day per app (each call
+     counts once). It throws with a `message` when refused (the daily limit, sending stopped after bounces or spam
+     reports, server code switched off): answer `{ status: 502, body: { message } }` and let the page show it.
+
+     ```js
+     export async function handle(request, workshop) {
+       if (request.method === "POST" && request.path === "/remind") {
+         const { to, note } = JSON.parse(request.body || "{}");
+         await workshop.email.send({ to: to, subject: "Reminder: team lunch", text: "Hello,\n\n" + String(note || "") });
+         return { body: { message: "Sent." } };
+       }
+       return { status: 404, body: { message: "Not found." } };
+     }
+     ```
+
+     Wrap the call in `try`/`catch` as for any service. Never print an email address (Logs below).
    - Schedules (only when `SPEC.md` asks for work done on a schedule): `server/schedules.json`, a list of at most 3,
      such as `[{ "name": "refresh", "every": 60 }]`: a name of lower-case letters, digits and dashes, and `every` in
      minutes, a multiple of 15 from 15 to 1440 (60 runs on the hour, 1440 at midnight UTC). Each run calls `handle`
