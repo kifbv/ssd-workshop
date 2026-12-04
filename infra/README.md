@@ -607,6 +607,90 @@ Ticket 3.32 try 2 (as Franck unless said otherwise):
     --role-name ssd-workshop-app-server-<nick>` and `aws logs describe-log-groups --log-group-name-prefix
     ssd-workshop-app-server-<nick>` find nothing, and `describe-parameters` finds no `workshop-server` parameter.
 
+## Apps' emails (ticket 3.34)
+
+```mermaid
+sequenceDiagram
+  participant S as App's server code (workshop.email.send)
+  participant F as ssd-workshop-api-app-email
+  participant T as ssd-workshop-data
+  participant E as SES (set ssd-workshop-email)
+  participant B as EventBridge default bus
+  participant C as ssd-workshop-api-app-email-events
+  S->>F: POST /api/apps/nick/email {to, subject, text} (Bearer server key only)
+  F->>T: server key? switch on? STOP? count 1 of 50 today (else 401 / 503 / 409 / 429)
+  F->>T: reserve the cost (3.33 caps, else 429)
+  F->>T: each address on the allow-list? (or at a company domain)
+  F->>E: one plain-text copy per kept address, tag ssd-workshop-app=nick
+  F-->>S: 202 at 3 s, the same whoever was kept
+  E->>B: bounce / complaint
+  B->>C: rule ssd-workshop-email-events
+  C->>T: count; STOP at 3 permanent bounces or 1 complaint a day
+```
+
+### Before merging (Franck)
+
+1. **Apply the access stack** (note: `/mnt/project-files/phase-3d/ticket-3.34/access-stack-change.md`): two new
+   resources, the configuration set's event destination `SesEmailEvents` (bounces and complaints to the default
+   EventBridge bus) and the rule `ssd-workshop-email-events` (targets `ssd-workshop-api-app-email-events`). No policy
+   changes. Merged before that, apps' emails still send, but bounces and complaints are not counted, so nothing stops.
+2. **The company's email domains** start empty: apps reach only people on the workshop's allow-list. Set them on the
+   dashboard (Workshop controls, "Company email domains") if colleagues outside the list should receive apps' emails.
+3. Emails are server code's: they follow the switch "Apps may run server code" (off by default).
+
+### Live check (after the deploy and the access stack)
+
+As Franck (`AWS_PROFILE=franck`, your own machine: the key and the simulator addresses appear only in your terminal),
+with a live test app `<nick>` that has server code, and "Apps may run server code" on:
+
+```sh
+NICK=<nick>
+KEY=$(aws ssm get-parameter --region eu-central-1 --with-decryption --name /ssd-workshop/apps/$NICK/workshop-server --query Parameter.Value --output text)
+mail() { curl -sS -w ' %{http_code} %{time_total}s\n' -X POST -H "authorization: Bearer $KEY" -H 'content-type: application/json' --data "$1" https://workshop.rankly.games/api/apps/$NICK/email; }
+```
+
+1. Set "Company email domains" to `simulator.amazonses.com` on the dashboard (the SES mailbox simulator: no real
+   person, no reputation cost).
+2. `mail '{"to":"success@simulator.amazonses.com","subject":"Check","text":"Hello"}'` answers 202 "Accepted. ..." after
+   about 3 s. The function's log group (`ssd-workshop-api-app-email`) shows `"outcome":"accepted","sent":1`.
+3. Criterion 2, bounces: run `mail '{"to":"bounce@simulator.amazonses.com","subject":"Check","text":"Hello"}'` three
+   times. Within a minute the log group `ssd-workshop-api-app-email-events` shows `"outcome":"counted"`, then
+   `"outcome":"stopped","kind":"bounce"`; the next `mail` answers 409 "This app's emails are stopped ..."; the
+   dashboard shows the app under "Apps' emails stopped". Press "Turn sending back on": the card goes within 5 s and
+   step 2 answers 202 again.
+4. Complaints: `mail '{"to":"complaint@simulator.amazonses.com","subject":"Check","text":"Hello"}'` once stops it
+   again (`"kind":"complaint"`); turn it back on.
+5. Criterion 3, no address in any log:
+
+   ```sh
+   for g in ssd-workshop-api-app-email ssd-workshop-api-app-email-events; do
+     aws logs filter-log-events --region eu-central-1 --log-group-name $g --filter-pattern '"@"' --query 'events[].message'
+   done
+   # expect: [] twice (the API keeps no access log)
+   ```
+
+6. Refusals: `curl` with the app's edit link instead of `$KEY` answers 401; eleven addresses answer 400 and send
+   nothing; `aws dynamodb get-item --table-name ssd-workshop-data --key "{\"pk\":{\"S\":\"APPEMAIL#$NICK\"},\"sk\":{\"S\":\"DAY#$(date -u +%F)\"}}"`
+   shows `sent` counting each accepted or left-out email (never above 50).
+   3.34 try 2: `curl -sS -X POST -H 'content-type: application/json' --data '{}' https://workshop.rankly.games/api/apps/$NICK/email`
+   (no `authorization`) answers 401 "Only the app's server code may send emails ..." from WAF (`ssd-workshop-email-auth`
+   in the web ACL's sampled requests), and `PUT /api/admin/app-email-domains` with `gmail.com` answers 400.
+7. Clear the domain field again (or set the company's real domains), and `npm run participant -- reset <nick>` if
+   the test app should go.
+
+Not verified before this check: that SES puts the message tags under `detail.mail.tags` in the EventBridge event
+exactly as the rule and `readEmailEvent` expect (AWS's documented shape, used in the unit tests), and that the rule's
+invoke permission (`SourceArn` the rule, `SourceAccount` the account) lets it through.
+
+### Cost
+
+Normal use: SES $0.10 per 1,000 copies, at most 500 copies per app a day (50 emails of 10), all inside the app's
+running-cost cap (3.33); Lambda, table and event costs are cents. Worst case if someone held the route's throttle
+(5 a second, 432,000 requests a day) with made-up keys (since 3.34 try 2 WAF allows one address 100 a 5 minutes and
+refuses a request without a Bearer token before API Gateway, so that takes at least 3 addresses; WAF's two rules add
+$2 a month): each is refused after one read (401), about $1.70 a day in
+API Gateway, CloudFront, WAF, Lambda, DynamoDB and logs; accepted emails stay bounded by 50 per app a day.
+
 ## Check after the libraries and looks deploy (ticket 3.30)
 
 CloudFront gets a new apps headers policy, `ssd-workshop-apps-v4` (v3 stays, retained: Franck may delete it after the

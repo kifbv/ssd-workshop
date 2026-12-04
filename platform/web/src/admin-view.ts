@@ -12,6 +12,8 @@ export const RESUME_PATH = "/api/admin/resume";
 export const APP_AI_PATH = "/api/admin/app-ai";
 /** Ticket 3.32 try 2: the switch "Apps may run server code" (`PUT {"enabled": true|false}`), off by default. */
 export const APP_SERVERS_PATH = "/api/admin/app-servers";
+/** Ticket 3.34: the company's email domains apps may email (`PUT {"domains": [...]}`), none by default. */
+export const APP_EMAIL_DOMAINS_PATH = "/api/admin/app-email-domains";
 
 /** The caps, in the order the page shows them (the API's field names); the last two since ticket 3.33. */
 export const CAP_FIELDS = ["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd"] as const;
@@ -32,6 +34,8 @@ export interface AdminSettings {
   appAiEnabled: boolean;
   /** Ticket 3.32 try 2: "Apps may run server code" (off unless the API says it is on). */
   appServersEnabled: boolean;
+  /** Ticket 3.34: the company's email domains (absent from an older API: none). */
+  appEmailDomains?: string[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -45,7 +49,29 @@ export function parseSettings(body: unknown): AdminSettings | undefined {
   // Ticket 3.33: an older API without the running-cost caps reads as their defaults.
   const appDailyCapUsd = isNumber(body["appDailyCapUsd"]) ? body["appDailyCapUsd"] : 1;
   const allAppsDailyCapUsd = isNumber(body["allAppsDailyCapUsd"]) ? body["allAppsDailyCapUsd"] : 15;
-  return { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, appDailyCapUsd, allAppsDailyCapUsd, stopped, appAiEnabled: body["appAiEnabled"] === true, appServersEnabled: body["appServersEnabled"] === true };
+  return { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, appDailyCapUsd, allAppsDailyCapUsd, stopped, appAiEnabled: body["appAiEnabled"] === true, appServersEnabled: body["appServersEnabled"] === true, ...(Array.isArray(body["appEmailDomains"]) ? { appEmailDomains: domainsOf(body["appEmailDomains"]) } : {}) };
+}
+
+/** Ticket 3.34: the domains as the API lists them (anything else reads as none). */
+const domainsOf = (value: unknown): string[] => (Array.isArray(value) ? value.filter((d): d is string => typeof d === "string") : []);
+
+/** Ticket 3.34: the domains field's text ("company.example, mail.company.example"). */
+export const domainsText = (domains: readonly string[]): string => domains.join(", ");
+
+/** Ticket 3.34: the PUT body from the field as typed (commas or spaces between domains); the API checks each one. */
+export const domainsBody = (text: string): { domains: string[] } => ({ domains: text.split(/[\s,;]+/).filter((d) => d !== "") });
+
+/** Ticket 3.34: the line under the domains field. */
+export const domainsState = (domains: readonly string[]): string => (domains.length === 0 ? ADMIN_TEXTS.domainsNone : `Apps may email people on the allow-list and at ${domainsText(domains)}.`);
+
+/** Ticket 3.34: `PUT /api/admin/app-email-domains`. */
+export function domainsResult(answer: ApiAnswer): { kind: "saved"; settings: AdminSettings; message: string } | { kind: "invalid" | "error"; message: string } | { kind: "signed-out" } | { kind: "not-admin" } {
+  if (answer.status === 401) return { kind: "signed-out" };
+  if (answer.status === 404) return { kind: "not-admin" };
+  if (answer.status === 0) return { kind: "error", message: ADMIN_TEXTS.offline };
+  if (answer.status === 400) return { kind: "invalid", message: messageOf(answer.body) ?? ADMIN_TEXTS.domainsSaveFailed };
+  const settings = answer.status === 200 ? parseSettings(answer.body) : undefined;
+  return settings ? { kind: "saved", settings, message: ADMIN_TEXTS.domainsSaved } : { kind: "error", message: ADMIN_TEXTS.domainsSaveFailed };
 }
 
 /** How a field shows a cap: dollars with two decimals ("5.00"), the counts as whole numbers. */

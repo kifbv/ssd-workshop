@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ADMIN_TEXTS, capErrorText } from "../../api/workshop/texts.js";
-import { APP_AI_PATH, appAiText, appServersText, capsBody, fieldValue, parseSettings, saveResult, settingsResult, stateText, switchResult } from "./admin-view.js";
+import { APP_AI_PATH, APP_EMAIL_DOMAINS_PATH, appAiText, appServersText, capsBody, domainsBody, domainsResult, domainsState, domainsText, fieldValue, parseSettings, saveResult, settingsResult, stateText, switchResult } from "./admin-view.js";
 
 const settings = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: false, appAiEnabled: false, appServersEnabled: false };
 
@@ -116,5 +116,32 @@ describe("admin view: the switch \"Apps may use AI\" (ticket 3.21)", () => {
     expect(appServersText({ appServersEnabled: true, stopped: true })).toBe(ADMIN_TEXTS.appServersStopped);
     expect(parseSettings({ ...settings, appServersEnabled: true })?.appServersEnabled).toBe(true);
     expect(parseSettings({ ...settings, appServersEnabled: "true" })?.appServersEnabled).toBe(false);
+  });
+});
+
+describe("admin view: the company's email domains (ticket 3.34)", () => {
+  it("reads the domains when the API lists them, and leaves them out for an older API", () => {
+    expect(APP_EMAIL_DOMAINS_PATH).toBe("/api/admin/app-email-domains");
+    expect(parseSettings({ ...settings, appEmailDomains: ["company.example", 3] })?.appEmailDomains).toEqual(["company.example"]);
+    expect(parseSettings(settings)).not.toHaveProperty("appEmailDomains");
+  });
+
+  it("shows the field and its line, and sends what was typed (commas, semicolons or spaces between)", () => {
+    expect(domainsText(["company.example", "mail.company.example"])).toBe("company.example, mail.company.example");
+    expect(domainsBody(" company.example,mail.company.example ;  other.example ")).toEqual({ domains: ["company.example", "mail.company.example", "other.example"] });
+    expect(domainsBody("  ")).toEqual({ domains: [] });
+    expect(domainsState([])).toBe(ADMIN_TEXTS.domainsNone);
+    expect(domainsState(["company.example"])).toBe("Apps may email people on the allow-list and at company.example.");
+  });
+
+  it("reads the save's answer: saved, the API's reason for a bad domain, signed out, not the admin, offline", () => {
+    const saved = domainsResult({ status: 200, body: { ...settings, appEmailDomains: ["company.example"] } });
+    expect(saved).toEqual({ kind: "saved", settings: { ...settings, appEmailDomains: ["company.example"] }, message: ADMIN_TEXTS.domainsSaved });
+    expect(domainsResult({ status: 400, body: { message: "Not a domain." } })).toEqual({ kind: "invalid", message: "Not a domain." });
+    expect(domainsResult({ status: 400, body: {} })).toEqual({ kind: "invalid", message: ADMIN_TEXTS.domainsSaveFailed });
+    expect(domainsResult({ status: 401, body: {} })).toEqual({ kind: "signed-out" });
+    expect(domainsResult({ status: 404, body: {} })).toEqual({ kind: "not-admin" });
+    expect(domainsResult({ status: 0, body: undefined })).toEqual({ kind: "error", message: ADMIN_TEXTS.offline });
+    expect(domainsResult({ status: 500, body: {} })).toEqual({ kind: "error", message: ADMIN_TEXTS.domainsSaveFailed });
   });
 });

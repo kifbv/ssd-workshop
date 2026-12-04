@@ -401,3 +401,17 @@ paths:
   (`GetLogEvents`, `FilterLogEvents`, `StartQuery`, `StartLiveTail`, `GetLogRecord`, `GetQueryResults`, all on
   `log-group:`; `GetLogEvents` on a log stream, which the group's `*` covers) in `-deploy-read`
   (`NoAppServerLogsForSessions`), never by dropping the general log read.
+- SES bounce and complaint events (ticket 3.34): a configuration set event destination to the default EventBridge bus
+  (`AWS::SES::ConfigurationSetEventDestination`, `MatchingEventTypes` lower-case `bounce`/`complaint`) plus a rule on
+  `aws.ses` that matches `detail.mail.tags` (`ses:configuration-set` and the app's own tag): both in the access stack,
+  since the deploy policies deny rules whose source is not `ssd-workshop.*`. The API stack adds only the function's
+  invoke permission (`events.amazonaws.com`, `sourceArn` the rule's fixed ARN from `config.ts`, `sourceAccount`).
+- A route whose callers are other workloads (3.34's email route, called by apps' server code) still needs the WAF pair
+  every shared-throttle route gets (a Bearer junk filter with the route's own 401 body, and a per-address rate rule below
+  a third of the throttle; 3.34 try 2's `ssd-workshop-email-auth` / `-email-rate`): anyone can call it with a made-up
+  key. Lambda functions outside a VPC share AWS's outgoing addresses, so size the limit for several apps behind one.
+- A WAF rule for ONE route under `/api/apps/<nick>/...` matches that route's path exactly (an inline `RegexMatchStatement`,
+  `^/api/apps/[A-Za-z0-9-]{3,20}/email$`, after `URL_DECODE` + `NORMALIZE_PATH`), never `STARTS_WITH` + `CONTAINS "/email"`:
+  that also caught `/api/apps/x/server/emails` and every route of an app named `email...` (3.34 try 3). The inline regex
+  needs only `wafv2:UpdateWebACL` (a RegexPatternSet is another resource the deploy role cannot make) and costs fewer
+  WCU than two byte matches; the synth test runs the regex on paths that must and must not match.

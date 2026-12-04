@@ -13,7 +13,7 @@ import {
 import { FAILED_MESSAGE, notFoundResponse } from "../participant/participant.js";
 import { requireSession, type SessionReader } from "../session/session.js";
 import { errorName } from "../sign-in/code-request.js";
-import { CAP_RANGES, NO_CHANGE_LIMIT, parseCaps, type WorkshopSettings } from "../workshop/settings.js";
+import { CAP_RANGES, MAX_EMAIL_DOMAINS, NO_CHANGE_LIMIT, parseCaps, parseEmailDomains, type WorkshopSettings } from "../workshop/settings.js";
 import type { SettingsStore } from "../workshop/store.js";
 
 export const SETTINGS_GET_ROUTE = "GET /api/admin/settings";
@@ -24,10 +24,17 @@ export const RESUME_ROUTE = "POST /api/admin/resume";
 export const APP_AI_ROUTE = "PUT /api/admin/app-ai";
 /** Ticket 3.32 try 2: the switch "Apps may run server code" (`{"enabled": true|false}`), off by default. */
 export const APP_SERVERS_ROUTE = "PUT /api/admin/app-servers";
-export const ADMIN_ROUTES = [SETTINGS_GET_ROUTE, SETTINGS_PUT_ROUTE, STOP_ROUTE, RESUME_ROUTE, APP_AI_ROUTE, APP_SERVERS_ROUTE] as const;
+/** Ticket 3.34: the company's email domains apps may email (`{"domains": ["example.com"]}`), none by default. */
+export const APP_EMAIL_DOMAINS_ROUTE = "PUT /api/admin/app-email-domains";
+export const ADMIN_ROUTES = [SETTINGS_GET_ROUTE, SETTINGS_PUT_ROUTE, STOP_ROUTE, RESUME_ROUTE, APP_AI_ROUTE, APP_SERVERS_ROUTE, APP_EMAIL_DOMAINS_ROUTE] as const;
 
 /** Ticket 3.21: the 400 answer of the switch route. */
 export const BAD_APP_AI_MESSAGE = "Send enabled: true or false, as JSON.";
+/** Ticket 3.34: the 400 answer of the email domains route. */
+export const BAD_EMAIL_DOMAINS_MESSAGE = `Send domains: a list of at most ${MAX_EMAIL_DOMAINS} email domains (such as "example.com"), as JSON.`;
+/** Ticket 3.34 try 2: the 400 answer when a domain is a public webmail one (workshop/settings.ts PUBLIC_WEBMAIL_DOMAINS). */
+export const PUBLIC_WEBMAIL_MESSAGE =
+  "Public webmail domains (such as gmail.com, outlook.com or gmx.de) cannot be company email domains: anyone can have an address there. Give only the company's own domains.";
 
 /** The 400 answer, naming the allowed ranges (never echoing what was sent). */
 export const BAD_SETTINGS_MESSAGE =
@@ -37,8 +44,8 @@ export const BAD_SETTINGS_MESSAGE =
   `appDailyCapUsd (${CAP_RANGES.appDailyCapUsd.min} to ${CAP_RANGES.appDailyCapUsd.max} dollars) and ` +
   `allAppsDailyCapUsd (${CAP_RANGES.allAppsDailyCapUsd.min} to ${CAP_RANGES.allAppsDailyCapUsd.max} dollars), as numbers.`;
 
-export type AdminRoute = "settings-get" | "settings-put" | "stop" | "resume" | "app-ai" | "app-servers" | "unknown";
-export type AdminOutcome = "ok" | "saved" | "stopped" | "resumed" | "app-ai-on" | "app-ai-off" | "app-servers-on" | "app-servers-off" | "unauthorized" | "removed" | "not-found" | "invalid-request" | "unsupported-media-type" | "failed";
+export type AdminRoute = "settings-get" | "settings-put" | "stop" | "resume" | "app-ai" | "app-servers" | "app-email-domains" | "unknown";
+export type AdminOutcome = "ok" | "saved" | "stopped" | "resumed" | "app-ai-on" | "app-ai-off" | "app-servers-on" | "app-servers-off" | "app-email-domains-saved" | "unauthorized" | "removed" | "not-found" | "invalid-request" | "unsupported-media-type" | "failed";
 
 /** The only things ever logged: route and outcome (no id, no values, no body). */
 export interface AdminLogEntry {
@@ -56,7 +63,7 @@ export interface AdminDeps {
 }
 
 /** The settings as the API returns them. */
-export function settingsBody(settings: WorkshopSettings): Record<string, unknown> {
+export function settingsBody(settings: WorkshopSettings, appEmailDomains: string[] = []): Record<string, unknown> {
   return {
     aiBudgetUsd: settings.aiBudgetUsd,
     changeRequestsPerPerson: settings.changeRequestsPerPerson,
@@ -66,7 +73,15 @@ export function settingsBody(settings: WorkshopSettings): Record<string, unknown
     stopped: settings.stopped,
     appAiEnabled: settings.appAiEnabled,
     appServersEnabled: settings.appServersEnabled,
+    // Ticket 3.34: the company's email domains apps may email.
+    appEmailDomains,
   };
+}
+
+/** Every admin answer: the settings now, with the email domains (ticket 3.34). */
+async function currentBody(deps: AdminDeps): Promise<Record<string, unknown>> {
+  const [settings, domains] = await Promise.all([deps.settings.getSettings(), deps.settings.getAppEmailDomains()]);
+  return settingsBody(settings, domains);
 }
 
 function routeOf(request: HttpRequest): AdminRoute {
@@ -76,6 +91,7 @@ function routeOf(request: HttpRequest): AdminRoute {
   if (request.routeKey === RESUME_ROUTE) return "resume";
   if (request.routeKey === APP_AI_ROUTE) return "app-ai";
   if (request.routeKey === APP_SERVERS_ROUTE) return "app-servers";
+  if (request.routeKey === APP_EMAIL_DOMAINS_ROUTE) return "app-email-domains";
   return "unknown";
 }
 
@@ -84,13 +100,19 @@ async function route(request: HttpRequest, deps: AdminDeps, which: AdminRoute): 
   if (!session.ok) return { outcome: session.reason === "removed" ? "removed" : "unauthorized", response: session.response };
   // Participants and facilitators see the same 404 as for an unknown route; nothing is read or written.
   if (session.role !== "admin" || which === "unknown") return { outcome: "not-found", response: notFoundResponse() };
-  if (which === "settings-get") return { outcome: "ok", response: jsonResponse(200, settingsBody(await deps.settings.getSettings())) };
+  if (which === "settings-get") return { outcome: "ok", response: jsonResponse(200, await currentBody(deps)) };
   // Writes need a JSON body, like every other write of the API (a plain form post cannot send one).
   if (!isJsonContentType(request)) return { outcome: "unsupported-media-type", response: unsupportedMediaTypeResponse() };
   if (which === "stop" || which === "resume") {
     // The body is not read: pressing Stop (or Resume) twice is harmless.
     await deps.settings.setStopped(which === "stop", deps.now().toISOString());
-    return { outcome: which === "stop" ? "stopped" : "resumed", response: jsonResponse(200, settingsBody(await deps.settings.getSettings())) };
+    return { outcome: which === "stop" ? "stopped" : "resumed", response: jsonResponse(200, await currentBody(deps)) };
+  }
+  if (which === "app-email-domains") {
+    const parsed = parseEmailDomains(readJsonObject(request)?.["domains"]);
+    if (!parsed.ok) return { outcome: "invalid-request", response: jsonResponse(400, { message: parsed.reason === "webmail" ? PUBLIC_WEBMAIL_MESSAGE : BAD_EMAIL_DOMAINS_MESSAGE }) };
+    await deps.settings.setAppEmailDomains(parsed.domains, deps.now().toISOString());
+    return { outcome: "app-email-domains-saved", response: jsonResponse(200, await currentBody(deps)) };
   }
   if (which === "app-ai" || which === "app-servers") {
     const enabled = readJsonObject(request)?.["enabled"];
@@ -98,7 +120,7 @@ async function route(request: HttpRequest, deps: AdminDeps, which: AdminRoute): 
     if (which === "app-ai") await deps.settings.setAppAi(enabled, deps.now().toISOString());
     else await deps.settings.setAppServers(enabled, deps.now().toISOString());
     const outcome: AdminOutcome = which === "app-ai" ? (enabled ? "app-ai-on" : "app-ai-off") : enabled ? "app-servers-on" : "app-servers-off";
-    return { outcome, response: jsonResponse(200, settingsBody(await deps.settings.getSettings())) };
+    return { outcome, response: jsonResponse(200, await currentBody(deps)) };
   }
   const body = readJsonObject(request);
   const parsed = body === undefined ? undefined : parseCaps(body);
@@ -106,7 +128,7 @@ async function route(request: HttpRequest, deps: AdminDeps, which: AdminRoute): 
     return { outcome: "invalid-request", response: jsonResponse(400, { message: BAD_SETTINGS_MESSAGE, ...(parsed === undefined ? {} : { invalid: parsed.invalid }) }) };
   }
   await deps.settings.putCaps(parsed.caps, deps.now().toISOString());
-  return { outcome: "saved", response: jsonResponse(200, settingsBody(await deps.settings.getSettings())) };
+  return { outcome: "saved", response: jsonResponse(200, await currentBody(deps)) };
 }
 
 /** Routes one request; table failures give a 500 with a generic message (logged by error name only). */

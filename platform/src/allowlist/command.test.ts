@@ -70,6 +70,7 @@ class FakeStore implements AllowListStore {
     deleteRegistry: async (nickname) => this.servers.delete(`registry ${nickname.toLowerCase()}`),
     deleteRole: async (name) => this.servers.delete(`role ${name}`),
     deleteLogGroup: async (name) => this.servers.delete(`logs ${name}`),
+    deleteAppEmails: async (nickname) => (this.servers.delete(`emails ${nickname.toLowerCase()}`) ? 2 : 0),
   };
 
   async remove(email: string): Promise<RemoveResult> {
@@ -421,6 +422,8 @@ describe("allowlist remove (ticket 3.1)", () => {
     for (const who of ["ada", "bob"]) for (const part of ["function", "role"]) store.servers.add(`${part} ssd-workshop-app-server-${who}`);
     store.servers.add("registry ada");
     store.servers.add("logs ssd-workshop-app-server-ada");
+    // Ticket 3.34 try 2: both apps have email items (STOP and day counters).
+    for (const who of ["ada", "bob"]) store.servers.add(`emails ${who}`);
     // A date whose value is already gone still goes.
     store.secretDates.get(appSecretsPk("Ada"))?.add("SECRET#OLD_KEY");
     // Without --yes nothing is deleted.
@@ -434,7 +437,7 @@ describe("allowlist remove (ticket 3.1)", () => {
     expect(store.secretDates.get(appSecretsPk("Ada"))?.size).toBe(0);
     expect([...(store.secretDates.get(appSecretsPk("Bob")) ?? [])]).toEqual(["SECRET#WEATHER_KEY"]);
     // Ticket 3.32 try 2 (finding E): her app's server code goes too, Bob's stays.
-    expect([...store.servers]).toEqual(["function ssd-workshop-app-server-bob", "role ssd-workshop-app-server-bob"]);
+    expect([...store.servers]).toEqual(["function ssd-workshop-app-server-bob", "role ssd-workshop-app-server-bob", "emails bob"]);
     const text = output();
     for (const secret of ["@", "p-ada-1", valueOf("AdaWEATHER_KEY"), valueOf("AdaMAP_TOKEN"), valueOf("BobWEATHER_KEY")]) expect(text, secret).not.toContain(secret);
   });

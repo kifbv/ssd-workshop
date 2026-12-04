@@ -174,3 +174,90 @@ export function limitsFromItem(item: Record<string, AttributeValue> | undefined)
 export function budgetFor(settings: Pick<WorkshopSettings, "aiBudgetUsd">, limits: Pick<ParticipantLimits, "extraBudget">): number {
   return toCents(settings.aiBudgetUsd + limits.extraBudget);
 }
+
+/**
+ * Ticket 3.34: the company's email domains, an admin setting (`appEmailDomains` on `SETTINGS`, a list; empty by default).
+ * Apps' emails reach an address only when it is on the workshop's allow-list or its domain (after the `@`, exactly,
+ * lower-cased; no subdomains) is one of these. The company's domain is not known to the workshop: Franck sets it.
+ */
+export const MAX_EMAIL_DOMAINS = 10;
+const EMAIL_DOMAIN_PATTERN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Ticket 3.34 try 2: public webmail domains, refused as company domains (anyone can have an address there, so naming
+ * one would open apps' emails to the world); a subdomain of any of them is refused too. An entry `<name>.*` (try 3)
+ * stands for every country domain of that service: `<name>.<tld>` (gmx.de, hotmail.fr) or `<name>.<sld>.<cctld>` where
+ * `<sld>` is one of WEBMAIL_SECOND_LEVEL (yahoo.co.uk, yahoo.com.br), so a company's own `gmx.mycorp.com` stays allowed.
+ */
+export const PUBLIC_WEBMAIL_DOMAINS = [
+  "gmail.com",
+  "googlemail.com",
+  "outlook.*",
+  "hotmail.*",
+  "live.*",
+  "msn.com",
+  "yahoo.*",
+  "ymail.com",
+  "icloud.com",
+  "me.com",
+  "aol.com",
+  "proton.me",
+  "protonmail.com",
+  "tutanota.com",
+  "zoho.com",
+  "mail.com",
+  "gmx.*",
+  "web.de",
+  "t-online.de",
+  "posteo.de",
+  "freenet.de",
+  "yandex.*",
+  "mail.ru",
+  "orange.fr",
+  "free.fr",
+  "wanadoo.fr",
+  "laposte.net",
+] as const;
+
+/** The second-level labels a `<name>.*` entry accepts before a country domain (yahoo.co.uk, yahoo.com.br). */
+const WEBMAIL_SECOND_LEVEL: readonly string[] = ["co", "com", "net", "org"];
+
+/** True when the domain (lower-case) is, or is under, a public webmail domain. */
+export function isPublicWebmailDomain(domain: string): boolean {
+  const labels = domain.split(".");
+  return PUBLIC_WEBMAIL_DOMAINS.some((entry) => {
+    if (entry.endsWith(".*")) {
+      const name = entry.slice(0, -2);
+      const at = labels.lastIndexOf(name);
+      if (at < 0) return false;
+      const after = labels.length - at - 1;
+      return after === 1 || (after === 2 && WEBMAIL_SECOND_LEVEL.includes(labels[at + 1] ?? ""));
+    }
+    return domain === entry || domain.endsWith(`.${entry}`);
+  });
+}
+
+/**
+ * The domains from a request (`["example.com", ...]`, trimmed, lower-cased, repeats removed); `invalid` when not a list of
+ * up to MAX_EMAIL_DOMAINS domain names, `webmail` when one is a public webmail domain (3.34 try 2).
+ */
+export function parseEmailDomains(value: unknown): { ok: true; domains: string[] } | { ok: false; reason: "invalid" | "webmail" } {
+  if (!Array.isArray(value) || value.length > MAX_EMAIL_DOMAINS) return { ok: false, reason: "invalid" };
+  const domains: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") return { ok: false, reason: "invalid" };
+    const domain = raw.trim().toLowerCase();
+    if (!EMAIL_DOMAIN_PATTERN.test(domain)) return { ok: false, reason: "invalid" };
+    if (!domains.includes(domain)) domains.push(domain);
+  }
+  if (domains.some(isPublicWebmailDomain)) return { ok: false, reason: "webmail" };
+  return { ok: true, domains };
+}
+
+/** The stored domains (a list of strings); malformed entries are left out, a missing or malformed value is none. */
+export function emailDomainsFromItem(item: Record<string, AttributeValue> | undefined): string[] {
+  const list = item?.["appEmailDomains"]?.L;
+  if (list === undefined) return [];
+  const domains = list.flatMap((v) => (typeof v.S === "string" && EMAIL_DOMAIN_PATTERN.test(v.S) ? [v.S] : []));
+  return [...new Set(domains)].slice(0, MAX_EMAIL_DOMAINS);
+}

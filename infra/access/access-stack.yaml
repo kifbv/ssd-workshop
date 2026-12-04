@@ -1123,6 +1123,43 @@ Resources:
       Name: ssd-workshop-email
       Tags: [{Key: project, Value: ssd-workshop}]
 
+  # Ticket 3.34: SES's bounce and complaint events for workshop emails go to the account's default EventBridge bus
+  # (SNS is not used). Only these two kinds: no delivery, open or click events. Here because the deploy rights cannot
+  # change SES resources.
+  SesEmailEvents:
+    Type: AWS::SES::ConfigurationSetEventDestination
+    Properties:
+      ConfigurationSetName: !Ref SesConfigurationSet
+      EventDestination:
+        Name: ssd-workshop-email-events
+        Enabled: true
+        MatchingEventTypes: [bounce, complaint]
+        EventBridgeDestination:
+          EventBusArn: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
+
+  # Ticket 3.34: the rule that hands apps' bounce and complaint events to the workshop's counting function. Here because
+  # the deploy rights may only make rules with an `ssd-workshop.*` source, and this one names `aws.ses`. It matches only
+  # emails sent through the workshop's configuration set with an app tag (sign-in codes carry none).
+  EmailEventsRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: ssd-workshop-email-events
+      Description: SSD Workshop - bounces and complaints of apps' emails to ssd-workshop-api-app-email-events
+      EventBusName: default
+      State: ENABLED
+      EventPattern:
+        source: [aws.ses]
+        detail-type: [Email Bounced, Email Complaint Received]
+        detail:
+          mail:
+            tags:
+              ses:configuration-set: [ssd-workshop-email]
+              ssd-workshop-app: [{exists: true}]
+      Targets:
+        - Id: ssd-workshop-api-app-email-events
+          Arn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ssd-workshop-api-app-email-events
+      Tags: [{Key: project, Value: ssd-workshop}]
+
   Budget:
     Type: AWS::Budgets::Budget
     Properties:

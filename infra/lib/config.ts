@@ -314,6 +314,9 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
   // Ticket 3.32 try 2: the switch "Apps may run server code" and when it last changed.
   "appServersEnabled",
   "appServersChangedAt",
+  // Ticket 3.34: the company's email domains apps may email, and when they last changed.
+  "appEmailDomains",
+  "appEmailDomainsChangedAt",
 ] as const;
 
 /**
@@ -342,7 +345,7 @@ export const BY_TYPE_INDEX_NAME = `${PREFIX}-by-type`;
 /** Ticket 3.10: the partition key of BY_TYPE_INDEX_NAME (same value as the item's `type`, on the four listed kinds only). */
 export const BY_TYPE_INDEX_KEY = "listType";
 /** Ticket 3.10: the item types the facilitator role may query in BY_TYPE_INDEX_NAME. */
-export const FACILITATOR_INDEX_TYPES = ["participant", "conversation", "usage", "build", "app-cost"] as const;
+export const FACILITATOR_INDEX_TYPES = ["participant", "conversation", "usage", "build", "app-cost", "app-email"] as const;
 /**
  * Ticket 3.10: the non-key attributes BY_TYPE_INDEX_NAME projects (INCLUDE): what one dashboard row needs from a profile
  * (`id`, `nickname`, `role`, `group`, `step`, `stepSince`, `createdAt`, `paused`, `extraBudget`, `changeRequestsUsed`),
@@ -1008,6 +1011,30 @@ export const WAF_SERVER_PATH_SEGMENT = "/server";
 export const WAF_SERVER_RATE_BODY_KEY = "too-many-server-requests";
 export const WAF_SERVER_RATE_BODY = JSON.stringify({ message: "Too many requests to this app's server from this address. Please wait a few minutes and try again." });
 /**
+ * Ticket 3.34 try 2: per address, at most WAF_EMAIL_RATE_LIMIT `POST`s to apps' email route (`/api/apps/<nickname>/email`)
+ * in WAF_RATE_WINDOW_SECONDS (priority 8), then 429 with its own body: the route's throttle (5/s, burst 10) is shared by
+ * every app, so one address must not be able to hold it at 429 (100 per 5 minutes is 0.33/s: filling it takes at least
+ * 3 addresses; the limit must stay below 500). Before it (priority 7), WAF_EMAIL_AUTH_RULE_NAME answers a `POST` there
+ * without `Authorization: Bearer ...` (any case) with the route's own 401, a junk filter as for media writes. Two more
+ * rules on the existing web ACL ($2 a month).
+ * Try 3: both match the path with WAF_EMAIL_PATH_REGEX (an inline `RegexMatchStatement`, after the media rules'
+ * transformations), the email route only: try 2's `STARTS_WITH /api/apps/` + `CONTAINS /email` also caught visitors'
+ * server-code calls (`/api/apps/x/server/emails`) and every route of an app whose nickname starts with `email`, which
+ * got a 401 without CORS. An inline regex needs no RegexPatternSet (the deploy role's `WafManageWorkshopAcl` holds
+ * only web ACL actions) and costs fewer WCU than the two byte matches it replaces.
+ */
+export const WAF_EMAIL_RATE_RULE_NAME = `${PREFIX}-email-rate`;
+export const WAF_EMAIL_RATE_LIMIT = 100;
+export const WAF_EMAIL_RATE_METHOD = "POST";
+/** The email route's path exactly (nicknames are `[A-Za-z0-9-]{3,20}`, platform/api/settings.ts NICKNAME_PATTERN). */
+export const WAF_EMAIL_PATH_REGEX = "^/api/apps/[A-Za-z0-9-]{3,20}/email$";
+export const WAF_EMAIL_RATE_BODY_KEY = "too-many-emails";
+export const WAF_EMAIL_RATE_BODY = JSON.stringify({ message: "Too many emails from this address. Please wait a few minutes and try again." });
+export const WAF_EMAIL_AUTH_RULE_NAME = `${PREFIX}-email-auth`;
+export const WAF_EMAIL_AUTH_BODY_KEY = "server-key-only";
+/** The email route's own 401 (platform/api/app-email/email.ts EMAIL_TEXTS.serverKeyOnly; the synth test compares). */
+export const WAF_EMAIL_AUTH_BODY = JSON.stringify({ message: "Only the app's server code may send emails (workshop.email.send)." });
+/**
  * A blocked request gets 429 with API Gateway's own throttle body, not WAF's default 403: the distribution turns every
  * 403 into the 404 page (ticket 2.5's error response, which CloudFront also applies to WAF's answers), so a block would
  * look like a missing page. The pages and `workshop-data.js` already treat 429 as "too many requests".
@@ -1032,6 +1059,32 @@ export const COST_ANOMALY_FREQUENCY = "DAILY";
 export const COST_ANOMALY_THRESHOLD_USD = 10;
 
 /**
+ * Ticket 3.34: apps' emails. The route `POST /api/apps/{nickname}/email` (server key only) sends through SES; the event
+ * function counts SES's bounce and complaint events per app (EventBridge rule APP_EMAIL_EVENTS_RULE_NAME, made by the
+ * access stack, which alone may name the `aws.ses` source) and stops an app's sending at the threshold. Items:
+ * `APPEMAIL#<nick>` / `DAY#<day>` and `/ STOP` (platform/api/keys.ts). Never an address in them.
+ */
+export const APP_EMAIL_FUNCTION_NAME = `${PREFIX}-api-app-email`;
+export const APP_EMAIL_EVENTS_FUNCTION_NAME = `${PREFIX}-api-app-email-events`;
+export const APP_EMAIL_EVENTS_RULE_NAME = `${PREFIX}-email-events`;
+/** The rule's ARN (default bus): the only source the event function's invoke permission accepts. */
+export const APP_EMAIL_EVENTS_RULE_ARN = `arn:aws:events:${REGION}:${ACCOUNT}:rule/${APP_EMAIL_EVENTS_RULE_NAME}`;
+export const APP_EMAIL_LEADING_KEYS = ["APPEMAIL#*"] as const;
+/** What the route reads of the allow-list (GetItem of `EMAIL#<address>` / `ALLOW`, projected to `email`, as the sign-in). */
+export const APP_EMAIL_ALLOW_READ_ATTRIBUTES = ["pk", "sk", "email"] as const;
+/** What the route reads of `SETTINGS` (the company's email domains, projected). */
+export const APP_EMAIL_SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "appEmailDomains"] as const;
+/** What the route reads (whether `STOP` holds a `status`) and updates (the day's `sent`) in `APPEMAIL#*`. */
+export const APP_EMAIL_ROUTE_READ_ATTRIBUTES = ["pk", "sk", "status"] as const;
+export const APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "day", "expiresAt", "sent"] as const;
+/**
+ * What the event function updates in `APPEMAIL#*` (UpdateItem only): the day's `bounces` and `complaints` (read back),
+ * the `STOP` item's running `bounceTotal` (read back; 3.34 try 2) and its stop (`listType`, `nickname`, `status`, `kind`,
+ * `createdAt`: index-projected names, set once).
+ */
+export const APP_EMAIL_EVENT_UPDATE_ATTRIBUTES = ["pk", "sk", "type", "day", "expiresAt", "bounces", "complaints", "bounceTotal", "listType", "nickname", "status", "kind", "createdAt"] as const;
+
+/**
  * Ticket 3.33: the apps' running-cost figures, one item per app and UTC day (`APPCOST#<nickname>` / `DAY#<day>`) and one
  * for all apps (`APPCOST_TOTAL` / `DAY#<day>`), listed on the by-type index (`listType` "app-cost", FACILITATOR_INDEX_TYPES).
  * `APPCOST#*` never matches `APPCOST_TOTAL` (the character after `APPCOST` is `_`), and no other role's pattern
@@ -1049,4 +1102,5 @@ export const APP_COST_WRITER_FUNCTIONS = [
   APP_SCHEDULES_FUNCTION_NAME,
   APP_DATA_FUNCTION_NAME,
   APP_MEDIA_FUNCTION_NAME,
+  APP_EMAIL_FUNCTION_NAME,
 ] as const;

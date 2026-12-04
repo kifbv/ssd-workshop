@@ -335,6 +335,35 @@ describe("the agent's settings (criterion 2)", () => {
     expect(agents).toContain('"x-weather-key": process.env.WEATHER_KEY');
   });
 
+  it("ticket 3.34: both prompts and AGENTS.md say emails go through workshop.email.send in the server code (limits, recipients left out), and no longer call emails not available", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    for (const text of [agents, SERVER_GUIDANCE]) {
+      for (const phrase of ["workshop.email.send({ to, subject, text })", "workshop.email.send(to=..., subject=..., text=...)", "at most 10", "50 a day per app", "left out", "never from the page"]) {
+        expect(text.replace(/`/g, ""), phrase).toContain(phrase);
+      }
+    }
+    for (const text of [agents, LOOK_GUIDANCE]) expect(text).not.toMatch(/cannot do yet \(sending emails/);
+    expect(agents).not.toContain('"Send email" button');
+  });
+
+  it("ticket 3.34 try 2: both AGENTS.md and the guidance limit a visitor-chosen email to the app's editor, and the example checks request.editor", () => {
+    const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    for (const text of [agents, SERVER_GUIDANCE]) {
+      for (const phrase of ["recipients or text come from a visitor", "only the app's editor", "fixed recipients from the app's own data"]) {
+        expect(text.replace(/`/g, ""), phrase).toContain(phrase);
+      }
+    }
+    // The example sends only when the caller is the app's editor (server calls are public: no open email form).
+    const example = agents.slice(agents.indexOf('request.path === "/remind"'), agents.indexOf("workshop.email.send({ to: "));
+    expect(example).toContain("if (!request.editor)");
+    expect(example).toContain("status: 401");
+    // Try 3: the workshop's rule is "401 (never 403)" (CloudFront turns a 403 into the 404 page), here too.
+    expect(example).not.toContain("403");
+    for (const text of [agents, SERVER_GUIDANCE]) expect(text.replace(/`/g, ""), "editor-only refusal").toContain("request.editor is true (else answer 401)");
+    expect(SERVER_GUIDANCE).not.toMatch(/else 403/);
+    expect(agents).not.toMatch(/else answer 403/);
+  });
+
   it("ticket 3.25 try 2: both AGENTS.md and the guidance say workshop-data.js is index.html's first script, as the template has it and the deploy check requires", () => {
     const agents = readFileSync(new URL("../../templates/basic/AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
     const index = readFileSync(new URL("../../templates/basic/index.html", import.meta.url), "utf8");

@@ -55,12 +55,21 @@ export interface AppCosts {
   apps: { nickname: string; costUsd: number; atCap: boolean }[];
 }
 
+/** Ticket 3.34: an app whose email sending stopped (bounces or spam reports), as the list sends it. */
+export interface EmailStop {
+  nickname: string;
+  kind: "bounces" | "complaints";
+  since: string | null;
+}
+
 export interface ParticipantList {
   viewer: { role: string; group: string };
   stopped: boolean;
   participants: Row[];
   /** Ticket 3.33: absent from an older API, or when the figures do not have the expected shape. */
   appCosts?: AppCosts;
+  /** Ticket 3.34: apps whose sending stopped (absent from an older API). */
+  emailStops?: EmailStop[];
 }
 
 const BUILD_STATUSES: readonly BuildStatus[] = ["queued", "building", "deploying", "live", "failed"];
@@ -153,6 +162,34 @@ export function appCostsTotalLine(costs: AppCosts): string {
   return costs.totalUsd >= costs.allAppsCapUsd ? `${line}. ${DASHBOARD_TEXTS.appsAtCap}` : line;
 }
 
+/** Ticket 3.34: the stopped apps; entries of another shape are left out. */
+function parseEmailStops(value: unknown): EmailStop[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw): EmailStop[] => {
+    if (!isRecord(raw) || typeof raw["nickname"] !== "string") return [];
+    const kind = raw["kind"] === "complaints" ? "complaints" : "bounces";
+    return [{ nickname: raw["nickname"], kind, since: typeof raw["since"] === "string" ? raw["since"] : null }];
+  });
+}
+
+/** Ticket 3.34: why an app's sending stopped, and since when (UTC). */
+export function emailStopLine(stop: EmailStop): string {
+  const why = stop.kind === "complaints" ? DASHBOARD_TEXTS.emailStoppedComplaints : DASHBOARD_TEXTS.emailStoppedBounces;
+  const at = stop.since === null ? Number.NaN : Date.parse(stop.since);
+  return Number.isFinite(at) ? `${why} Since ${new Date(at).toISOString().slice(11, 16)} UTC.` : why;
+}
+
+/** Ticket 3.34: "Turn sending back on" for an app. */
+export const emailOnPath = (nickname: string): string => `/api/facilitator/apps/${encodeURIComponent(nickname)}/email-on`;
+
+/** Ticket 3.34: the answer to "Turn sending back on": done (200, or 409 already on: the stop is gone either way). */
+export function emailOnResult(answer: ApiAnswer): { kind: "done"; message: string } | { kind: "signed-out" } | { kind: "error"; message: string } {
+  if (answer.status === 401) return { kind: "signed-out" };
+  if (answer.status === 0) return { kind: "error", message: DASHBOARD_TEXTS.actionOffline };
+  if (answer.status === 200 || answer.status === 409) return { kind: "done", message: messageOf(answer.body) ?? "" };
+  return { kind: "error", message: DASHBOARD_TEXTS.emailOnFailed };
+}
+
 /** The list's body, or undefined when it does not have the expected shape. */
 export function parseList(body: unknown): ParticipantList | undefined {
   if (!isRecord(body) || !isRecord(body["viewer"]) || !Array.isArray(body["participants"])) return undefined;
@@ -165,6 +202,7 @@ export function parseList(body: unknown): ParticipantList | undefined {
     participants.push(row);
   }
   const list: ParticipantList = { viewer: { role, group }, stopped: body["stopped"], participants };
+  if (Array.isArray(body["emailStops"])) list.emailStops = parseEmailStops(body["emailStops"]);
   const appCosts = parseAppCosts(body["appCosts"]);
   if (appCosts !== undefined) list.appCosts = appCosts;
   return list;

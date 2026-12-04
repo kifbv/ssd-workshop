@@ -31,8 +31,8 @@ export const USAGE = `Usage: npm run participant -- reset <nickname> [--yes]
   reset <nickname> --yes   start the participant's workshop over: delete their messages, the AI's replies and
                            every spec version, send them back to step 1 (Clarify), end their sign-ins to save
                            in apps (app write tokens), and delete their app's data, its photos and recordings,
-                           its secrets (SSM parameters), its server code (function, role, log group), its live
-                           marker and its GitHub repository
+                           its secrets (SSM parameters), its server code (function, role, log group), its
+                           emails' stop and counters, its live marker and its GitHub repository
 
 Kept: the allow-list entry, the nickname, sessions, AI usage totals and build records. The app's published
 files stay online until the next build's deploy replaces them. It refuses while a build is queued, building

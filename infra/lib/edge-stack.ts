@@ -80,6 +80,15 @@ import {
   WAF_AI_PATH_SUFFIX,
   WAF_AI_RATE_BODY,
   WAF_AI_RATE_BODY_KEY,
+  WAF_EMAIL_AUTH_BODY,
+  WAF_EMAIL_AUTH_BODY_KEY,
+  WAF_EMAIL_AUTH_RULE_NAME,
+  WAF_EMAIL_PATH_REGEX,
+  WAF_EMAIL_RATE_BODY,
+  WAF_EMAIL_RATE_BODY_KEY,
+  WAF_EMAIL_RATE_LIMIT,
+  WAF_EMAIL_RATE_METHOD,
+  WAF_EMAIL_RATE_RULE_NAME,
   WAF_SERVER_PATH_SEGMENT,
   WAF_SERVER_RATE_BODY,
   WAF_SERVER_RATE_BODY_KEY,
@@ -317,7 +326,7 @@ export class EdgeStack extends Stack {
     const webAcl = new CfnWebACL(this, "WebAcl", {
       name: WEB_ACL_NAME,
       scope: "CLOUDFRONT",
-      description: `${PREFIX}: per-address rate limits on ${WAF_API_PATH_PREFIX}, ${WAF_MEDIA_PATH_PREFIX} and media uploads and preflights and AI tasks, media writes need a Bearer token`,
+      description: `${PREFIX}: per-address rate limits on ${WAF_API_PATH_PREFIX}, ${WAF_MEDIA_PATH_PREFIX} and media uploads and preflights and AI tasks, media and email writes need a Bearer token, per-address email limit`,
       defaultAction: { allow: {} },
       customResponseBodies: {
         [WAF_BLOCK_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_BLOCK_BODY },
@@ -325,6 +334,8 @@ export class EdgeStack extends Stack {
         [WAF_MEDIA_WRITE_RATE_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_MEDIA_WRITE_RATE_BODY },
         [WAF_AI_RATE_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_AI_RATE_BODY },
         [WAF_SERVER_RATE_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_SERVER_RATE_BODY },
+        [WAF_EMAIL_AUTH_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_EMAIL_AUTH_BODY },
+        [WAF_EMAIL_RATE_BODY_KEY]: { contentType: "APPLICATION_JSON", content: WAF_EMAIL_RATE_BODY },
       },
       visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: WEB_ACL_NAME, sampledRequestsEnabled: true },
       rules: [
@@ -630,6 +641,67 @@ export class EdgeStack extends Stack {
             },
           },
           visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: WAF_SERVER_RATE_RULE_NAME, sampledRequestsEnabled: true },
+        },
+        // Ticket 3.34 try 2: an email request without `Authorization: Bearer ...` (any case) never reaches API Gateway
+        // or Lambda (a junk filter, as for media writes; the function still checks the server key). The route's own 401.
+        {
+          name: WAF_EMAIL_AUTH_RULE_NAME,
+          priority: 7,
+          action: { block: { customResponse: { responseCode: WAF_MEDIA_AUTH_STATUS, customResponseBodyKey: WAF_EMAIL_AUTH_BODY_KEY } } },
+          statement: {
+            andStatement: {
+              statements: [
+                {
+                  byteMatchStatement: { fieldToMatch: { method: {} }, positionalConstraint: "EXACTLY", searchString: WAF_EMAIL_RATE_METHOD, textTransformations: [{ priority: 0, type: "NONE" }] },
+                },
+                // Try 3: the email route's path exactly (not `/server/emails`, not a nickname starting with `email`).
+                {
+                  regexMatchStatement: { fieldToMatch: { uriPath: {} }, regexString: WAF_EMAIL_PATH_REGEX, textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS },
+                },
+                {
+                  notStatement: {
+                    statement: {
+                      byteMatchStatement: {
+                        fieldToMatch: { singleHeader: { Name: "authorization" } },
+                        positionalConstraint: "STARTS_WITH",
+                        searchString: WAF_BEARER_PREFIX,
+                        textTransformations: [{ priority: 0, type: "LOWERCASE" }],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+          visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: WAF_EMAIL_AUTH_RULE_NAME, sampledRequestsEnabled: true },
+        },
+        // Ticket 3.34 try 2: emails per address, so one address cannot hold the email route's shared throttle (5/s for
+        // every app) at 429 (see WAF_EMAIL_RATE_LIMIT).
+        {
+          name: WAF_EMAIL_RATE_RULE_NAME,
+          priority: 8,
+          action: { block: { customResponse: { responseCode: WAF_BLOCK_STATUS, customResponseBodyKey: WAF_EMAIL_RATE_BODY_KEY } } },
+          statement: {
+            rateBasedStatement: {
+              limit: WAF_EMAIL_RATE_LIMIT,
+              evaluationWindowSec: WAF_RATE_WINDOW_SECONDS,
+              aggregateKeyType: "IP",
+              scopeDownStatement: {
+                andStatement: {
+                  statements: [
+                    {
+                      byteMatchStatement: { fieldToMatch: { method: {} }, positionalConstraint: "EXACTLY", searchString: WAF_EMAIL_RATE_METHOD, textTransformations: [{ priority: 0, type: "NONE" }] },
+                    },
+                    // Try 3: the email route's path exactly (not `/server/emails`, not a nickname starting with `email`).
+                    {
+                      regexMatchStatement: { fieldToMatch: { uriPath: {} }, regexString: WAF_EMAIL_PATH_REGEX, textTransformations: WAF_MEDIA_PATH_TRANSFORMATIONS },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: WAF_EMAIL_RATE_RULE_NAME, sampledRequestsEnabled: true },
         },
       ],
     });

@@ -1,7 +1,7 @@
 // An in-memory `SETTINGS` item for tests (ticket 3.2), read through the same `settingsFromItem` as the DynamoDB store,
 // so a missing item or value reads as its default exactly as in the table. Not bundled: no handler imports it.
 import type { AttributeValue } from "@aws-sdk/client-dynamodb";
-import { settingsFromItem, type WorkshopCaps, type WorkshopSettings } from "./settings.js";
+import { emailDomainsFromItem, settingsFromItem, type WorkshopCaps, type WorkshopSettings } from "./settings.js";
 import type { SettingsStore } from "./store.js";
 
 export class FakeSettingsTable implements SettingsStore {
@@ -46,5 +46,16 @@ export class FakeSettingsTable implements SettingsStore {
     if (this.failure !== undefined) throw this.failure;
     this.writes++;
     this.item = { ...this.item, type: { S: "settings" }, appServersEnabled: { BOOL: enabled }, appServersChangedAt: { S: nowIso }, updatedAt: { S: nowIso } };
+  }
+
+  async getAppEmailDomains(): Promise<string[]> {
+    if (this.failure !== undefined) throw this.failure;
+    return emailDomainsFromItem(this.item);
+  }
+
+  async setAppEmailDomains(domains: string[], nowIso: string): Promise<void> {
+    if (this.failure !== undefined) throw this.failure;
+    this.writes++;
+    this.item = { ...this.item, type: { S: "settings" }, appEmailDomains: { L: domains.map((d) => ({ S: d })) }, appEmailDomainsChangedAt: { S: nowIso }, updatedAt: { S: nowIso } };
   }
 }

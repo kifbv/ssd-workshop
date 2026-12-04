@@ -41,6 +41,15 @@ import {
   APP_AI_TRANSCRIPTS_PREFIX,
   APP_AI_WRITE_ATTRIBUTES,
   APP_DATA_FUNCTION_NAME,
+  APP_EMAIL_ALLOW_READ_ATTRIBUTES,
+  APP_EMAIL_EVENT_UPDATE_ATTRIBUTES,
+  APP_EMAIL_EVENTS_FUNCTION_NAME,
+  APP_EMAIL_EVENTS_RULE_ARN,
+  APP_EMAIL_FUNCTION_NAME,
+  APP_EMAIL_LEADING_KEYS,
+  APP_EMAIL_ROUTE_READ_ATTRIBUTES,
+  APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES,
+  APP_EMAIL_SETTINGS_READ_ATTRIBUTES,
   APP_DATA_WRITE_ATTRIBUTES,
   APP_LIVE_READ_ATTRIBUTES,
   APP_MEDIA_BUCKET_NAME,
@@ -201,6 +210,8 @@ export const ADMIN_ROUTES = [
   { path: "/api/admin/app-ai", method: HttpMethod.PUT },
   // Ticket 3.32 try 2: the switch "Apps may run server code" (off by default).
   { path: "/api/admin/app-servers", method: HttpMethod.PUT },
+  // Ticket 3.34: the company's email domains apps may email (none by default).
+  { path: "/api/admin/app-email-domains", method: HttpMethod.PUT },
 ] as const;
 
 /**
@@ -216,6 +227,8 @@ export const FACILITATOR_ROUTES = [
   { path: "/api/facilitator/participants/{nickname}/budget", method: HttpMethod.POST },
   { path: "/api/facilitator/participants/{nickname}/flag/approve", method: HttpMethod.POST },
   { path: "/api/facilitator/participants/{nickname}/flag/reject", method: HttpMethod.POST },
+  // Ticket 3.34: "Turn sending back on" for an app whose emails bounced or were reported as spam.
+  { path: "/api/facilitator/apps/{nickname}/email-on", method: HttpMethod.POST },
 ] as const;
 
 /**
@@ -266,6 +279,16 @@ export const APP_MEDIA_METHODS = [HttpMethod.PUT, HttpMethod.DELETE, HttpMethod.
 /** The AI tasks for apps (ticket 3.21), one function; `OPTIONS` is its own route, as for the data API. */
 export const APP_AI_PATH = "/api/apps/{nickname}/ai";
 export const APP_AI_METHODS = [HttpMethod.POST, HttpMethod.OPTIONS] as const;
+
+/**
+ * Ticket 3.34: apps' emails (server code only, so no `OPTIONS`: no browser calls it). Every accepted request holds the
+ * function ANSWER_AFTER_MS (3 s), like the sign-in code route, so the throttle is that route's: 5/s (burst 10) for all
+ * apps together; each app's 50 a day and the running-cost caps bound what it costs (please veto).
+ */
+export const APP_EMAIL_PATH = "/api/apps/{nickname}/email";
+export const APP_EMAIL_THROTTLE = { rateLimit: 5, burstLimit: 10 } as const;
+/** The event function: one count and maybe one put, each 2 table attempts of at most 2.5 s. */
+export const APP_EMAIL_EVENTS_TIMEOUT_SECONDS = 10;
 
 /**
  * The AI worker's timeout (ticket 1.7): a guardrail call and an answer of up to 2000 tokens fit with
@@ -832,6 +855,18 @@ export class ApiStack extends Stack {
         },
       }),
     );
+    // Ticket 3.34: "Turn sending back on" deletes an app's email `STOP` item (only while it exists; nothing returned).
+    facilitator.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:DeleteItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_EMAIL_LEADING_KEYS] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      }),
+    );
     // An approved flag goes to the AI worker, exactly as `npm run flags -- approve` sends it.
     facilitator.addToRolePolicy(new PolicyStatement({ effect: Effect.ALLOW, actions: ["sqs:SendMessage"], resources: [aiQueue.queueArn] }));
     addSettingsReadRights(facilitator, this.table);
@@ -1038,6 +1073,88 @@ export class ApiStack extends Stack {
       integration: new HttpLambdaIntegration("AppAiIntegration", appAi, { scopePermissionToRoute: false }),
     });
 
+    // Ticket 3.34: apps' emails. The route reads the app's server key hash (projected), the admin's switch and the
+    // company's domains (`SETTINGS`, projected), allow-list entries (consistent, projected to `email`: the address it
+    // already holds), its own `APPEMAIL#*` items (whether `STOP` exists; the day's count, one conditional ADD), and the
+    // running-cost figures (ticket 3.33); it sends only from the workshop's sender through the configuration set.
+    const appEmail = workshopFunction(this, "AppEmail", APP_EMAIL_FUNCTION_NAME, "app-email.ts");
+    appEmail.addToRolePolicy(appServerKeyRead(this.table));
+    addSettingsReadRights(appEmail, this.table);
+    appEmail.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:GetItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": [SETTINGS_PARTITION], "dynamodb:Attributes": [...APP_EMAIL_SETTINGS_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    appEmail.addToRolePolicy(projectedRead("EMAIL#*", APP_EMAIL_ALLOW_READ_ATTRIBUTES));
+    appEmail.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:GetItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_EMAIL_LEADING_KEYS] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_EMAIL_ROUTE_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    appEmail.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:UpdateItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_EMAIL_LEADING_KEYS] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_EMAIL_ROUTE_UPDATE_ATTRIBUTES] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
+        },
+      }),
+    );
+    appEmail.addToRolePolicy(appCostWrites(this.table));
+    appEmail.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["ses:SendEmail"],
+        resources: [...SES_SEND_RESOURCES],
+        conditions: { StringEquals: { "ses:FromAddress": SENDER_ADDRESS } },
+      }),
+    );
+    const appEmailRoutes = this.api.addRoutes({
+      path: APP_EMAIL_PATH,
+      methods: [HttpMethod.POST],
+      integration: new HttpLambdaIntegration("AppEmailIntegration", appEmail, { scopePermissionToRoute: false }),
+    });
+
+    // Ticket 3.34: SES's bounce and complaint events for apps' emails. The EventBridge rule is the access stack's
+    // (APP_EMAIL_EVENTS_RULE_NAME: only it may name the `aws.ses` source); this function counts them per app in
+    // `APPEMAIL#*` (ADD, the new count read back; 3.34 try 2: also the running bounce total on `STOP`) and sets the
+    // app's stop on `STOP` (listed for the dashboard), with UpdateItem only (no PutItem: the total must stay).
+    const appEmailEvents = workshopFunction(this, "AppEmailEvents", APP_EMAIL_EVENTS_FUNCTION_NAME, "app-email-events.ts", 256, APP_EMAIL_EVENTS_TIMEOUT_SECONDS);
+    appEmailEvents.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:UpdateItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_EMAIL_LEADING_KEYS] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_EMAIL_EVENT_UPDATE_ATTRIBUTES] },
+          StringEqualsIfExists: { "dynamodb:ReturnValues": [...ATTRIBUTE_LIMITED_RETURN_VALUES] },
+        },
+      }),
+    );
+    // Only the access stack's rule, in this account, may invoke it.
+    appEmailEvents.addPermission("FromEmailEventsRule", {
+      principal: new ServicePrincipal("events.amazonaws.com"),
+      sourceArn: APP_EMAIL_EVENTS_RULE_ARN,
+      sourceAccount: ACCOUNT,
+    });
+
     // Route-level throttles (L1 RouteSettings; the L2 stage has no per-route option). A route must
     // exist before the stage names it. No reserved concurrency: it takes from the account-wide pool.
     const cfnStage = stage.node.defaultChild as CfnStage;
@@ -1082,7 +1199,11 @@ export class ApiStack extends Stack {
         ThrottlingBurstLimit: throttle.burstLimit,
       });
     }
-    for (const route of [...signInCodeRoutes, ...signInVerifyRoutes, ...appDataRoutes, ...appMediaRoutes, ...appAiRoutes]) cfnStage.node.addDependency(route);
+    cfnStage.addPropertyOverride(`RouteSettings.POST ${APP_EMAIL_PATH}`, {
+      ThrottlingRateLimit: APP_EMAIL_THROTTLE.rateLimit,
+      ThrottlingBurstLimit: APP_EMAIL_THROTTLE.burstLimit,
+    });
+    for (const route of [...signInCodeRoutes, ...signInVerifyRoutes, ...appDataRoutes, ...appMediaRoutes, ...appAiRoutes, ...appEmailRoutes]) cfnStage.node.addDependency(route);
 
     // Ticket 3.31: the Secrets form. Reads sessions, profiles, the conversation and spec versions (GetItem only: which
     // secrets the spec names), runs the session check, keeps when each secret was set in `APPSECRET#*` (`pk`, `sk`,

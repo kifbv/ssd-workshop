@@ -8,7 +8,7 @@ import {
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
 import { settingsKey } from "../keys.js";
-import { settingsFromItem, type WorkshopCaps, type WorkshopSettings } from "./settings.js";
+import { emailDomainsFromItem, settingsFromItem, type WorkshopCaps, type WorkshopSettings } from "./settings.js";
 
 /** The methods of DynamoDBClient this store uses, so tests can stub it. */
 export interface SettingsSender {
@@ -30,6 +30,10 @@ export interface SettingsStore {
   setAppAi(enabled: boolean, nowIso: string): Promise<void>;
   /** Ticket 3.32 try 2: turns the switch "Apps may run server code" on or off (noting `appServersChangedAt`). */
   setAppServers(enabled: boolean, nowIso: string): Promise<void>;
+  /** Ticket 3.34: the company's email domains (none when unset). */
+  getAppEmailDomains(): Promise<string[]>;
+  /** Ticket 3.34: replaces the company's email domains (noting `appEmailDomainsChangedAt`), creating the item when missing. */
+  setAppEmailDomains(domains: string[], nowIso: string): Promise<void>;
 }
 
 const str = (value: string): AttributeValue => ({ S: value });
@@ -143,6 +147,32 @@ export class DynamoSettingsStore implements SettingsStore {
         UpdateExpression: "SET #type = :type, #appServersEnabled = :enabled, #appServersChangedAt = :now, #updatedAt = :now",
         ExpressionAttributeNames: { "#type": "type", "#appServersEnabled": "appServersEnabled", "#appServersChangedAt": "appServersChangedAt", "#updatedAt": "updatedAt" },
         ExpressionAttributeValues: { ":type": str("settings"), ":enabled": { BOOL: enabled }, ":now": str(nowIso) },
+      }),
+    );
+  }
+
+  async getAppEmailDomains(): Promise<string[]> {
+    const output = await this.client.send(
+      new GetItemCommand({
+        TableName: this.tableName,
+        Key: key(),
+        ConsistentRead: true,
+        ProjectionExpression: "#appEmailDomains",
+        ExpressionAttributeNames: { "#appEmailDomains": "appEmailDomains" },
+      }),
+    );
+    return emailDomainsFromItem(output.Item);
+  }
+
+  async setAppEmailDomains(domains: string[], nowIso: string): Promise<void> {
+    // One UpdateItem of the list and its time only; nothing comes back.
+    await this.client.send(
+      new UpdateItemCommand({
+        TableName: this.tableName,
+        Key: key(),
+        UpdateExpression: "SET #type = :type, #appEmailDomains = :domains, #appEmailDomainsChangedAt = :now, #updatedAt = :now",
+        ExpressionAttributeNames: { "#type": "type", "#appEmailDomains": "appEmailDomains", "#appEmailDomainsChangedAt": "appEmailDomainsChangedAt", "#updatedAt": "updatedAt" },
+        ExpressionAttributeValues: { ":type": str("settings"), ":domains": { L: domains.map(str) }, ":now": str(nowIso) },
       }),
     );
   }

@@ -29,7 +29,7 @@ const calls = [];
 globalThis.fetch = async (url, init = {}) => {
   const body = init.body === undefined ? null : typeof init.body === "string" ? init.body : Buffer.from(init.body).toString("base64");
   calls.push({ url: String(url), method: init.method, headers: init.headers, body });
-  const answer = String(url).includes("/media/") && init.method === "PUT" ? { address: "https://workshop.rankly.games/app-media/eval-app/" + String(url).split("/").pop() } : String(url).endsWith("/data/notes") && init.method === "GET" ? { kept: 1 } : {};
+  const answer = String(url).endsWith("/email") ? { message: "Accepted." } : String(url).includes("/media/") && init.method === "PUT" ? { address: "https://workshop.rankly.games/app-media/eval-app/" + String(url).split("/").pop() } : String(url).endsWith("/data/notes") && init.method === "GET" ? { kept: 1 } : {};
   return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
 };
 const entry = await import("./${WRAPPER_FILES.node}");
@@ -55,7 +55,7 @@ class _Answer(io.BytesIO):
 def urlopen(request, timeout=None):
     body = request.data.decode("utf-8") if isinstance(request.data, bytes) else None
     calls.append({"url": request.full_url, "method": request.get_method(), "headers": dict(request.header_items()), "body": body})
-    answer = {"kept": 1} if request.full_url.endswith("/data/notes") and request.get_method() == "GET" else {}
+    answer = {"message": "Accepted."} if request.full_url.endswith("/email") else {"kept": 1} if request.full_url.endswith("/data/notes") and request.get_method() == "GET" else {}
     return _Answer(json.dumps(answer).encode("utf-8"))
 urllib.request.urlopen = urlopen
 sys.path.insert(0, os.getcwd())
@@ -207,6 +207,16 @@ describe("the Node.js entry (ticket 3.32 try 2)", () => {
     expect(result.log).not.toContain(k.server);
   }, 30_000);
 
+  it("ticket 3.34: WHEN the code calls workshop.email.send THEN it posts to this app's email route with the server key, as JSON", async () => {
+    const k = keys();
+    const result = await run("node", `export async function handle(request, workshop) { const sent = await workshop.email.send({ to: ["a@company.example"], subject: "Hi", text: "Hello", html: "<b>dropped</b>" }); return { body: sent }; }`, k);
+    expect(result.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["POST https://workshop.rankly.games/api/apps/eval-app/email"]);
+    expect(result.calls[0]?.headers["authorization"]).toBe(`Bearer ${k.server}`);
+    expect(result.calls[0]?.headers["content-type"]).toBe("application/json");
+    expect(JSON.parse(result.calls[0]?.body ?? "")).toEqual({ to: ["a@company.example"], subject: "Hi", text: "Hello" });
+    expect(JSON.parse(result.answer.body)).toEqual({ message: "Accepted." });
+  }, 30_000);
+
   it("is importable by the app's code as ../workshop-server.mjs", async () => {
     const k = keys();
     const result = await run("node", `import { workshop } from "../workshop-server.mjs";\nexport async function handle() { await workshop.data.set("notes", 1); return { body: "ok" }; }`, k);
@@ -263,6 +273,18 @@ describe("the Python entry (ticket 3.32 try 2)", () => {
     expect(result.log).toContain("The app's server code failed: KeyError");
     expect(result.log).not.toContain(k.standIn);
     expect(result.log).not.toContain("failed with");
+  }, 30_000);
+
+  it("ticket 3.34: WHEN the code calls workshop.email.send THEN it posts to this app's email route with the server key, as JSON", async () => {
+    const k = keys();
+    const result = await run("python", `def handle(request, workshop):\n    sent = workshop.email.send(to="a@company.example", subject="Hi", text="Hello")\n    again = workshop.email.send({"to": ["b@company.example"], "subject": "Re", "text": "Yes"})\n    return {"body": [sent, again]}\n`, k);
+    expect(result.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["POST https://workshop.rankly.games/api/apps/eval-app/email", "POST https://workshop.rankly.games/api/apps/eval-app/email"]);
+    for (const call of result.calls) expect(call.headers["Authorization"]).toBe(`Bearer ${k.server}`);
+    expect(result.calls.map((c) => JSON.parse(c.body ?? ""))).toEqual([
+      { to: "a@company.example", subject: "Hi", text: "Hello" },
+      { to: ["b@company.example"], subject: "Re", text: "Yes" },
+    ]);
+    expect(JSON.parse(result.answer.body)).toEqual([{ message: "Accepted." }, { message: "Accepted." }]);
   }, 30_000);
 
   it("WHEN the code uses workshop.data THEN it calls this app's data API with the server key (finding B)", async () => {
