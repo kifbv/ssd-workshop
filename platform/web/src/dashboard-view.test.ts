@@ -5,9 +5,12 @@ import {
   EVERYONE,
   actionPath,
   actionResult,
+  appCostLine,
+  appCostsTotalLine,
   buildText,
   canRetry,
   conversationResult,
+  costText,
   groupsOf,
   initialFilter,
   listResult,
@@ -133,5 +136,36 @@ describe("facilitator dashboard rules (ticket 3.11)", () => {
   it("names a participant by nickname in the route, encoded", () => {
     expect(actionPath("ada-1", "flag/approve")).toBe("/api/facilitator/participants/ada-1/flag/approve");
     expect(actionPath("a/b", "pause")).toBe("/api/facilitator/participants/a%2Fb/pause");
+  });
+});
+
+describe("the apps' running costs today (ticket 3.33)", () => {
+  const appCosts = {
+    day: "2026-12-04",
+    appCapUsd: 1,
+    allAppsCapUsd: 15,
+    totalUsd: 1.0421,
+    apps: [
+      { nickname: "ada", costUsd: 1, atCap: true },
+      { nickname: "bob", costUsd: 0.0421, atCap: false },
+    ],
+  };
+  const body = { viewer: { role: "facilitator", group: "g1" }, stopped: false, participants: [] };
+
+  it("reads the figures beside the list; a list without them (or with a broken one) still shows", () => {
+    expect(parseList({ ...body, appCosts })?.appCosts).toEqual(appCosts);
+    expect(parseList(body)).toEqual({ ...body });
+    expect(parseList(body)).not.toHaveProperty("appCosts");
+    const broken = parseList({ ...body, appCosts: { ...appCosts, apps: [{ nickname: "ada", costUsd: -1, atCap: false }] } });
+    expect(broken?.participants).toEqual([]);
+    expect(broken).not.toHaveProperty("appCosts");
+  });
+
+  it("words each app's figure and the total against the caps, with the note at a cap", () => {
+    expect([costText(0), costText(0.0004), costText(0.04213)]).toEqual(["$0", "under $0.001", "$0.042"]);
+    expect(appCostLine({ nickname: "bob", costUsd: 0.0421, atCap: false }, 1)).toBe("$0.042 of $1.00 today");
+    expect(appCostLine({ nickname: "ada", costUsd: 1, atCap: true }, 1)).toBe(`$1.000 of $1.00 today. ${DASHBOARD_TEXTS.appAtCap}`);
+    expect(appCostsTotalLine(appCosts)).toBe("All apps: $1.042 of $15.00 today");
+    expect(appCostsTotalLine({ ...appCosts, totalUsd: 15 })).toBe(`All apps: $15.000 of $15.00 today. ${DASHBOARD_TEXTS.appsAtCap}`);
   });
 });

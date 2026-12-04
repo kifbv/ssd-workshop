@@ -8,6 +8,7 @@
 // Ticket 3.24: writes need `Authorization: Bearer <token>`. Since 3.28 the template's workshop-data.js sends the app's
 // edit secret (ticket 3.26), taking it from the address (`#edit=<secret>`), which also proves the preflight lets a
 // sandboxed page send it. The template asks the real API whose link it is (`GET ...?whoami=1`, preflighted too).
+import { NO_COST_METER } from "../app-cost/meter.js";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -84,7 +85,7 @@ describe("criterion 5: a page with an opaque origin reads the data API's answers
       void (async () => {
         const path = new URL(request.url ?? "/", "http://localhost").pathname;
         if (DATA_ROUTE.test(path)) {
-          const handle = createHandler({ store, tokens: store.tokens, now: () => new Date(), log: (entry) => logs.push(entry), pause: async () => {} });
+          const handle = createHandler({ store, tokens: store.tokens, now: () => new Date(), log: (entry) => logs.push(entry), pause: async () => {}, meter: NO_COST_METER });
           const answer = await handle(toEvent(request, path, await readBody(request)));
           seen.push({
             method: request.method ?? "",

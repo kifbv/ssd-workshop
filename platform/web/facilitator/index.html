@@ -80,6 +80,16 @@
               <input id="cap-buildsAtOnce" name="buildsAtOnce" type="text" inputmode="numeric" autocomplete="off" aria-describedby="cap-buildsAtOnce-error" />
               <p id="cap-buildsAtOnce-error" class="field-error" hidden></p>
             </div>
+            <div class="cap">
+              <label for="cap-appDailyCapUsd">Running cost per app per day ($)</label>
+              <input id="cap-appDailyCapUsd" name="appDailyCapUsd" type="text" inputmode="decimal" autocomplete="off" aria-describedby="cap-appDailyCapUsd-error" />
+              <p id="cap-appDailyCapUsd-error" class="field-error" hidden></p>
+            </div>
+            <div class="cap">
+              <label for="cap-allAppsDailyCapUsd">Running cost of all apps per day ($)</label>
+              <input id="cap-allAppsDailyCapUsd" name="allAppsDailyCapUsd" type="text" inputmode="decimal" autocomplete="off" aria-describedby="cap-allAppsDailyCapUsd-error" />
+              <p id="cap-allAppsDailyCapUsd-error" class="field-error" hidden></p>
+            </div>
             <button id="caps-save" type="submit">Save</button>
             <p id="message-caps" class="message" role="status" aria-live="polite"></p>
           </form>
@@ -100,6 +110,14 @@
         </section>
         <p id="flags-elsewhere" class="notice" hidden></p>
         <p id="message-flags" class="message" role="status" aria-live="polite"></p>
+
+        <!-- Ticket 3.33: each app's running cost today (UTC) and all apps' total, against the caps. -->
+        <section id="app-costs" aria-labelledby="app-costs-heading" hidden>
+          <h3 id="app-costs-heading">Apps' running costs today</h3>
+          <p id="app-costs-total" class="help"></p>
+          <ul id="app-cost-list" class="rows"></ul>
+          <p id="app-costs-empty" class="help" hidden></p>
+        </section>
 
         <h3 id="rows-heading">Participants</h3>
         <ul id="rows" class="rows" aria-labelledby="rows-heading"></ul>

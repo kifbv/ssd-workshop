@@ -17,7 +17,8 @@ import { chromium, type Browser, type BrowserContext, type Page } from "playwrig
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { APPS_CONTENT_SECURITY_POLICY } from "../../../infra/lib/config.js";
 import { APP_AI_PATH, handleAppAiRequest, type ModelCall } from "../app-ai/ai.js";
-import { APP_AI_DAILY_BUDGET_USD, utcDay, WRITER_AI_DAILY_BUDGET_USD, ALL_APPS_AI_DAILY_BUDGET_USD } from "../app-ai/budget.js";
+import { utcDay, WRITER_AI_DAILY_BUDGET_USD } from "../app-ai/budget.js";
+import { DEFAULT_SETTINGS } from "../workshop/settings.js";
 import { FakeAppAiModel, FakeAppAiStore, FakeMediaReader, FakeTranscriber } from "../app-ai/fakes.js";
 import { MAX_ASK_PHOTOS, MAX_CATEGORIES, MAX_FIELDS, MAX_GIVEN_TAGS, MAX_NAME_CHARACTERS, MAX_PROMPT_CHARACTERS, MAX_TEXT_CHARACTERS } from "../app-ai/tasks.js";
 import { jpegOfSize, webmOfSize } from "../app-media/fixtures.js";
@@ -473,9 +474,9 @@ describe("criterion 2: a refusal carries the route's message, and the app shows 
     const refusals: [string, () => void, number, string][] = [
       ["switched off", () => (store.settings = { ...store.settings, appAiEnabled: false }), 503, APP_AI_TEXTS.switchedOff],
       ["global Stop", () => (store.settings = { ...store.settings, appAiEnabled: true, stopped: true }), 503, APP_AI_TEXTS.switchedOff],
-      ["app's $1", () => store.apps.set(NICKNAME, { day: today(), usd: APP_AI_DAILY_BUDGET_USD }), 429, APP_AI_TEXTS.appBudget],
+      ["app's $1", () => store.apps.set(NICKNAME, { day: today(), usd: DEFAULT_SETTINGS.appDailyCapUsd }), 429, APP_AI_TEXTS.appBudget],
       ["person's $1", () => store.writers.set("bob", { day: today(), usd: WRITER_AI_DAILY_BUDGET_USD }), 429, APP_AI_TEXTS.writerBudget],
-      ["workshop's $10", () => (store.all = { day: today(), usd: ALL_APPS_AI_DAILY_BUDGET_USD }), 429, APP_AI_TEXTS.workshopBudget],
+      ["workshop's $15", () => (store.all = { day: today(), usd: DEFAULT_SETTINGS.allAppsDailyCapUsd }), 429, APP_AI_TEXTS.workshopBudget],
     ];
     allowed.push(LOGGED(503), LOGGED(429));
     for (const [name, refuse, status, message] of refusals) {
@@ -589,7 +590,7 @@ describe("ticket 3.30: workshopData.ask, the general AI helper, against the real
     store.settings = { ...store.settings, appAiEnabled: false };
     expect(await outcome(`workshopData.ask("Hello")`)).toEqual({ error: APP_AI_TEXTS.switchedOff });
     store.settings = { ...store.settings, appAiEnabled: true };
-    store.apps.set(NICKNAME, { day: utcDay(new Date()), usd: APP_AI_DAILY_BUDGET_USD });
+    store.apps.set(NICKNAME, { day: utcDay(new Date()), usd: DEFAULT_SETTINGS.appDailyCapUsd });
     expect(await outcome(`workshopData.ask("Hello")`)).toEqual({ error: APP_AI_TEXTS.appBudget });
     expect(model.calls).toEqual([]);
     expect(errors).toEqual([]);

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ADMIN_TEXTS, capErrorText } from "../../api/workshop/texts.js";
 import { APP_AI_PATH, appAiText, appServersText, capsBody, fieldValue, parseSettings, saveResult, settingsResult, stateText, switchResult } from "./admin-view.js";
 
-const settings = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false };
+const settings = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: false, appAiEnabled: false, appServersEnabled: false };
 
 describe("admin view (ticket 3.12)", () => {
   it("reads the settings only in the API's shape", () => {
@@ -10,19 +10,44 @@ describe("admin view (ticket 3.12)", () => {
     expect(parseSettings({ ...settings, stopped: "yes" })).toBeUndefined();
     expect(parseSettings({ ...settings, buildsAtOnce: "15" })).toBeUndefined();
     expect(parseSettings([])).toBeUndefined();
+    // Ticket 3.33: an answer without the running-cost caps reads as their defaults ($1 and $15).
+    const older: Record<string, unknown> = { ...settings };
+    delete older["appDailyCapUsd"];
+    delete older["allAppsDailyCapUsd"];
+    expect(parseSettings({ ...older, appDailyCapUsd: "2" })).toEqual(settings);
     expect(parseSettings(null)).toBeUndefined();
   });
 
   it("shows the budget with cents and the counts as whole numbers", () => {
     expect(fieldValue("aiBudgetUsd", { ...settings, aiBudgetUsd: 7.5 })).toBe("7.50");
     expect(fieldValue("buildsAtOnce", settings)).toBe("15");
+    expect(fieldValue("appDailyCapUsd", settings)).toBe("1.00");
+    expect(fieldValue("allAppsDailyCapUsd", { ...settings, allAppsDailyCapUsd: 12.5 })).toBe("12.50");
   });
 
   it("sends numbers as typed and null for anything that is not a number, so the API names the field", () => {
-    expect(capsBody({ aiBudgetUsd: " 7.5 ", changeRequestsPerPerson: "3", buildsAtOnce: "10" })).toEqual({ aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10 });
-    expect(capsBody({ aiBudgetUsd: "", changeRequestsPerPerson: "three", buildsAtOnce: "Infinity" })).toEqual({ aiBudgetUsd: null, changeRequestsPerPerson: null, buildsAtOnce: null });
+    expect(capsBody({ aiBudgetUsd: " 7.5 ", changeRequestsPerPerson: "3", buildsAtOnce: "10", appDailyCapUsd: "0.5", allAppsDailyCapUsd: " 20 " })).toEqual({
+      aiBudgetUsd: 7.5,
+      changeRequestsPerPerson: 3,
+      buildsAtOnce: 10,
+      appDailyCapUsd: 0.5,
+      allAppsDailyCapUsd: 20,
+    });
+    expect(capsBody({ aiBudgetUsd: "", changeRequestsPerPerson: "three", buildsAtOnce: "Infinity", appDailyCapUsd: "$1", allAppsDailyCapUsd: "" })).toEqual({
+      aiBudgetUsd: null,
+      changeRequestsPerPerson: null,
+      buildsAtOnce: null,
+      appDailyCapUsd: null,
+      allAppsDailyCapUsd: null,
+    });
     // Out of range is the API's to refuse: the page sends it as typed.
-    expect(capsBody({ aiBudgetUsd: "99", changeRequestsPerPerson: "2.5", buildsAtOnce: "0" })).toEqual({ aiBudgetUsd: 99, changeRequestsPerPerson: 2.5, buildsAtOnce: 0 });
+    expect(capsBody({ aiBudgetUsd: "99", changeRequestsPerPerson: "2.5", buildsAtOnce: "0", appDailyCapUsd: "9", allAppsDailyCapUsd: "0" })).toEqual({
+      aiBudgetUsd: 99,
+      changeRequestsPerPerson: 2.5,
+      buildsAtOnce: 0,
+      appDailyCapUsd: 9,
+      allAppsDailyCapUsd: 0,
+    });
   });
 
   it("reads GET /api/admin/settings: 404 hides the section, 401 signs out, anything else is an error", () => {

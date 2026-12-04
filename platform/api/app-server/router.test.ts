@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { FakeAppCostStore } from "../app-cost/fakes.js";
+import { CostGate, SERVER_CALL_RESERVATION_USD, serverCallCost } from "../app-cost/meter.js";
 import { FakeAppTokenStore } from "../app-token/fakes.js";
 import { EDIT_KIND, hashAppToken } from "../app-token/token.js";
 import { ALWAYS_OPEN, ANSWER_TYPES, answerType, FALLBACK_ANSWER_TYPE, handleServerRequest, MAX_REQUEST_BODY_BYTES, PREFLIGHT_HEADERS, SERVER_SECURITY_HEADERS, SERVER_TEXTS, type AppServerInvoker, type InvokeResult, type ServerEvent, type ServerLogEntry } from "./router.js";
@@ -16,12 +18,15 @@ function setup(result: InvokeResult = { kind: "ok", payload: JSON.stringify({ st
   };
   const tokens = new FakeAppTokenStore();
   tokens.tokens.set(hashAppToken(EDIT_SECRET), { app: "ada-42", nickname: "Ada-42", kind: EDIT_KIND });
+  // Try 2: the apps that have server code (their registry items' key hashes).
+  for (const app of ["ada-42", "bob-99"]) tokens.serverKeys.set(app, "0".repeat(64));
   const logs: ServerLogEntry[] = [];
-  let open = true;
   let on = true;
-  const send = (event: ServerEvent) =>
-    handleServerRequest(event, { invoker, tokens, gate: { allows: () => Promise.resolve(open) }, switchedOn: () => Promise.resolve(on), now: () => new Date(0), log: (e) => logs.push(e) });
-  return { send, calls, logs, tokens, close: () => (open = false), switchOff: () => (on = false) };
+  // Ticket 3.33: the real gate on an in-memory copy of the figures (the clock stands still at 1970-01-01).
+  const costs = new FakeAppCostStore();
+  const gate = new CostGate(costs, () => new Date(0), async () => undefined);
+  const send = (event: ServerEvent) => handleServerRequest(event, { invoker, tokens, gate, switchedOn: () => Promise.resolve(on), now: () => new Date(0), log: (e) => logs.push(e) });
+  return { send, calls, logs, tokens, costs, close: () => costs.apps.set("ada-42 1970-01-01", 1), switchOff: () => (on = false) };
 }
 const event = (method: string, proxy: string | undefined, extra: Partial<ServerEvent> = {}): ServerEvent => ({
   requestContext: { http: { method } },
@@ -45,7 +50,7 @@ describe("the app server router (ticket 3.32): /api/apps/<nick>/server/", () => 
         payload: { method: "POST", path: "/weather/today", query: { units: "metric" }, headers: { "content-type": "application/json", accept: "*/*" }, body: '{"city":"Lyon"}', editor: false },
       },
     ]);
-    expect(logs).toEqual([{ event: "app-server", method: "POST", outcome: "ok", status: 200, durationMs: 0 }]);
+    expect(logs).toEqual([{ event: "app-server", method: "POST", outcome: "ok", status: 200, durationMs: 0, costUsd: serverCallCost(0, 0) }]);
     expect(JSON.stringify(logs)).not.toContain("ada");
   });
 
@@ -85,6 +90,46 @@ describe("the app server router (ticket 3.32): /api/apps/<nick>/server/", () => 
     expect(answer.headers?.["access-control-allow-origin"]).toBe("*");
     expect(calls).toEqual([]);
     expect(ALWAYS_OPEN).toBeDefined();
+  });
+
+  it("ticket 3.33: reserves the worst case before the call and settles it to the measured time after; gives it back when nothing ran", async () => {
+    expect(SERVER_CALL_RESERVATION_USD).toBe(serverCallCost(15_000, 10_000));
+    expect(SERVER_CALL_RESERVATION_USD).toBeGreaterThan(0.00008);
+    expect(SERVER_CALL_RESERVATION_USD).toBeLessThan(0.0001);
+    // 1,000 ms for the router, 800 ms for the function: 1.8 s x 0.25 GB x $0.0000133334 + 2 requests.
+    expect(serverCallCost(1000, 800)).toBe(0.00000640);
+    const ok = setup();
+    await ok.send(event("GET", "x"));
+    expect(ok.costs.figure("ada-42", "1970-01-01")).toBe(serverCallCost(0, 0));
+    expect(ok.costs.totals.get("1970-01-01")).toBe(serverCallCost(0, 0));
+    for (const kind of ["missing", "busy"] as const) {
+      const none = setup({ kind });
+      await none.send(event("GET", "x"));
+      expect(none.costs.figure("ada-42", "1970-01-01"), kind).toBe(0);
+    }
+    const failed = setup({ kind: "failed" });
+    await failed.send(event("GET", "x"));
+    expect(failed.costs.figure("ada-42", "1970-01-01")).toBe(serverCallCost(0, 0));
+    // Refused before the reservation (switch off, too large, bad method): nothing is counted.
+    const refused = setup();
+    refused.switchOff();
+    await refused.send(event("GET", "x"));
+    await refused.send(event("PATCH", "x"));
+    expect(refused.costs.apps.size + refused.costs.totals.size).toBe(0);
+  });
+
+  it("try 2: WHEN a name has no server code (no registry item) THEN the page gets 404 and no figure is written or reserved", async () => {
+    const { send, calls, costs, logs } = setup();
+    for (const nickname of ["nobody-1", "Stranger", "zzz"]) {
+      const answer = await send({ ...event("GET", "x"), pathParameters: { nickname } });
+      expect(answer.statusCode).toBe(404);
+      expect(JSON.parse(answer.body ?? "{}")).toEqual({ message: SERVER_TEXTS.noServer });
+      expect(answer.headers?.["access-control-allow-origin"]).toBe("*");
+    }
+    expect(calls).toEqual([]);
+    expect(costs.apps.size + costs.totals.size).toBe(0);
+    expect(logs.map((l) => l.outcome)).toEqual(["no-server", "no-server", "no-server"]);
+    expect(logs.every((l) => l.costUsd === undefined)).toBe(true);
   });
 
   it.each([

@@ -1,5 +1,6 @@
 // Ticket 3.18: the media API's rules on the in-memory store and bucket (criteria 1 to 6; 7 and 9 are synth tests in
 // infra/lib/app.test.ts, 8 is the reset's test, and real browsers are in browser.test.ts).
+import { mediaUploadCost } from "../app-cost/meter.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { HttpRequest, HttpResponse } from "../http.js";
@@ -42,6 +43,8 @@ function setup(live: string[] = [NICK, "Bob-7"]) {
   const logs: AppMediaLogEntry[] = [];
   const clock = { now: NOW };
   let pauses = 0;
+  // Ticket 3.33: what each write added to the app's running-cost figure.
+  const meterAdds: { nickname: string; usd: number }[] = [];
   const call = (request: HttpRequest): Promise<HttpResponse> =>
     handleAppMediaRequest(request, {
       store,
@@ -52,8 +55,9 @@ function setup(live: string[] = [NICK, "Bob-7"]) {
       pause: async () => {
         pauses += 1;
       },
+      meter: { add: async (nickname, usd) => void meterAdds.push({ nickname, usd }) },
     });
-  return { store, bucket, logs, call, clock, pauses: () => pauses };
+  return { store, bucket, logs, call, clock, pauses: () => pauses, meterAdds };
 }
 
 function request(method: string, options: { nickname?: string; id?: string; body?: Buffer; token?: string | null; contentType?: string } = {}): HttpRequest {
@@ -570,5 +574,18 @@ describe("ticket 3.26: the app's edit link", () => {
     await call(put(jpegOfSize(1000), { token: BOB_SECRET, id: id(4) }));
     const text = JSON.stringify(logs);
     for (const secret of [SECRET, hashAppToken(SECRET), BOB_SECRET, hashAppToken(BOB_SECRET)]) expect(text).not.toContain(secret);
+  });
+});
+
+describe("ticket 3.33: uploads on the app's running-cost figure", () => {
+  it("WHEN a file is stored THEN its estimated cost (one PUT, a month of storage, the record's writes) is added; a refused upload adds nothing", async () => {
+    const { call, meterAdds } = setup();
+    const answer = await call(put(jpegOfSize(10_000)));
+    expect(answer.statusCode).toBe(201);
+    const bytes = (JSON.parse(answer.body ?? "{}") as { bytes: number }).bytes;
+    expect(meterAdds).toEqual([{ nickname: NICK, usd: mediaUploadCost(bytes) }]);
+    expect((await call(put(jpegOfSize(1000), { token: null }))).statusCode).toBe(401);
+    expect((await call(put(Buffer.from("not a photo"), { id: id(2) }))).statusCode).toBe(415);
+    expect(meterAdds).toHaveLength(1);
   });
 });

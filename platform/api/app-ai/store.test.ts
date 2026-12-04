@@ -6,7 +6,7 @@ import { ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { DeleteObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { DeleteTranscriptionJobCommand, GetTranscriptionJobCommand, StartTranscriptionJobCommand } from "@aws-sdk/client-transcribe";
 import { describe, expect, it, vi } from "vitest";
-import { APP_AI_LEADING_KEYS, APP_AI_MODEL_ID, APP_AI_READ_ATTRIBUTES, APP_AI_TRANSCRIPTION_JOB_PREFIX, APP_AI_TRANSCRIPTS_PREFIX, APP_AI_WRITE_ATTRIBUTES, APP_LIVE_READ_ATTRIBUTES } from "../../../infra/lib/config.js";
+import { APP_AI_LEADING_KEYS, APP_AI_MODEL_ID, APP_COST_LEADING_KEYS, APP_COST_READ_ATTRIBUTES, APP_COST_WRITE_ATTRIBUTES, APP_AI_READ_ATTRIBUTES, APP_AI_TRANSCRIPTION_JOB_PREFIX, APP_AI_TRANSCRIPTS_PREFIX, APP_AI_WRITE_ATTRIBUTES, APP_LIVE_READ_ATTRIBUTES } from "../../../infra/lib/config.js";
 import { MODELS } from "../settings.js";
 import { S3_CALL_LIMIT_MS, TRANSCRIBE_CALL_LIMIT_MS, TRANSCRIPTS_PREFIX, transcriptionJobName, transcriptKey } from "./ai.js";
 import { MAX_OUTPUT_TOKENS } from "./budget.js";
@@ -55,12 +55,15 @@ function check(part: Part): { pk: string; names: string[] } {
 
 const inLeadingKeys = (pk: string): boolean => APP_AI_LEADING_KEYS.some((pattern) => (pattern.endsWith("*") ? pk.startsWith(pattern.slice(0, -1)) : pk === pattern));
 
+const CAPS = { appUsd: 1, allAppsUsd: 15 };
+const inCostKeys = (pk: string): boolean => APP_COST_LEADING_KEYS.some((pattern) => (pattern.endsWith("*") ? pk.startsWith(pattern.slice(0, -1)) : pk === pattern));
+
 describe("DynamoAppAiStore", () => {
-  it("reads the live marker's liveAt only, and the counters with consistent projected reads inside the IAM list", async () => {
-    const { client, sent } = stub<AppAiSender>([{ Item: { liveAt: { S: "x" } } }, { Item: { day: { S: TODAY }, costUsd: { N: "0.25" } } }, { Item: { day: { S: TODAY }, costUsd: { N: "0.5" } } }, {}]);
+  it("reads the live marker's liveAt only, and (ticket 3.33) the day's running-cost figures and the writer's counter with consistent projected reads inside the IAM lists", async () => {
+    const { client, sent } = stub<AppAiSender>([{ Item: { liveAt: { S: "x" } } }, { Item: { costUsd: { N: "0.25" } } }, { Item: { day: { S: TODAY }, costUsd: { N: "0.5" } } }, {}]);
     const store = new DynamoAppAiStore(client, TABLE, () => NOW);
     expect(await store.isLive("Ada-42")).toBe(true);
-    expect(await store.getSpend("Ada-42", "Bob-Writer")).toEqual({ app: { day: TODAY, usd: 0.25 }, writer: { day: TODAY, usd: 0.5 }, all: { day: undefined, usd: 0 } });
+    expect(await store.getSpend("Ada-42", "Bob-Writer", TODAY)).toEqual({ app: { day: TODAY, usd: 0.25 }, writer: { day: TODAY, usd: 0.5 }, all: { day: undefined, usd: 0 } });
     const live = check(sent[0]?.input as Part);
     expect(live.pk).toBe("APP#ada-42");
     for (const name of live.names) expect(APP_LIVE_READ_ATTRIBUTES as readonly string[]).toContain(name);
@@ -68,74 +71,75 @@ describe("DynamoAppAiStore", () => {
       expect(command).toBeInstanceOf(GetItemCommand);
       expect((command.input as { ConsistentRead?: boolean }).ConsistentRead).toBe(true);
       const { pk, names } = check(command.input as Part);
-      expect(inLeadingKeys(pk), pk).toBe(true);
-      for (const name of names) expect(APP_AI_READ_ATTRIBUTES as readonly string[]).toContain(name);
+      const writer = inLeadingKeys(pk);
+      expect(writer || inCostKeys(pk), pk).toBe(true);
+      for (const name of names) expect((writer ? APP_AI_READ_ATTRIBUTES : APP_COST_READ_ATTRIBUTES) as readonly string[]).toContain(name);
     }
-    expect(sent.slice(1).map((c) => check(c.input as Part).pk)).toEqual(["APPAI#ada-42", "APPAI_WRITER#bob-writer", "APPAI_TOTAL"]);
+    expect(sent.slice(1).map((c) => `${check(c.input as Part).pk} ${(c.input as Part).Key?.["sk"]?.S ?? ""}`)).toEqual([`APPCOST#ada-42 DAY#${TODAY}`, "APPAI_WRITER#bob-writer AI_USAGE", `APPCOST_TOTAL DAY#${TODAY}`]);
   });
 
-  it("reads a counter with a day but no amount as broken (NaN, which the budget treats as spent)", async () => {
-    const { client } = stub<AppAiSender>([{ Item: { day: { S: TODAY } } }, { Item: { day: { S: TODAY } } }, { Item: { day: { S: TODAY }, costUsd: { N: "1" } } }]);
-    const spend = await new DynamoAppAiStore(client, TABLE).getSpend("ada-42", "bob");
+  it("reads a counter or figure there but without an amount as broken (NaN, which the budget treats as spent)", async () => {
+    const { client } = stub<AppAiSender>([{ Item: { day: { S: TODAY } } }, { Item: { day: { S: TODAY } } }, { Item: { costUsd: { N: "1" } } }]);
+    const spend = await new DynamoAppAiStore(client, TABLE).getSpend("ada-42", "bob", TODAY);
     expect(spend.app.usd).toBeNaN();
     expect(spend.writer.usd).toBeNaN();
   });
 
-  it("reserves in one transaction: add under today and the budget, or start today over an earlier day (only forward)", async () => {
+  it("reserves in one transaction: the app's and all apps' figures under their caps (ticket 3.33), the writer's counter under today and its budget", async () => {
     const { client, sent } = stub<AppAiSender>([{}]);
     const store = new DynamoAppAiStore(client, TABLE, () => NOW);
-    const result = await store.reserve("Ada-42", "Bob-Writer", { app: { day: TODAY, usd: 0.5 }, writer: { day: TODAY, usd: 0.2 }, all: { day: "2026-11-26", usd: 9 } }, TODAY, 0.0123456789);
+    const result = await store.reserve("Ada-42", "Bob-Writer", { app: { day: TODAY, usd: 0.5 }, writer: { day: TODAY, usd: 0.2 }, all: { day: undefined, usd: 0 } }, TODAY, 0.0123456789, { appUsd: 2, allAppsUsd: 20 });
     expect(result).toBe("reserved");
     const items = (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems;
     expect(items).toHaveLength(3);
     const [app, writer, all] = items.map((item) => item.Update as Part);
-    expect([app, writer, all].map((part) => part?.Key?.["pk"]?.S)).toEqual(["APPAI#ada-42", "APPAI_WRITER#bob-writer", "APPAI_TOTAL"]);
-    // The writer's $1 (try 2) is in its own condition, with the same rules as the app's.
+    expect([app, writer, all].map((part) => part?.Key?.["pk"]?.S)).toEqual(["APPCOST#ada-42", "APPAI_WRITER#bob-writer", "APPCOST_TOTAL"]);
+    // The writer's $1 (try 2) keeps its own condition.
     expect(writer?.ConditionExpression).toBe("#day = :today AND #costUsd < :budget");
     expect(writer?.ExpressionAttributeValues?.[":budget"]?.N).toBe("1");
     for (const part of [app, writer, all]) {
       const { pk, names } = check(part as Part);
-      expect(inLeadingKeys(pk)).toBe(true);
-      for (const name of names) expect(APP_AI_WRITE_ATTRIBUTES as readonly string[]).toContain(name);
+      const isWriter = inLeadingKeys(pk);
+      expect(isWriter || inCostKeys(pk)).toBe(true);
+      for (const name of names) expect((isWriter ? APP_AI_WRITE_ATTRIBUTES : APP_COST_WRITE_ATTRIBUTES) as readonly string[]).toContain(name);
       expect(part?.ExpressionAttributeValues?.[":cost"]?.N).toBe("0.01234568");
-      expect(part?.ExpressionAttributeValues?.[":today"]?.S).toBe(TODAY);
       expect(Object.keys(part as object)).not.toContain("ReturnValues");
     }
-    expect(app?.ConditionExpression).toBe("#day = :today AND #costUsd < :budget");
-    expect(app?.ExpressionAttributeValues?.[":budget"]?.N).toBe("1");
-    expect(all?.ConditionExpression).toBe("attribute_not_exists(#day) OR #day < :today");
-    expect(all?.UpdateExpression).toContain("#costUsd = :cost");
-  });
-
-  it("puts the workshop's $10 into the all-apps condition on a same-day add", async () => {
-    const { client, sent } = stub<AppAiSender>([{}]);
-    await new DynamoAppAiStore(client, TABLE, () => NOW).reserve("ada-42", "bob", { app: { day: undefined, usd: 0 }, writer: { day: undefined, usd: 0 }, all: { day: TODAY, usd: 3 } }, TODAY, 0.01);
-    const all = (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems[2]?.Update as Part;
-    expect(all.ExpressionAttributeValues?.[":budget"]?.N).toBe("10");
+    expect(app?.ConditionExpression).toBe("attribute_not_exists(#costUsd) OR #costUsd < :cap");
+    expect(app?.ExpressionAttributeValues?.[":cap"]?.N).toBe("2");
+    expect(all?.ConditionExpression).toBe("attribute_not_exists(#costUsd) OR #costUsd < :cap");
+    expect(all?.ExpressionAttributeValues?.[":cap"]?.N).toBe("20");
   });
 
   it("answers conflict to a failed condition or a TransactionConflict, and throws anything else", async () => {
+    const spend = { app: { day: TODAY, usd: 0 }, writer: { day: TODAY, usd: 0 }, all: { day: TODAY, usd: 0 } };
     for (const codes of [["ConditionalCheckFailed", "None", "None"], ["None", "ConditionalCheckFailed", "None"], ["None", "None", "TransactionConflict"]]) {
       const { client } = stub<AppAiSender>([cancelled(codes)]);
-      expect(await new DynamoAppAiStore(client, TABLE).reserve("ada-42", "bob", { app: { day: TODAY, usd: 0 }, writer: { day: TODAY, usd: 0 }, all: { day: TODAY, usd: 0 } }, TODAY, 0.01)).toBe("conflict");
+      expect(await new DynamoAppAiStore(client, TABLE).reserve("ada-42", "bob", spend, TODAY, 0.01, CAPS)).toBe("conflict");
     }
     const { client } = stub<AppAiSender>([named("ProvisionedThroughputExceededException")]);
-    await expect(new DynamoAppAiStore(client, TABLE).reserve("ada-42", "bob", { app: { day: TODAY, usd: 0 }, writer: { day: TODAY, usd: 0 }, all: { day: TODAY, usd: 0 } }, TODAY, 0.01)).rejects.toThrow();
+    await expect(new DynamoAppAiStore(client, TABLE).reserve("ada-42", "bob", spend, TODAY, 0.01, CAPS)).rejects.toThrow();
   });
 
-  it("settles each counter only while it counts that day; a turned day is fine, another error is thrown", async () => {
-    const { client, sent } = stub<AppAiSender>([{}, {}, named("ConditionalCheckFailedException")]);
+  it("settles the writer's counter only while it counts that day, and adds to the day's figures; a turned day is fine, another error is thrown", async () => {
+    const { client, sent } = stub<AppAiSender>([named("ConditionalCheckFailedException"), {}, {}]);
     await new DynamoAppAiStore(client, TABLE, () => NOW).settle("ada-42", "bob", TODAY, -0.004);
     expect(sent).toHaveLength(3);
-    expect(sent.map((c) => check(c.input as Part).pk)).toEqual(["APPAI#ada-42", "APPAI_WRITER#bob", "APPAI_TOTAL"]);
+    expect(sent.map((c) => check(c.input as Part).pk)).toEqual(["APPAI_WRITER#bob", "APPCOST#ada-42", "APPCOST_TOTAL"]);
     for (const command of sent) {
       expect(command).toBeInstanceOf(UpdateItemCommand);
       const part = command.input as Part;
       const { pk, names } = check(part);
-      expect(inLeadingKeys(pk)).toBe(true);
-      for (const name of names) expect(APP_AI_WRITE_ATTRIBUTES as readonly string[]).toContain(name);
-      expect(part.ConditionExpression).toBe("#day = :today");
-      expect(part.ExpressionAttributeValues?.[":delta"]?.N).toBe("-0.004");
+      const isWriter = inLeadingKeys(pk);
+      for (const name of names) expect((isWriter ? APP_AI_WRITE_ATTRIBUTES : APP_COST_WRITE_ATTRIBUTES) as readonly string[]).toContain(name);
+      if (isWriter) {
+        expect(part.ConditionExpression).toBe("#day = :today");
+        expect(part.ExpressionAttributeValues?.[":delta"]?.N).toBe("-0.004");
+      } else {
+        expect(part.ConditionExpression).toBeUndefined();
+        expect(part.Key?.["sk"]?.S).toBe(`DAY#${TODAY}`);
+        expect(part.ExpressionAttributeValues?.[":cost"]?.N).toBe("-0.004");
+      }
     }
     const failing = stub<AppAiSender>([{}, named("InternalServerError"), {}]);
     await expect(new DynamoAppAiStore(failing.client, TABLE).settle("ada-42", "bob", TODAY, 0.01)).rejects.toThrow();
@@ -144,9 +148,37 @@ describe("DynamoAppAiStore", () => {
     expect(none.sent).toEqual([]);
   });
 
+  it("try 2: tries each settlement update again after a TransactionConflict (the reservation transactions' hot items), never after a failed condition", async () => {
+    const failures: Record<string, number> = { "APPAI_WRITER#bob": 2, APPCOST_TOTAL: 1, "APPCOST#ada-42": 0 };
+    const sent: string[] = [];
+    const client = {
+      send: async (command: { input: Part }) => {
+        const pk = command.input.Key?.["pk"]?.S ?? "";
+        sent.push(pk);
+        if ((failures[pk] ?? 0) > 0) {
+          failures[pk] = (failures[pk] ?? 0) - 1;
+          throw named("TransactionConflictException");
+        }
+        return { $metadata: {} };
+      },
+    } as unknown as AppAiSender;
+    let pauses = 0;
+    await new DynamoAppAiStore(client, TABLE, () => NOW, async () => {
+      pauses += 1;
+    }).settle("ada-42", "bob", TODAY, -0.004);
+    expect(sent.filter((pk) => pk === "APPAI_WRITER#bob")).toHaveLength(3);
+    expect(sent.filter((pk) => pk === "APPCOST_TOTAL")).toHaveLength(2);
+    expect(sent.filter((pk) => pk === "APPCOST#ada-42")).toHaveLength(1);
+    expect(pauses).toBe(3);
+    // A turned day (failed condition on the writer's counter) is not tried again.
+    const turned = stub<AppAiSender>([named("ConditionalCheckFailedException"), {}, {}]);
+    await new DynamoAppAiStore(turned.client, TABLE, () => NOW, async () => {}).settle("ada-42", "bob", TODAY, 0.01);
+    expect(turned.sent).toHaveLength(3);
+  });
+
   it("writes only items the transaction type allows (no Put, no Delete)", async () => {
     const { client, sent } = stub<AppAiSender>([{}]);
-    await new DynamoAppAiStore(client, TABLE).reserve("ada-42", "bob", { app: { day: undefined, usd: 0 }, writer: { day: undefined, usd: 0 }, all: { day: undefined, usd: 0 } }, TODAY, 0.01);
+    await new DynamoAppAiStore(client, TABLE).reserve("ada-42", "bob", { app: { day: undefined, usd: 0 }, writer: { day: undefined, usd: 0 }, all: { day: undefined, usd: 0 } }, TODAY, 0.01, CAPS);
     expect(sent[0]).toBeInstanceOf(TransactWriteItemsCommand);
     for (const item of (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems) expect(Object.keys(item)).toEqual(["Update"]);
   });

@@ -32,8 +32,10 @@ export const BAD_APP_AI_MESSAGE = "Send enabled: true or false, as JSON.";
 /** The 400 answer, naming the allowed ranges (never echoing what was sent). */
 export const BAD_SETTINGS_MESSAGE =
   `Send aiBudgetUsd (${CAP_RANGES.aiBudgetUsd.min} to ${CAP_RANGES.aiBudgetUsd.max} dollars), ` +
-  `changeRequestsPerPerson (${CAP_RANGES.changeRequestsPerPerson.min} to ${CAP_RANGES.changeRequestsPerPerson.max}, ${NO_CHANGE_LIMIT} for no limit) and ` +
-  `buildsAtOnce (${CAP_RANGES.buildsAtOnce.min} to ${CAP_RANGES.buildsAtOnce.max}), as numbers.`;
+  `changeRequestsPerPerson (${CAP_RANGES.changeRequestsPerPerson.min} to ${CAP_RANGES.changeRequestsPerPerson.max}, ${NO_CHANGE_LIMIT} for no limit), ` +
+  `buildsAtOnce (${CAP_RANGES.buildsAtOnce.min} to ${CAP_RANGES.buildsAtOnce.max}), ` +
+  `appDailyCapUsd (${CAP_RANGES.appDailyCapUsd.min} to ${CAP_RANGES.appDailyCapUsd.max} dollars) and ` +
+  `allAppsDailyCapUsd (${CAP_RANGES.allAppsDailyCapUsd.min} to ${CAP_RANGES.allAppsDailyCapUsd.max} dollars), as numbers.`;
 
 export type AdminRoute = "settings-get" | "settings-put" | "stop" | "resume" | "app-ai" | "app-servers" | "unknown";
 export type AdminOutcome = "ok" | "saved" | "stopped" | "resumed" | "app-ai-on" | "app-ai-off" | "app-servers-on" | "app-servers-off" | "unauthorized" | "removed" | "not-found" | "invalid-request" | "unsupported-media-type" | "failed";
@@ -59,6 +61,8 @@ export function settingsBody(settings: WorkshopSettings): Record<string, unknown
     aiBudgetUsd: settings.aiBudgetUsd,
     changeRequestsPerPerson: settings.changeRequestsPerPerson,
     buildsAtOnce: settings.buildsAtOnce,
+    appDailyCapUsd: settings.appDailyCapUsd,
+    allAppsDailyCapUsd: settings.allAppsDailyCapUsd,
     stopped: settings.stopped,
     appAiEnabled: settings.appAiEnabled,
     appServersEnabled: settings.appServersEnabled,

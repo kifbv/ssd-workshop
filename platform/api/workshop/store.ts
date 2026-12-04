@@ -19,7 +19,7 @@ export interface SettingsSender {
 export interface SettingsStore {
   /** The settings now (consistent read); a missing item or value reads as its default. */
   getSettings(): Promise<WorkshopSettings>;
-  /** Stores the three caps (creating the item when it is missing); leaves Stop as it is. */
+  /** Stores the caps (creating the item when it is missing); leaves Stop as it is. */
   putCaps(caps: WorkshopCaps, nowIso: string): Promise<void>;
   /**
    * Ticket 3.5: turns the global Stop on (noting `stoppedAt`) or off (noting `resumedAt`), creating the item when it is
@@ -50,11 +50,13 @@ export async function readSettings(client: { send(command: GetItemCommand): Prom
       TableName: tableName,
       Key: key(),
       ConsistentRead: true,
-      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #stopped, #resumedAt, #appAiEnabled, #appServersEnabled",
+      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #appDailyCapUsd, #allAppsDailyCapUsd, #stopped, #resumedAt, #appAiEnabled, #appServersEnabled",
       ExpressionAttributeNames: {
         "#aiBudgetUsd": "aiBudgetUsd",
         "#changeRequestsPerPerson": "changeRequestsPerPerson",
         "#buildsAtOnce": "buildsAtOnce",
+        "#appDailyCapUsd": "appDailyCapUsd",
+        "#allAppsDailyCapUsd": "allAppsDailyCapUsd",
         "#stopped": "stopped",
         "#resumedAt": "resumedAt",
         "#appAiEnabled": "appAiEnabled",
@@ -82,12 +84,14 @@ export class DynamoSettingsStore implements SettingsStore {
         TableName: this.tableName,
         Key: key(),
         UpdateExpression:
-          "SET #type = :type, #aiBudgetUsd = :aiBudgetUsd, #changeRequestsPerPerson = :changeRequestsPerPerson, #buildsAtOnce = :buildsAtOnce, #updatedAt = :updatedAt",
+          "SET #type = :type, #aiBudgetUsd = :aiBudgetUsd, #changeRequestsPerPerson = :changeRequestsPerPerson, #buildsAtOnce = :buildsAtOnce, #appDailyCapUsd = :appDailyCapUsd, #allAppsDailyCapUsd = :allAppsDailyCapUsd, #updatedAt = :updatedAt",
         ExpressionAttributeNames: {
           "#type": "type",
           "#aiBudgetUsd": "aiBudgetUsd",
           "#changeRequestsPerPerson": "changeRequestsPerPerson",
           "#buildsAtOnce": "buildsAtOnce",
+          "#appDailyCapUsd": "appDailyCapUsd",
+          "#allAppsDailyCapUsd": "allAppsDailyCapUsd",
           "#updatedAt": "updatedAt",
         },
         ExpressionAttributeValues: {
@@ -95,6 +99,8 @@ export class DynamoSettingsStore implements SettingsStore {
           ":aiBudgetUsd": num(caps.aiBudgetUsd),
           ":changeRequestsPerPerson": num(caps.changeRequestsPerPerson),
           ":buildsAtOnce": num(caps.buildsAtOnce),
+          ":appDailyCapUsd": num(caps.appDailyCapUsd),
+          ":allAppsDailyCapUsd": num(caps.allAppsDailyCapUsd),
           ":updatedAt": str(nowIso),
         },
       }),

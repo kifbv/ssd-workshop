@@ -13,14 +13,20 @@ export const APP_AI_PATH = "/api/admin/app-ai";
 /** Ticket 3.32 try 2: the switch "Apps may run server code" (`PUT {"enabled": true|false}`), off by default. */
 export const APP_SERVERS_PATH = "/api/admin/app-servers";
 
-/** The three caps, in the order the page shows them (the API's field names). */
-export const CAP_FIELDS = ["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce"] as const;
+/** The caps, in the order the page shows them (the API's field names); the last two since ticket 3.33. */
+export const CAP_FIELDS = ["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd"] as const;
 export type CapField = (typeof CAP_FIELDS)[number];
+/** The caps in dollars, shown with two decimals. */
+const DOLLAR_FIELDS: readonly CapField[] = ["aiBudgetUsd", "appDailyCapUsd", "allAppsDailyCapUsd"];
 
 export interface AdminSettings {
   aiBudgetUsd: number;
   changeRequestsPerPerson: number;
   buildsAtOnce: number;
+  /** Ticket 3.33: an app's running cost per UTC day ($1 by default). */
+  appDailyCapUsd: number;
+  /** Ticket 3.33: all apps' running cost together per UTC day ($15 by default). */
+  allAppsDailyCapUsd: number;
   stopped: boolean;
   /** Ticket 3.21: "Apps may use AI" (off unless the API says it is on). */
   appAiEnabled: boolean;
@@ -36,12 +42,15 @@ export function parseSettings(body: unknown): AdminSettings | undefined {
   if (!isRecord(body)) return undefined;
   const { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, stopped } = body;
   if (!isNumber(aiBudgetUsd) || !isNumber(changeRequestsPerPerson) || !isNumber(buildsAtOnce) || typeof stopped !== "boolean") return undefined;
-  return { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, stopped, appAiEnabled: body["appAiEnabled"] === true, appServersEnabled: body["appServersEnabled"] === true };
+  // Ticket 3.33: an older API without the running-cost caps reads as their defaults.
+  const appDailyCapUsd = isNumber(body["appDailyCapUsd"]) ? body["appDailyCapUsd"] : 1;
+  const allAppsDailyCapUsd = isNumber(body["allAppsDailyCapUsd"]) ? body["allAppsDailyCapUsd"] : 15;
+  return { aiBudgetUsd, changeRequestsPerPerson, buildsAtOnce, appDailyCapUsd, allAppsDailyCapUsd, stopped, appAiEnabled: body["appAiEnabled"] === true, appServersEnabled: body["appServersEnabled"] === true };
 }
 
-/** How a field shows a cap: the budget with two decimals ("5.00"), the counts as whole numbers. */
+/** How a field shows a cap: dollars with two decimals ("5.00"), the counts as whole numbers. */
 export const fieldValue = (name: CapField, settings: AdminSettings): string =>
-  name === "aiBudgetUsd" ? settings.aiBudgetUsd.toFixed(2) : String(settings[name]);
+  DOLLAR_FIELDS.includes(name) ? settings[name].toFixed(2) : String(settings[name]);
 
 /**
  * The PUT body from the fields as typed: a number where the text is one, else null, so the API (the one place that
@@ -54,7 +63,13 @@ export function capsBody(values: Readonly<Record<CapField, string>>): Record<Cap
     const value = Number(trimmed);
     return Number.isFinite(value) ? value : null;
   };
-  return { aiBudgetUsd: read(values.aiBudgetUsd), changeRequestsPerPerson: read(values.changeRequestsPerPerson), buildsAtOnce: read(values.buildsAtOnce) };
+  return {
+    aiBudgetUsd: read(values.aiBudgetUsd),
+    changeRequestsPerPerson: read(values.changeRequestsPerPerson),
+    buildsAtOnce: read(values.buildsAtOnce),
+    appDailyCapUsd: read(values.appDailyCapUsd),
+    allAppsDailyCapUsd: read(values.allAppsDailyCapUsd),
+  };
 }
 
 export type SettingsResult =

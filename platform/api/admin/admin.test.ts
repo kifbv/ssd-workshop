@@ -36,7 +36,7 @@ function setup() {
   return { table, settings, logs, deps };
 }
 
-const VALID = { aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10 };
+const VALID = { aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, appDailyCapUsd: 2, allAppsDailyCapUsd: 12 };
 const cookie = (role: Role): string[] => [`${SESSION_COOKIE}=${TOKENS[role]}`];
 const get = (role?: Role): HttpRequest => ({ routeKey: SETTINGS_GET_ROUTE, ...(role ? { cookies: cookie(role) } : {}) });
 const put = (body: unknown, role?: Role, contentType = "application/json"): HttpRequest => ({
@@ -57,7 +57,7 @@ describe("admin settings routes (ticket 3.2)", () => {
     const res = await handleAdminRequest(get("admin"), deps);
     expect(res.statusCode).toBe(200);
     expect(res.headers).toMatchObject({ "content-type": "application/json", "cache-control": "no-store" });
-    expect(json(res.body)).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
+    expect(json(res.body)).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: 0, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(logs).toEqual([{ event: "admin", route: "settings-get", outcome: "ok" }]);
   });
 
@@ -144,6 +144,9 @@ describe("admin settings routes (ticket 3.2)", () => {
       expect((json(res.body) as { message: string }).message).toBe(BAD_SETTINGS_MESSAGE);
     }
     expect(json((await handleAdminRequest(put({ ...VALID, buildsAtOnce: 31 }, "admin"), deps)).body)).toEqual({ message: BAD_SETTINGS_MESSAGE, invalid: ["buildsAtOnce"] });
+    // Try 2: the workshop's running-cost cap goes up to $15 a day (raising the ceiling is Franck's call).
+    expect(json((await handleAdminRequest(put({ ...VALID, allAppsDailyCapUsd: 15.01 }, "admin"), deps)).body)).toEqual({ message: BAD_SETTINGS_MESSAGE, invalid: ["allAppsDailyCapUsd"] });
+    expect(json((await handleAdminRequest(put({ ...VALID, appDailyCapUsd: 5.01 }, "admin"), deps)).body)).toEqual({ message: BAD_SETTINGS_MESSAGE, invalid: ["appDailyCapUsd"] });
     for (const body of ["not json", "[1]"]) {
       const res = await handleAdminRequest({ ...put(VALID, "admin"), body }, deps);
       expect(res.statusCode, body).toBe(400);
@@ -151,7 +154,7 @@ describe("admin settings routes (ticket 3.2)", () => {
     }
     expect(settings.writes).toBe(0);
     expect(BAD_SETTINGS_MESSAGE).toBe(
-      "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20, 0 for no limit) and buildsAtOnce (1 to 30), as numbers.",
+      "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20, 0 for no limit), buildsAtOnce (1 to 30), appDailyCapUsd (0 to 5 dollars) and allAppsDailyCapUsd (0 to 15 dollars), as numbers.",
     );
   });
 
@@ -185,13 +188,13 @@ describe("global Stop and Resume (ticket 3.5)", () => {
     settings.item = { aiBudgetUsd: { N: "8" } };
     const stopped = await handleAdminRequest(post(STOP_ROUTE, "admin"), deps);
     expect(stopped.statusCode).toBe(200);
-    expect(json(stopped.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: false, appServersEnabled: false });
+    expect(json(stopped.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: true, appAiEnabled: false, appServersEnabled: false });
     expect(settings.item).toMatchObject({ stopped: { BOOL: true }, stoppedAt: { S: NOW.toISOString() }, aiBudgetUsd: { N: "8" } });
     // Pressed twice: still on, no harm.
     expect((await handleAdminRequest(post(STOP_ROUTE, "admin"), deps)).statusCode).toBe(200);
     const resumed = await handleAdminRequest(post(RESUME_ROUTE, "admin"), deps);
     expect(resumed.statusCode).toBe(200);
-    expect(json(resumed.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
+    expect(json(resumed.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(settings.item).toMatchObject({ stopped: { BOOL: false }, resumedAt: { S: NOW.toISOString() } });
     expect(logs.map((l) => [l.route, l.outcome])).toEqual([
       ["stop", "stopped"],
@@ -246,7 +249,7 @@ describe("the switch Apps may use AI (ticket 3.21)", () => {
     settings.item = { aiBudgetUsd: { N: "8" }, stopped: { BOOL: true } };
     const on = await handleAdminRequest(appAi({ enabled: true }, "admin"), deps);
     expect(on.statusCode).toBe(200);
-    expect(json(on.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, stopped: true, appAiEnabled: true, appServersEnabled: false });
+    expect(json(on.body)).toEqual({ aiBudgetUsd: 8, changeRequestsPerPerson: 0, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: true, appAiEnabled: true, appServersEnabled: false });
     expect(settings.item["appAiChangedAt"]).toEqual({ S: NOW.toISOString() });
     const off = await handleAdminRequest(appAi({ enabled: false }, "admin"), deps);
     expect(json(off.body)).toMatchObject({ stopped: true, appAiEnabled: false, appServersEnabled: false });

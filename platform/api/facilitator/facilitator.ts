@@ -126,6 +126,38 @@ export interface Roster {
   builds: Map<string, RosterBuild>;
   /** Builds with a Retry request the launcher has not acted on yet. */
   retries: Set<string>;
+  /** Ticket 3.33: the apps' running-cost figures by UTC day (`nickname` null: all apps together). */
+  appCosts: { nickname: string | null; day: string; usd: number }[];
+}
+
+/** Ticket 3.33: the apps' running costs today, as the list answers them (dollars, 1e-6). */
+export interface AppCostsToday {
+  day: string;
+  appCapUsd: number;
+  allAppsCapUsd: number;
+  totalUsd: number;
+  /** Highest first, then by nickname. */
+  apps: { nickname: string; costUsd: number; atCap: boolean }[];
+}
+
+const micro = (usd: number): number => Math.round(usd * 1e6) / 1e6;
+
+/** Ticket 3.33: today's figures (UTC) from the roster, with the caps; items of other days and figures of 0 or less are left out. */
+export function appCostsToday(roster: Pick<Roster, "appCosts">, settings: Pick<WorkshopSettings, "appDailyCapUsd" | "allAppsDailyCapUsd">, now: Date): AppCostsToday {
+  const day = now.toISOString().slice(0, 10);
+  const today = roster.appCosts.filter((c) => c.day === day);
+  const apps = today
+    // Only apps that spent something (try 2): a figure given back to 0 is not shown.
+    .filter((c): c is { nickname: string; day: string; usd: number } => c.nickname !== null && c.usd > 0)
+    .map((c) => ({ nickname: c.nickname, costUsd: micro(c.usd), atCap: c.usd >= settings.appDailyCapUsd }))
+    .sort((a, b) => b.costUsd - a.costUsd || (a.nickname < b.nickname ? -1 : a.nickname > b.nickname ? 1 : 0));
+  return {
+    day,
+    appCapUsd: settings.appDailyCapUsd,
+    allAppsCapUsd: settings.allAppsDailyCapUsd,
+    totalUsd: micro(today.find((c) => c.nickname === null)?.usd ?? 0),
+    apps,
+  };
 }
 
 /** A build as Retry checks it. */
@@ -197,7 +229,7 @@ const minutesSince = (iso: string | undefined, now: number): number | null => {
 /** A participant's text for a facilitator: email-shaped text removed (an address typed into a message is not shown). */
 export const shownText = (text: string): string => removeEmailAddresses(text);
 
-async function listRows(deps: FacilitatorDeps, group: string | undefined): Promise<{ rows: ParticipantRow[]; settings: WorkshopSettings }> {
+async function listRows(deps: FacilitatorDeps, group: string | undefined): Promise<{ rows: ParticipantRow[]; settings: WorkshopSettings; appCosts: AppCostsToday }> {
   const [roster, settings] = await Promise.all([deps.store.roster(), deps.store.getSettings()]);
   const now = deps.now().getTime();
   const profiles = roster.profiles.filter((p) => p.role === "participant" && (group === undefined || p.group === group));
@@ -243,7 +275,7 @@ async function listRows(deps: FacilitatorDeps, group: string | undefined): Promi
   );
   // Rows by group, then nickname (any letter case); participants without a nickname yet last in their group.
   const key = (row: ParticipantRow): string => `${row.group ?? "~"}\u0000${row.nickname === null ? "~" : row.nickname.toLowerCase()}`;
-  return { rows: rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0)), settings };
+  return { rows: rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0)), settings, appCosts: appCostsToday(roster, settings, deps.now()) };
 }
 
 /** `building` for over STUCK_BUILD_MS (the launcher's check uses the same rule before it acts on a Retry). */
@@ -326,11 +358,12 @@ async function route(request: HttpRequest, deps: FacilitatorDeps, which: Facilit
   if (which === "list") {
     const raw = request.queryStringParameters?.["group"];
     const group = raw === undefined || raw.trim() === "" ? undefined : raw.trim();
-    const { rows: participants, settings } = await listRows(deps, group);
+    const { rows: participants, settings, appCosts } = await listRows(deps, group);
     return {
       outcome: "ok",
-      // The viewer's own role and group (from the allow-list), so the page can start its filter on that group.
-      response: jsonResponse(200, { viewer: { role: session.role, group: session.participant.group }, stopped: settings.stopped, participants }),
+      // The viewer's own role and group (from the allow-list), so the page can start its filter on that group. Ticket
+      // 3.33: every app's running cost today (all groups: apps are not grouped) and the workshop's total.
+      response: jsonResponse(200, { viewer: { role: session.role, group: session.participant.group }, stopped: settings.stopped, participants, appCosts }),
     };
   }
   return act(which, request, deps, session.participant.id);

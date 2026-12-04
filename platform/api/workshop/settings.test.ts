@@ -13,18 +13,18 @@ import {
 } from "./settings.js";
 import { CHANGE_BUILD_REQUEST, changeBuildFailedText, changeBuildingText, changesLeftText, changesUsedText, PHASE_3_TEXTS, proposalVersionText, queuePositionText } from "./texts.js";
 
-const VALID = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15 };
+const VALID = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15 };
 
 describe("workshop settings (ticket 3.2)", () => {
   it("WHEN no admin setting is stored THEN the budget is $10 and change requests are not limited by count (ticket 3.29 criterion 8; was $5 and 5)", () => {
-    expect(DEFAULT_SETTINGS).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: NO_CHANGE_LIMIT, buildsAtOnce: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
+    expect(DEFAULT_SETTINGS).toEqual({ aiBudgetUsd: 10, changeRequestsPerPerson: NO_CHANGE_LIMIT, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: false, appAiEnabled: false, appServersEnabled: false });
     expect(NO_CHANGE_LIMIT).toBe(0);
     expect(settingsFromItem(undefined)).toMatchObject({ aiBudgetUsd: 10, changeRequestsPerPerson: 0 });
     // No count stops a change: only the dollar budget does.
     for (const used of [0, 5, 20, 1000]) expect(changeLimitReached(used, settingsFromItem(undefined).changeRequestsPerPerson)).toBe(false);
     expect(budgetFor(settingsFromItem(undefined), { extraBudget: 0 })).toBe(10);
     expect(Object.isFrozen(DEFAULT_SETTINGS)).toBe(true);
-    expect(CAP_NAMES).toEqual(["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce"]);
+    expect(CAP_NAMES).toEqual(["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd"]);
   });
 
   it("still lets a facilitator cap change requests: 1 to 20 is a limit, 0 is none (ticket 3.29)", () => {
@@ -44,6 +44,8 @@ describe("workshop settings (ticket 3.2)", () => {
       aiBudgetUsd: 12.5,
       changeRequestsPerPerson: 0,
       buildsAtOnce: 3,
+      appDailyCapUsd: 1,
+      allAppsDailyCapUsd: 15,
       stopped: true,
       appAiEnabled: false,
       appServersEnabled: false,
@@ -53,6 +55,13 @@ describe("workshop settings (ticket 3.2)", () => {
     expect(settingsFromItem({ appAiEnabled: { S: "true" } }).appAiEnabled).toBe(false);
     expect(settingsFromItem({ appServersEnabled: { BOOL: true } }).appServersEnabled).toBe(true);
     expect(settingsFromItem({ appServersEnabled: { S: "true" } }).appServersEnabled).toBe(false);
+    // Ticket 3.33: the running-cost caps read as stored when in range, else $1 and $15.
+    expect(settingsFromItem({ appDailyCapUsd: { N: "2.5" }, allAppsDailyCapUsd: { N: "12" } })).toMatchObject({ appDailyCapUsd: 2.5, allAppsDailyCapUsd: 12 });
+    // Try 2: the all-apps cap is at most $15; a larger stored value reads as $15.
+    expect(settingsFromItem({ allAppsDailyCapUsd: { N: "30" } })).toMatchObject({ allAppsDailyCapUsd: 15 });
+    expect(CAP_RANGES.allAppsDailyCapUsd).toEqual({ min: 0, max: 15, whole: false });
+    expect(CAP_RANGES.appDailyCapUsd).toEqual({ min: 0, max: 5, whole: false });
+    expect(settingsFromItem({ appDailyCapUsd: { N: "6" }, allAppsDailyCapUsd: { S: "30" } })).toMatchObject({ appDailyCapUsd: 1, allAppsDailyCapUsd: 15 });
     expect(settingsFromItem({ aiBudgetUsd: { N: "51" }, changeRequestsPerPerson: { N: "2.5" }, buildsAtOnce: { N: "0" }, stopped: { S: "true" } })).toEqual(DEFAULT_SETTINGS);
     expect(settingsFromItem({ aiBudgetUsd: { S: "7" }, buildsAtOnce: { N: "x" } })).toEqual(DEFAULT_SETTINGS);
   });
@@ -64,10 +73,13 @@ describe("workshop settings (ticket 3.2)", () => {
 
   it("accepts caps in range, the ends included, keeping the budget to whole cents", () => {
     expect(parseCaps(VALID)).toEqual({ ok: true, caps: VALID });
-    expect(parseCaps({ aiBudgetUsd: 0, changeRequestsPerPerson: 0, buildsAtOnce: 1 })).toEqual({ ok: true, caps: { aiBudgetUsd: 0, changeRequestsPerPerson: 0, buildsAtOnce: 1 } });
-    expect(parseCaps({ aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30, stopped: true, extra: "x" })).toEqual({
+    expect(parseCaps({ aiBudgetUsd: 0, changeRequestsPerPerson: 0, buildsAtOnce: 1, appDailyCapUsd: 0, allAppsDailyCapUsd: 0 })).toEqual({
       ok: true,
-      caps: { aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30 },
+      caps: { aiBudgetUsd: 0, changeRequestsPerPerson: 0, buildsAtOnce: 1, appDailyCapUsd: 0, allAppsDailyCapUsd: 0 },
+    });
+    expect(parseCaps({ aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30, appDailyCapUsd: 5, allAppsDailyCapUsd: 15, stopped: true, extra: "x" })).toEqual({
+      ok: true,
+      caps: { aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30, appDailyCapUsd: 5, allAppsDailyCapUsd: 15 },
     });
     expect(parseCaps({ ...VALID, aiBudgetUsd: 7.456 })).toEqual({ ok: true, caps: { ...VALID, aiBudgetUsd: 7.46 } });
   });
@@ -85,7 +97,13 @@ describe("workshop settings (ticket 3.2)", () => {
       [{ ...VALID, buildsAtOnce: 0 }, ["buildsAtOnce"]],
       [{ ...VALID, buildsAtOnce: 31 }, ["buildsAtOnce"]],
       [{ ...VALID, buildsAtOnce: null }, ["buildsAtOnce"]],
-      [{}, ["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce"]],
+      // Ticket 3.33: the running-cost caps, $0 to $5 per app and $0 to $15 for all apps.
+      [{ ...VALID, appDailyCapUsd: 5.01 }, ["appDailyCapUsd"]],
+      [{ ...VALID, appDailyCapUsd: -1 }, ["appDailyCapUsd"]],
+      [{ ...VALID, allAppsDailyCapUsd: 15.01 }, ["allAppsDailyCapUsd"]],
+      [{ ...VALID, allAppsDailyCapUsd: 50 }, ["allAppsDailyCapUsd"]],
+      [{ ...VALID, allAppsDailyCapUsd: "15" }, ["allAppsDailyCapUsd"]],
+      [{}, ["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd"]],
     ];
     for (const [body, invalid] of cases) expect(parseCaps(body), JSON.stringify(body)).toEqual({ ok: false, invalid });
   });

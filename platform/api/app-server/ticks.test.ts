@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { FakeAppCostStore } from "../app-cost/fakes.js";
+import { CostGate, SCHEDULED_RUN_USD } from "../app-cost/meter.js";
 import { slotOf } from "./limits.js";
 import type { AppServerInvoker, InvokeResult } from "./router.js";
 import { processTick, type RegisteredServer, type ServerRegistry, type TickLogEntry } from "./ticks.js";
@@ -30,9 +32,13 @@ function setup(apps: RegisteredServer[], open = true, on: boolean | "fails" = tr
   };
   const logs: TickLogEntry[] = [];
   let now = new Date(Date.UTC(2026, 11, 3, 12, 0, 5));
+  // Ticket 3.33: the real gate on an in-memory copy of the figures; `open = false` puts every app at its cap.
+  const costs = new FakeAppCostStore();
+  if (!open) costs.caps_ = { appUsd: 0, allAppsUsd: 15 };
+  const gate = new CostGate(costs, () => now, async () => undefined);
   const tick = (at: Date, body = JSON.stringify({ tick: at.toISOString() })) =>
-    processTick(body, { registry, invoker, gate: { allows: () => Promise.resolve(open) }, switchedOn: () => (on === "fails" ? Promise.reject(new Error("table")) : Promise.resolve(on)), now: () => now, log: (e) => logs.push(e) });
-  return { tick, started, logs, setNow: (d: Date) => (now = d), registry };
+    processTick(body, { registry, invoker, gate, switchedOn: () => (on === "fails" ? Promise.reject(new Error("table")) : Promise.resolve(on)), now: () => now, log: (e) => logs.push(e) });
+  return { tick, started, logs, setNow: (d: Date) => (now = d), registry, costs };
 }
 
 describe("ticket 3.32 criterion 3: a schedule runs at most as often as the cap allows", () => {
@@ -48,7 +54,7 @@ describe("ticket 3.32 criterion 3: a schedule runs at most as often as the cap a
       "ssd-workshop-app-server-bob half",
     ]);
     expect(started[0]?.payload).toEqual({ method: "SCHEDULE", path: "/", query: {}, headers: {}, body: "", editor: false, schedule: "quarter" });
-    expect(logs).toEqual([{ event: "app-schedules", outcome: "ran", apps: 2, started: 3, skipped: 0 }]);
+    expect(logs).toEqual([{ event: "app-schedules", outcome: "ran", apps: 2, started: 3, skipped: 0, capped: 0 }]);
   });
 
   it("WHEN the same tick is delivered twice, or two ticks fall in one slot THEN nothing runs twice", async () => {
@@ -80,7 +86,7 @@ describe("ticket 3.32 criterion 3: a schedule runs at most as often as the cap a
     const { tick, started, logs, setNow } = setup([{ nickname: "ada", schedules: [{ name: "q", every: 15 }] }], false);
     await tick(new Date(Date.UTC(2026, 11, 3, 12, 0)));
     expect(started).toEqual([]);
-    expect(logs.at(-1)).toMatchObject({ outcome: "ran", skipped: 1 });
+    expect(logs.at(-1)).toMatchObject({ outcome: "ran", skipped: 0, capped: 1 });
     setNow(new Date(Date.UTC(2026, 11, 3, 13, 0)));
     await tick(new Date(Date.UTC(2026, 11, 3, 12, 0)));
     expect(logs.at(-1)).toEqual({ event: "app-schedules", outcome: "stale" });
@@ -89,6 +95,49 @@ describe("ticket 3.32 criterion 3: a schedule runs at most as often as the cap a
     await tick(new Date(0), "nope");
     expect(logs.at(-1)).toEqual({ event: "app-schedules", outcome: "invalid" });
     expect(slotOf(0)).toBe(0);
+  });
+
+  it("ticket 3.33: each run's worst case (10 s at 256 MB) is counted before it starts; a run Lambda did not start costs nothing", async () => {
+    expect(SCHEDULED_RUN_USD).toBe(0.00003353);
+    const { tick, costs } = setup([{ nickname: "ada", schedules: [{ name: "q", every: 15 }, { name: "h", every: 60 }] }]);
+    await tick(new Date(Date.UTC(2026, 11, 3, 12, 0)));
+    expect(costs.figure("ada", "2026-12-03")).toBe(2 * SCHEDULED_RUN_USD);
+    const refused = new FakeRegistry([{ nickname: "bob", schedules: [{ name: "q", every: 15 }] }]);
+    const store = new FakeAppCostStore();
+    await processTick(JSON.stringify({ tick: "2026-12-03T12:00:00.000Z" }), {
+      registry: refused,
+      invoker: { call: () => Promise.reject(new Error("not used")), start: () => Promise.resolve({ kind: "missing" }) },
+      gate: new CostGate(store, () => new Date(Date.UTC(2026, 11, 3, 12, 0, 5)), async () => undefined),
+      switchedOn: () => Promise.resolve(true),
+      now: () => new Date(Date.UTC(2026, 11, 3, 12, 0, 5)),
+      log: () => undefined,
+    });
+    expect(store.figure("bob", "2026-12-03")).toBe(0);
+  });
+
+  it("try 2: WHEN a reservation fails with an error (not a lost race) THEN that run is skipped, the error logged by name only, and the other apps still run", async () => {
+    const registry = new FakeRegistry([
+      { nickname: "ada", schedules: [{ name: "q", every: 15 }] },
+      { nickname: "bob", schedules: [{ name: "q", every: 15 }] },
+    ]);
+    const started: string[] = [];
+    const logs: TickLogEntry[] = [];
+    const gate = {
+      reserve: (nickname: string, usd: number) =>
+        nickname === "ada" ? Promise.reject(Object.assign(new Error("secret detail ada"), { name: "ProvisionedThroughputExceededException" })) : Promise.resolve({ ok: true as const, day: "2026-12-03", usd }),
+      settle: () => Promise.resolve(),
+    };
+    await processTick(JSON.stringify({ tick: "2026-12-03T12:00:00.000Z" }), {
+      registry,
+      invoker: { call: () => Promise.reject(new Error("not used")), start: (name) => (started.push(name), Promise.resolve({ kind: "ok" } as InvokeResult)) },
+      gate,
+      switchedOn: () => Promise.resolve(true),
+      now: () => new Date(Date.UTC(2026, 11, 3, 12, 0, 5)),
+      log: (e) => logs.push(e),
+    });
+    expect(started).toEqual(["ssd-workshop-app-server-bob"]);
+    expect(logs).toEqual([{ event: "app-schedules", outcome: "ran", apps: 2, started: 1, skipped: 1, capped: 0, error: "ProvisionedThroughputExceededException" }]);
+    expect(JSON.stringify(logs)).not.toContain("secret");
   });
 
   it("WHEN the admin has not switched server code on, or the switch cannot be read (finding F) THEN no schedule runs", async () => {

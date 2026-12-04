@@ -10,6 +10,7 @@
 //
 // Never reads the request's cookies (or a cookie header) and never sets one: the platform's session
 // means nothing here. Never logs a nickname, a key, a value or a token: only method, outcome, status and size.
+import { dataWriteCost, type CostMeter } from "../app-cost/meter.js";
 import { isJsonContentType, UNSUPPORTED_MEDIA_TYPE_MESSAGE, type HttpRequest, type HttpResponse } from "../http.js";
 import { checkAppWrite, type AppTokenReader } from "../app-token/token.js";
 import { checkNickname } from "../participant/participant.js";
@@ -197,6 +198,11 @@ export interface AppDataDeps {
   log: (entry: AppDataLogEntry) => void;
   /** Waits before another try after a lost race (`pauseBeforeRetry` in the function; tests pass no wait). */
   pause: () => Promise<void>;
+  /**
+   * Ticket 3.33: adds each stored write's estimated cost (the write units it was billed, `dataWriteCost`) to the app's
+   * running-cost figure. Never refuses and never throws: writes stay allowed at the cap (the daily write budget caps them).
+   */
+  meter: CostMeter;
 }
 
 /** A random whole number of milliseconds within RETRY_PAUSE_MS. */
@@ -344,7 +350,10 @@ async function putValue(request: HttpRequest, nickname: string, key: string, wri
     const charge = chargeFor(usage, writeCost(value.bytes, previous, usage.sizes, key), now);
     if (charge === undefined) return { ...overBudget(), bytes: value.bytes };
     const result = await deps.store.putValue(nickname, key, value.json, value.bytes, previous, usage.created, now.toISOString(), charge, writer);
-    if (result === "saved") return { outcome: "saved", response: empty(), bytes: value.bytes };
+    if (result === "saved") {
+      await deps.meter.add(nickname, dataWriteCost(charge.cost));
+      return { outcome: "saved", response: empty(), bytes: value.bytes };
+    }
     // Someone wrote in between (or a limit was reached since): read again (a real limit is then reported).
   }
   return { ...refuse(409, "conflict", APP_DATA_MESSAGES.conflict), bytes: value.bytes };
@@ -361,6 +370,7 @@ async function deleteValue(nickname: string, key: string, deps: AppDataDeps): Pr
     const charge = chargeFor(usage, writeCost(undefined, previous, usage.sizes, key), now);
     if (charge === undefined) return overBudget();
     if ((await deps.store.deleteValue(nickname, key, previous, now.toISOString(), charge)) === "deleted") {
+      await deps.meter.add(nickname, dataWriteCost(charge.cost));
       return { outcome: "deleted", response: empty() };
     }
   }

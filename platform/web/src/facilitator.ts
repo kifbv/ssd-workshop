@@ -10,6 +10,8 @@ import {
   EVERYONE,
   actionPath,
   actionResult,
+  appCostLine,
+  appCostsTotalLine,
   buildText,
   canRetry,
   conversationResult,
@@ -22,6 +24,7 @@ import {
   shownRows,
   stepText,
   usageText,
+  type AppCosts,
   type ParticipantList,
   type Row,
 } from "./dashboard-view.js";
@@ -300,6 +303,29 @@ function render(): void {
   byId("dashboard-count").textContent = LABELS.count(rows.length, current.participants.length);
   renderFlags(current.participants, rows);
   renderRows(rows);
+  renderAppCosts(current.appCosts);
+}
+
+/** Ticket 3.33: each app's running cost today and the total (hidden when the API sent none). Text only. */
+function renderAppCosts(costs: AppCosts | undefined): void {
+  const section = byId("app-costs");
+  section.hidden = costs === undefined;
+  if (costs === undefined) return;
+  byId("app-costs-total").textContent = appCostsTotalLine(costs);
+  const items = costs.apps.map((app) => {
+    const item = element("li", "participant");
+    if (app.atCap) item.dataset["alert"] = "cap";
+    const name = element("strong", "participant-name");
+    name.textContent = app.nickname;
+    const line = element("p", "participant-line");
+    line.textContent = appCostLine(app, costs.appCapUsd);
+    item.append(name, line);
+    return item;
+  });
+  byId("app-cost-list").replaceChildren(...items);
+  const empty = byId("app-costs-empty");
+  empty.textContent = DASHBOARD_TEXTS.noAppCosts;
+  empty.hidden = items.length > 0;
 }
 
 function renderRows(rows: readonly Row[]): void {

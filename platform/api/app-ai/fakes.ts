@@ -7,7 +7,8 @@
 import { FakeAppTokenStore } from "../app-token/fakes.js";
 import { DEFAULT_SETTINGS, type WorkshopSettings } from "../workshop/settings.js";
 import type { AppAiModel, AppAiStore, MediaReader, ModelAnswer, ModelCall, Transcriber, TranscriptionStatus } from "./ai.js";
-import { ALL_APPS_AI_DAILY_BUDGET_USD, APP_AI_DAILY_BUDGET_USD, WRITER_AI_DAILY_BUDGET_USD, type AiSpend, type DaySpend } from "./budget.js";
+import { WRITER_AI_DAILY_BUDGET_USD, type AiSpend, type DaySpend } from "./budget.js";
+import type { AppCostCaps } from "../app-cost/meter.js";
 import type { RecordingKind } from "../app-media/formats.js";
 
 const round = (usd: number): number => Math.round(usd * 1e8) / 1e8;
@@ -50,16 +51,18 @@ export class FakeAppAiStore implements AppAiStore {
     return { app: { ...(this.apps.get(nickname.toLowerCase()) ?? none) }, writer: { ...(this.writers.get(writer.toLowerCase()) ?? none) }, all: { ...this.all } };
   }
 
-  async reserve(nickname: string, writer: string, spend: AiSpend, today: string, costUsd: number): Promise<"reserved" | "conflict"> {
+  async reserve(nickname: string, writer: string, spend: AiSpend, today: string, costUsd: number, caps: AppCostCaps): Promise<"reserved" | "conflict"> {
     this.check("reserve");
     this.beforeReserve?.();
     const app = this.apps.get(nickname.toLowerCase()) ?? { day: undefined, usd: 0 };
     const mine = this.writers.get(writer.toLowerCase()) ?? { day: undefined, usd: 0 };
-    // As DynamoAppAiStore: a counter read as today's adds only while it is still today's and under its budget; one
-    // read as an earlier day's starts again only while it still counts an earlier day (or none).
+    // As DynamoAppAiStore: the writer's counter read as today's adds only while it is still today's and under its
+    // budget; one read as an earlier day's starts again only while it still counts an earlier day (or none). The app's
+    // and all apps' running-cost figures (ticket 3.33, one item per day) add while today's is under its cap.
     const fits = (now: DaySpend, read: DaySpend, cap: number): boolean =>
       read.day === today ? now.day === today && now.usd < cap : now.day === undefined || now.day < today;
-    if (!fits(app, spend.app, APP_AI_DAILY_BUDGET_USD) || !fits(mine, spend.writer, WRITER_AI_DAILY_BUDGET_USD) || !fits(this.all, spend.all, ALL_APPS_AI_DAILY_BUDGET_USD)) return "conflict";
+    const underCap = (now: DaySpend, cap: number): boolean => now.day !== today || now.usd < cap;
+    if (!underCap(app, caps.appUsd) || !fits(mine, spend.writer, WRITER_AI_DAILY_BUDGET_USD) || !underCap(this.all, caps.allAppsUsd)) return "conflict";
     const add = (now: DaySpend): DaySpend => ({ day: today, usd: round((now.day === today ? now.usd : 0) + costUsd) });
     this.apps.set(nickname.toLowerCase(), add(app));
     this.writers.set(writer.toLowerCase(), add(mine));

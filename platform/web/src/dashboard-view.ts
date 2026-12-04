@@ -46,10 +46,21 @@ export interface Row {
   flags: Flag[];
 }
 
+/** Ticket 3.33: the apps' running costs today (UTC), as the list sends them. */
+export interface AppCosts {
+  day: string;
+  appCapUsd: number;
+  allAppsCapUsd: number;
+  totalUsd: number;
+  apps: { nickname: string; costUsd: number; atCap: boolean }[];
+}
+
 export interface ParticipantList {
   viewer: { role: string; group: string };
   stopped: boolean;
   participants: Row[];
+  /** Ticket 3.33: absent from an older API, or when the figures do not have the expected shape. */
+  appCosts?: AppCosts;
 }
 
 const BUILD_STATUSES: readonly BuildStatus[] = ["queued", "building", "deploying", "live", "failed"];
@@ -106,6 +117,42 @@ function parseRow(value: unknown): Row | undefined {
   };
 }
 
+/** Ticket 3.33: the running costs, or undefined when absent or not of the expected shape (the list still shows). */
+function parseAppCosts(value: unknown): AppCosts | undefined {
+  if (!isRecord(value) || !Array.isArray(value["apps"]) || typeof value["day"] !== "string") return undefined;
+  const appCapUsd = amount(value["appCapUsd"]);
+  const allAppsCapUsd = amount(value["allAppsCapUsd"]);
+  const totalUsd = amount(value["totalUsd"]);
+  if (appCapUsd === undefined || allAppsCapUsd === undefined || totalUsd === undefined) return undefined;
+  const apps: AppCosts["apps"] = [];
+  for (const raw of value["apps"]) {
+    if (!isRecord(raw) || typeof raw["nickname"] !== "string" || typeof raw["atCap"] !== "boolean") return undefined;
+    const costUsd = amount(raw["costUsd"]);
+    if (costUsd === undefined) return undefined;
+    apps.push({ nickname: raw["nickname"], costUsd, atCap: raw["atCap"] });
+  }
+  return { day: value["day"], appCapUsd, allAppsCapUsd, totalUsd, apps };
+}
+
+/** Ticket 3.33: a running cost in dollars: "$0", "under $0.001", else three decimals ("$0.042"). */
+export function costText(usd: number): string {
+  if (!(usd > 0)) return "$0";
+  if (usd < 0.001) return "under $0.001";
+  return `$${usd.toFixed(3)}`;
+}
+
+/** Ticket 3.33: one app's line ("$0.042 of $1.00 today"), with the cap's note when it is reached. */
+export function appCostLine(app: AppCosts["apps"][number], capUsd: number): string {
+  const line = `${costText(app.costUsd)} of $${capUsd.toFixed(2)} today`;
+  return app.atCap ? `${line}. ${DASHBOARD_TEXTS.appAtCap}` : line;
+}
+
+/** Ticket 3.33: the all-apps line ("All apps: $0.420 of $15.00 today"), with the cap's note when it is reached. */
+export function appCostsTotalLine(costs: AppCosts): string {
+  const line = `All apps: ${costText(costs.totalUsd)} of $${costs.allAppsCapUsd.toFixed(2)} today`;
+  return costs.totalUsd >= costs.allAppsCapUsd ? `${line}. ${DASHBOARD_TEXTS.appsAtCap}` : line;
+}
+
 /** The list's body, or undefined when it does not have the expected shape. */
 export function parseList(body: unknown): ParticipantList | undefined {
   if (!isRecord(body) || !isRecord(body["viewer"]) || !Array.isArray(body["participants"])) return undefined;
@@ -117,7 +164,10 @@ export function parseList(body: unknown): ParticipantList | undefined {
     if (row === undefined) return undefined;
     participants.push(row);
   }
-  return { viewer: { role, group }, stopped: body["stopped"], participants };
+  const list: ParticipantList = { viewer: { role, group }, stopped: body["stopped"], participants };
+  const appCosts = parseAppCosts(body["appCosts"]);
+  if (appCosts !== undefined) list.appCosts = appCosts;
+  return list;
 }
 
 export type ListResult =

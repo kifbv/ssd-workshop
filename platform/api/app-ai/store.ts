@@ -1,14 +1,16 @@
-// The AI tasks' AWS side (ticket 3.21): the table (live marker, settings, the two day counters), the media bucket (read
+// The AI tasks' AWS side (ticket 3.21): the table (live marker, settings, the day counters), the media bucket (read
 // only), Claude Haiku 4.5 on Bedrock and Amazon Transcribe. The rules live in ./ai.ts.
 //
 // The function's role (infra/lib/api-stack.ts) may read the live marker's `liveAt` (`APP#*`), app write tokens (3.24's
-// projected read), the settings (SETTINGS_READ_ATTRIBUTES) and `APPAI#*` / `APPAI_WRITER#*` / `APPAI_TOTAL`, and update
-// only those three counters, naming only APP_AI_WRITE_ATTRIBUTES; no call returns an item's attributes. In the bucket it may read
+// projected read), the settings (SETTINGS_READ_ATTRIBUTES), `APPAI_WRITER#*` and (ticket 3.33) the running-cost figures
+// `APPCOST#*` / `APPCOST_TOTAL`, and update only those, naming only APP_AI_WRITE_ATTRIBUTES and APP_COST_WRITE_ATTRIBUTES;
+// no call returns an item's attributes. In the bucket it may read
 // `app-media/` and `transcripts/` and write and delete only `transcripts/`; Transcribe: start, get and delete jobs named
 // `ssd-workshop-*` in eu-central-1, writing only to `transcripts/`.
 //
-// Items: `APPAI#<nickname>` / `AI_USAGE`, `APPAI_WRITER#<writer nickname>` / `AI_USAGE` (try 2) and `APPAI_TOTAL` /
-// `AI_USAGE`, each `day` (UTC, YYYY-MM-DD) and `costUsd`.
+// Items: `APPAI_WRITER#<writer nickname>` / `AI_USAGE` (try 2: `day` (UTC, YYYY-MM-DD) and `costUsd`), and since ticket
+// 3.33 the app's and all apps' running-cost figures for the day (`APPCOST#<nickname>` / `DAY#<day>`, `APPCOST_TOTAL` /
+// `DAY#<day>`, ../app-cost/store.ts), which replaced 3.21's `APPAI#<nickname>` and `APPAI_TOTAL` counters.
 //
 // Every SDK call is bounded (./ai.ts counts on it for its deadline): the table through clientSettings (2 attempts of 1 s
 // + 1.5 s), each S3, Transcribe and Bedrock call raced against its limit (S3_CALL_LIMIT_MS, TRANSCRIBE_CALL_LIMIT_MS,
@@ -36,12 +38,14 @@ import {
 } from "@aws-sdk/client-transcribe";
 import type { RecordingKind } from "../app-media/formats.js";
 import { MAX_MEDIA_FILE_BYTES } from "../app-media/media.js";
-import { appAiTotalKey, appAiUsageKey, appAiWriterKey, appLiveKey, type ItemKey } from "../keys.js";
+import { appAiWriterKey, appCostKey, appCostTotalKey, appLiveKey, type ItemKey } from "../keys.js";
+import { pauseBeforeCostRetry, type AppCostCaps } from "../app-cost/meter.js";
+import { DynamoAppCostStore, sendRetryingConflicts } from "../app-cost/store.js";
 import type { DocumentType } from "@smithy/types";
 import type { WorkshopSettings } from "../workshop/settings.js";
 import { readSettings } from "../workshop/store.js";
 import { S3_CALL_LIMIT_MS, TRANSCRIBE_CALL_LIMIT_MS, type AppAiModel, type AppAiStore, type MediaReader, type ModelAnswer, type ModelCall, type Transcriber, type TranscriptionStatus } from "./ai.js";
-import { ALL_APPS_AI_DAILY_BUDGET_USD, APP_AI_DAILY_BUDGET_USD, MAX_OUTPUT_TOKENS, WRITER_AI_DAILY_BUDGET_USD, type AiSpend, type DaySpend } from "./budget.js";
+import { MAX_OUTPUT_TOKENS, WRITER_AI_DAILY_BUDGET_USD, type AiSpend, type DaySpend } from "./budget.js";
 
 /** The methods of DynamoDBClient this store uses, so tests can stub it. */
 export interface AppAiSender {
@@ -63,6 +67,12 @@ const RACE_CODES = ["ConditionalCheckFailed", "TransactionConflict"];
 
 const COUNTER_NAMES = { "#day": "day", "#costUsd": "costUsd" } as const;
 
+/** A figure of one day (ticket 3.33) as read: missing is 0; there without an amount reads as NaN (spent, ./budget.ts). */
+function dayFigure(item: Record<string, AttributeValue> | undefined, today: string): DaySpend {
+  if (item === undefined) return { day: undefined, usd: 0 };
+  return { day: today, usd: item["costUsd"]?.N === undefined ? Number.NaN : Number(item["costUsd"].N) };
+}
+
 /** A counter as read: a missing item or day is "no day yet"; a missing or broken amount reads as NaN (spent, ./budget.ts). */
 function daySpend(item: Record<string, AttributeValue> | undefined): DaySpend {
   const day = item?.["day"]?.S;
@@ -72,11 +82,17 @@ function daySpend(item: Record<string, AttributeValue> | undefined): DaySpend {
 }
 
 export class DynamoAppAiStore implements AppAiStore {
+  private readonly costs: DynamoAppCostStore;
+
   constructor(
     private readonly client: AppAiSender,
     private readonly tableName: string,
     private readonly now: () => Date = () => new Date(),
-  ) {}
+    /** Waits before another try of a settlement update after a TransactionConflict (tests pass no wait). */
+    private readonly pause: () => Promise<void> = () => pauseBeforeCostRetry(),
+  ) {
+    this.costs = new DynamoAppCostStore(client, tableName, now, pause);
+  }
 
   private async get(key: ItemKey, names: Record<string, string>): Promise<Record<string, AttributeValue> | undefined> {
     const output = await this.client.send(
@@ -94,9 +110,13 @@ export class DynamoAppAiStore implements AppAiStore {
     return readSettings(this.client, this.tableName);
   }
 
-  async getSpend(nickname: string, writer: string): Promise<AiSpend> {
-    const [app, mine, all] = await Promise.all([appAiUsageKey(nickname), appAiWriterKey(writer), appAiTotalKey()].map((key) => this.get(key, { ...COUNTER_NAMES })));
-    return { app: daySpend(app), writer: daySpend(mine), all: daySpend(all) };
+  async getSpend(nickname: string, writer: string, today: string): Promise<AiSpend> {
+    const [app, mine, all] = await Promise.all([
+      this.get(appCostKey(nickname, today), { "#costUsd": "costUsd" }),
+      this.get(appAiWriterKey(writer), { ...COUNTER_NAMES }),
+      this.get(appCostTotalKey(today), { "#costUsd": "costUsd" }),
+    ]);
+    return { app: dayFigure(app, today), writer: daySpend(mine), all: dayFigure(all, today) };
   }
 
   /** One counter's update: add under today and the budget, or start today over an earlier day (only forward). */
@@ -122,18 +142,12 @@ export class DynamoAppAiStore implements AppAiStore {
         };
   }
 
-  async reserve(nickname: string, writer: string, spend: AiSpend, today: string, costUsd: number): Promise<"reserved" | "conflict"> {
+  async reserve(nickname: string, writer: string, spend: AiSpend, today: string, costUsd: number, caps: AppCostCaps): Promise<"reserved" | "conflict"> {
     const cost = round(costUsd);
+    // Ticket 3.33: the app's and all apps' running-cost figures (each under its cap) and the writer's AI counter, in one transaction.
+    const [app, all] = this.costs.reserveItems(nickname, today, cost, caps);
     try {
-      await this.client.send(
-        new TransactWriteItemsCommand({
-          TransactItems: [
-            this.counterUpdate(appAiUsageKey(nickname), spend.app, today, cost, APP_AI_DAILY_BUDGET_USD, "app-ai-usage"),
-            this.counterUpdate(appAiWriterKey(writer), spend.writer, today, cost, WRITER_AI_DAILY_BUDGET_USD, "app-ai-writer"),
-            this.counterUpdate(appAiTotalKey(), spend.all, today, cost, ALL_APPS_AI_DAILY_BUDGET_USD, "app-ai-total"),
-          ],
-        }),
-      );
+      await this.client.send(new TransactWriteItemsCommand({ TransactItems: [app, this.counterUpdate(appAiWriterKey(writer), spend.writer, today, cost, WRITER_AI_DAILY_BUDGET_USD, "app-ai-writer"), all] }));
       return "reserved";
     } catch (error) {
       if (cancellationCodes(error)?.some((code) => code !== undefined && RACE_CODES.includes(code)) === true) return "conflict";
@@ -145,21 +159,26 @@ export class DynamoAppAiStore implements AppAiStore {
     const delta = round(deltaUsd);
     if (delta === 0) return;
     const nowIso = this.now().toISOString();
-    // Each counter on its own: one whose day has turned since is left alone (its condition fails, and that is fine).
-    const results = await Promise.allSettled(
-      [appAiUsageKey(nickname), appAiWriterKey(writer), appAiTotalKey()].map((key) =>
-        this.client.send(
-          new UpdateItemCommand({
-            TableName: this.tableName,
-            Key: keyOf(key),
-            UpdateExpression: "SET #costUsd = #costUsd + :delta, #updatedAt = :now",
-            ConditionExpression: "#day = :today",
-            ExpressionAttributeNames: { "#updatedAt": "updatedAt", ...COUNTER_NAMES },
-            ExpressionAttributeValues: { ":delta": num(delta), ":now": str(nowIso), ":today": str(today) },
-          }),
-        ),
+    // Each on its own: the writer's counter only while it still counts that day (its condition fails after midnight, and
+    // that is fine); the day's running-cost figures (ticket 3.33) keyed by that day. Each is tried again while a
+    // reservation's transaction holds its item (TransactionConflict, try 2); a failed condition is not tried again.
+    const results = await Promise.allSettled([
+      sendRetryingConflicts(
+        () =>
+          this.client.send(
+            new UpdateItemCommand({
+              TableName: this.tableName,
+              Key: keyOf(appAiWriterKey(writer)),
+              UpdateExpression: "SET #costUsd = #costUsd + :delta, #updatedAt = :now",
+              ConditionExpression: "#day = :today",
+              ExpressionAttributeNames: { "#updatedAt": "updatedAt", ...COUNTER_NAMES },
+              ExpressionAttributeValues: { ":delta": num(delta), ":now": str(nowIso), ":today": str(today) },
+            }),
+          ),
+        this.pause,
       ),
-    );
+      this.costs.add(nickname, today, delta),
+    ]);
     const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected" && (r.reason as Error)?.name !== "ConditionalCheckFailedException");
     if (failed !== undefined) throw failed.reason;
   }

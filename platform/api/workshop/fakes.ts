@@ -24,6 +24,8 @@ export class FakeSettingsTable implements SettingsStore {
       aiBudgetUsd: { N: String(caps.aiBudgetUsd) },
       changeRequestsPerPerson: { N: String(caps.changeRequestsPerPerson) },
       buildsAtOnce: { N: String(caps.buildsAtOnce) },
+      appDailyCapUsd: { N: String(caps.appDailyCapUsd) },
+      allAppsDailyCapUsd: { N: String(caps.allAppsDailyCapUsd) },
       updatedAt: { S: nowIso },
     };
   }

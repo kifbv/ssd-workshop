@@ -32,6 +32,9 @@ import {
   APP_AI_FOUNDATION_MODEL_ID,
   APP_AI_FUNCTION_NAME,
   APP_AI_LEADING_KEYS,
+  APP_COST_LEADING_KEYS,
+  APP_COST_READ_ATTRIBUTES,
+  APP_COST_WRITE_ATTRIBUTES,
   APP_AI_MODEL_ID,
   APP_AI_READ_ATTRIBUTES,
   APP_AI_TRANSCRIPTION_JOB_PREFIX,
@@ -878,6 +881,8 @@ export class ApiStack extends Stack {
     );
     // Ticket 3.32 try 2: the write check also accepts the app's server key (its hash on the app's registry item).
     appData.addToRolePolicy(appServerKeyRead(this.table));
+    // Ticket 3.33: each write's estimated cost on the app's running-cost figure.
+    appData.addToRolePolicy(appCostWrites(this.table));
     // One invoke permission scoped to this API (path parameter route, as for the participant routes).
     const appDataRoutes = this.api.addRoutes({
       path: APP_DATA_PATH,
@@ -904,6 +909,8 @@ export class ApiStack extends Stack {
     appMedia.addToRolePolicy(projectedRead("APP#*", APP_LIVE_READ_ATTRIBUTES));
     appMedia.addToRolePolicy(projectedRead("APPTOKEN#*", APP_TOKEN_READ_ATTRIBUTES));
     appMedia.addToRolePolicy(appServerKeyRead(this.table));
+    // Ticket 3.33: each stored file's estimated cost on the app's running-cost figure.
+    appMedia.addToRolePolicy(appCostWrites(this.table));
     appMedia.addToRolePolicy(projectedRead("APPMEDIA#*", APP_MEDIA_READ_ATTRIBUTES));
     appMedia.addToRolePolicy(
       new PolicyStatement({
@@ -944,7 +951,7 @@ export class ApiStack extends Stack {
 
     // Ticket 3.21: the AI tasks for apps, reachable by anyone with an app's address, running only with an app write
     // token, the admin's switch on and the three day budgets unspent. It reads the live marker, app write tokens and the
-    // settings (projected), reads and updates only the three day counters (`APPAI#*`, `APPAI_WRITER#*`, `APPAI_TOTAL`), invokes only Haiku
+    // settings (projected), reads and updates only the writer's day counter (`APPAI_WRITER#*`) and (ticket 3.33) the running-cost figures (`APPCOST#*`, `APPCOST_TOTAL`), invokes only Haiku
     // 4.5 through its EU profile, reads the media bucket's files and results, writes and deletes only results under
     // `transcripts/` (the bucket's policy refuses every other writer there), and runs only its own Transcribe jobs.
     const appAi = workshopFunction(this, "AppAi", APP_AI_FUNCTION_NAME, "app-ai.ts", APP_AI_MEMORY_MB, APP_AI_TIMEOUT_SECONDS);
@@ -964,6 +971,20 @@ export class ApiStack extends Stack {
         },
       }),
     );
+    // Ticket 3.33: the app's and all apps' running-cost figures of the day, read before a reservation (projected).
+    appAi.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["dynamodb:GetItem"],
+        resources: [this.table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_COST_LEADING_KEYS] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_COST_READ_ATTRIBUTES] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      }),
+    );
+    appAi.addToRolePolicy(appCostWrites(this.table));
     appAi.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
@@ -1136,6 +1157,8 @@ export class ApiStack extends Stack {
     // Ticket 3.32 try 2: an app's server key's hash (its registry item, projected), and the admin's switch.
     router.addToRolePolicy(appServerKeyRead(this.table));
     addSettingsReadRights(router, this.table);
+    // Ticket 3.33: the running-cost figures (reserve before the call, settle after).
+    router.addToRolePolicy(appCostWrites(this.table));
     const routerIntegration = new HttpLambdaIntegration("AppServersIntegration", router, { scopePermissionToRoute: false });
     for (const path of APP_SERVER_PATHS) this.api.addRoutes({ path, methods: [HttpMethod.ANY], integration: routerIntegration });
 
@@ -1177,6 +1200,8 @@ export class ApiStack extends Stack {
     );
     // Ticket 3.32 try 2: the admin's switch "Apps may run server code".
     addSettingsReadRights(tick, this.table);
+    // Ticket 3.33: the running-cost figures (each scheduled run's worst case, reserved before it starts).
+    tick.addToRolePolicy(appCostWrites(this.table));
     tick.addEventSource(new SqsEventSource(tickQueue, { batchSize: 1, maxConcurrency: 2 }));
     const tickRole = new Role(this, "AppSchedulesSchedulerRole", {
       roleName: APP_SCHEDULES_SCHEDULER_ROLE_NAME,
@@ -1273,6 +1298,23 @@ export function addSessionCheckRights(fn: NodejsFunction, table: Table): void {
  * its own named role (only the right to write its logs; the caller adds what the
  * function needs; the app's aspect adds the path and boundary) and its own named log group with two weeks of retention.
  */
+/**
+ * Ticket 3.33: UpdateItem (also inside transactions) of the running-cost figures only (`APPCOST#*`, `APPCOST_TOTAL`),
+ * naming only APP_COST_WRITE_ATTRIBUTES and returning nothing outside them. Given to APP_COST_WRITER_FUNCTIONS only.
+ */
+export function appCostWrites(table: { tableArn: string }): PolicyStatement {
+  return new PolicyStatement({
+    effect: Effect.ALLOW,
+    actions: ["dynamodb:UpdateItem"],
+    resources: [table.tableArn],
+    conditions: {
+      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...APP_COST_LEADING_KEYS] },
+      "ForAllValues:StringEquals": { "dynamodb:Attributes": [...APP_COST_WRITE_ATTRIBUTES] },
+      StringEqualsIfExists: { "dynamodb:ReturnValues": [...ATTRIBUTE_LIMITED_RETURN_VALUES] },
+    },
+  });
+}
+
 export function workshopFunction(
   scope: Construct,
   id: string,

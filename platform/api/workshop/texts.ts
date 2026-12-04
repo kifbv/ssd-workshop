@@ -171,6 +171,12 @@ export const DASHBOARD_TEXTS = {
   actionOffline: "We couldn't reach the workshop. Check your connection and try again.",
   workshopStopped: "The workshop is stopped (the admin's Stop is on): messages and builds wait until Resume.",
   conversationEmpty: "No messages yet.",
+  /** Ticket 3.33: the apps' running costs today, when no app has spent anything yet. */
+  noAppCosts: "No app has spent anything today.",
+  /** Ticket 3.33: beside an app at its daily cap. */
+  appAtCap: "At its limit: server code and AI wait until midnight UTC.",
+  /** Ticket 3.33: beside the total when all apps together reached the workshop's cap. */
+  appsAtCap: "At the workshop's limit: every app's server code and AI wait until midnight UTC.",
 } as const;
 
 /** Ticket 3.11: after Add $2 ("Added $2 of AI budget. Budget now $7.00."). */
@@ -215,7 +221,7 @@ export const ADMIN_TEXTS = {
 /** Ticket 3.12: the error beside one cap's field, from the API's own ranges (decision "(3.2) PUT rules"). */
 export function capErrorText(name: keyof typeof CAP_RANGES): string {
   const range = CAP_RANGES[name];
-  if (name === "aiBudgetUsd") return `Enter an amount from $${range.min} to $${range.max}.`;
+  if (name === "aiBudgetUsd" || name === "appDailyCapUsd" || name === "allAppsDailyCapUsd") return `Enter an amount from $${range.min} to $${range.max}.`;
   // Ticket 3.29: 0 change requests per person means no limit (the default).
   if (name === "changeRequestsPerPerson") return `Enter a whole number from ${range.min} to ${range.max} (${NO_CHANGE_LIMIT} for no limit).`;
   return `Enter a whole number from ${range.min} to ${range.max}.`;
@@ -262,12 +268,12 @@ export function copyFailedText(viewUrl: string): string {
 export const APP_AI_TEXTS = {
   /** The admin's switch "Apps may use AI" is off, or the global Stop is on (503, no AI call). */
   switchedOff: "AI is switched off for apps right now.",
-  /** This app's $1 for the UTC day is used (429, no AI call). */
-  appBudget: "This app has used its AI allowance for today. AI tasks work again tomorrow.",
+  /** Ticket 3.33: this app's running-cost cap for the UTC day is reached (429, no AI call). */
+  appBudget: "This app has reached its limit for today. It works again after midnight UTC.",
   /** The signed-in writer's $1 for the UTC day, across all apps, is used (429, no AI call; ticket 3.21 try 2). */
   writerBudget: "You have used today's AI allowance for apps. It starts again tomorrow.",
-  /** All apps' $10 for the UTC day is used (429, no AI call). */
-  workshopBudget: "The workshop's AI allowance for apps is used up for today. AI tasks work again tomorrow.",
+  /** Ticket 3.33: all apps' running-cost cap for the UTC day is reached (429, no AI call). */
+  workshopBudget: "Apps have reached the workshop's limit for today. They work again after midnight UTC.",
   /** The model's answer had none of what was asked in a usable form (502). */
   unreadable: "The AI could not read this.",
   badRequest:
@@ -312,3 +318,12 @@ export function secretSetOnText(setAtIso: string): string {
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   return `Set on ${date.getUTCDate()} ${months[date.getUTCMonth()] ?? ""}`;
 }
+
+/**
+ * Ticket 3.33: the plain "limit reached for today" answers of an app's server code and AI (429) when its running-cost
+ * cap, or all apps' cap, for the UTC day is reached. The page itself and its data keep working.
+ */
+export const APP_COST_TEXTS = {
+  appLimit: APP_AI_TEXTS.appBudget,
+  workshopLimit: APP_AI_TEXTS.workshopBudget,
+} as const;

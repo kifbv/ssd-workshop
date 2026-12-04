@@ -9,8 +9,13 @@
  *   answer from it:            { status, type, body } (../app-server/wrappers.ts)
  *
  * Limits: a request body of at most MAX_REQUEST_BODY_BYTES, an answer of at most MAX_ANSWER_BODY_BYTES; the app's own
- * 10 s and 2 calls at once (Lambda); 300 calls per 5 minutes per address (WAF, edge stack). The running-cost cap (ticket
- * 3.33) plugs in as `gate`: when it says no, the answer is 429 "limit reached for today" and nothing runs.
+ * 10 s and 2 calls at once (Lambda); 300 calls per 5 minutes per address (WAF, edge stack). Ticket 3.33's running-cost
+ * cap is `gate` (../app-cost/meter.ts): after every other check, the call's worst case (SERVER_CALL_RESERVATION_USD) is
+ * reserved on the app's and all apps' figures for the UTC day; when a cap is reached the answer is 429 "limit reached
+ * for today" and nothing runs (nothing is added either). After the call the reservation is settled to the router's and
+ * the function's measured time (`serverCallCost`), or given back when Lambda says nothing ran (no function, throttled).
+ * Try 2: before the reservation, a name without server code (no registry item `APPSERVERS` / `<nick>` with its server
+ * key hash) is answered 404 without touching any figure.
  *
  * Ticket 3.32 try 2: the answer's type comes from an allow-list (ANSWER_TYPES; anything else is sent as
  * `application/octet-stream`, which a browser never runs or shows as a page), and every answer of the router, errors
@@ -25,7 +30,11 @@ import type { HttpRequest, HttpResponse } from "../http.js";
 import { checkAppWrite, readBearerToken, type AppTokenReader } from "../app-token/token.js";
 import { errorName } from "../sign-in/code-request.js";
 import type { WorkshopSettings } from "../workshop/settings.js";
+import { SERVER_CALL_RESERVATION_USD, serverCallCost, type RunGate } from "../app-cost/meter.js";
+import { APP_COST_TEXTS } from "../workshop/texts.js";
 import { appServerName } from "./limits.js";
+
+export type { RunGate } from "../app-cost/meter.js";
 
 export const APP_SERVER_ROUTES = ["ANY /api/apps/{nickname}/server", "ANY /api/apps/{nickname}/server/{proxy+}"] as const;
 /** The methods the CloudFront CORS policy for `/api/apps/*` (v3) allows: no PATCH, so the policy needs no new version. */
@@ -41,7 +50,10 @@ export const SERVER_TEXTS = {
   noServer: "This app has no server code.",
   busy: "The app's server is busy. Try again in a moment.",
   failed: "The app's server code failed or took too long.",
-  limit: "This app has reached its limit for today. It works again tomorrow.",
+  /** Ticket 3.33: the app's running-cost cap for the UTC day (../workshop/texts.ts). */
+  limit: APP_COST_TEXTS.appLimit,
+  /** Ticket 3.33: all apps' running-cost cap for the UTC day. */
+  workshopLimit: APP_COST_TEXTS.workshopLimit,
   off: "Server code is not switched on in the workshop yet.",
   tooLarge: "The request is too large (at most 256 KB).",
   notText: "Send text or JSON.",
@@ -84,25 +96,24 @@ export interface AppServerInvoker {
   start(functionName: string, payload: string): Promise<InvokeResult>;
 }
 
-/**
- * Ticket 3.33's hook: whether the app may run now (its daily running-cost cap, the workshop's). Until then every app may
- * (`ALWAYS_OPEN`).
- */
-export interface RunGate {
-  allows(nickname: string): Promise<boolean>;
-}
-export const ALWAYS_OPEN: RunGate = { allows: () => Promise.resolve(true) };
+/** A gate that never counts or refuses: only for the local eval's router and tests that do not look at costs. */
+export const ALWAYS_OPEN: RunGate = {
+  reserve: (_nickname, usd) => Promise.resolve({ ok: true, day: "open", usd }),
+  settle: () => Promise.resolve(),
+};
 
 /** Ticket 3.32 try 2: server code may run while the admin's switch is on and the workshop is not stopped. */
 export const serverCodeOn = (settings: Pick<WorkshopSettings, "appServersEnabled" | "stopped">): boolean => settings.appServersEnabled && !settings.stopped;
 
-export type ServerOutcome = "ok" | "preflight" | "no-server" | "busy" | "failed" | "limit" | "off" | "too-large" | "not-text" | "method" | "not-found" | "bad-answer" | "error";
+export type ServerOutcome = "ok" | "preflight" | "no-server" | "busy" | "failed" | "limit" | "workshop-limit" | "off" | "too-large" | "not-text" | "method" | "not-found" | "bad-answer" | "error";
 export interface ServerLogEntry {
   event: "app-server";
   method: string;
   outcome: ServerOutcome;
   status: number;
   durationMs: number;
+  /** Ticket 3.33: what the call added to the app's figure, in dollars (after the settlement). */
+  costUsd?: number;
   error?: string;
 }
 
@@ -168,8 +179,17 @@ function readAnswer(payload: string): { status: number; type: string; body: stri
 export async function handleServerRequest(event: ServerEvent, deps: ServerDeps): Promise<HttpResponse> {
   const started = deps.now().getTime();
   const method = (event.requestContext?.http?.method ?? event.routeKey?.split(" ")[0] ?? "").toUpperCase();
+  let costUsd: number | undefined;
   const done = (response: HttpResponse, outcome: ServerOutcome, error?: string): HttpResponse => {
-    deps.log({ event: "app-server", method: (APP_SERVER_METHODS as readonly string[]).includes(method) || method === "OPTIONS" ? method : "other", outcome, status: response.statusCode, durationMs: Math.max(0, deps.now().getTime() - started), ...(error === undefined ? {} : { error }) });
+    deps.log({
+      event: "app-server",
+      method: (APP_SERVER_METHODS as readonly string[]).includes(method) || method === "OPTIONS" ? method : "other",
+      outcome,
+      status: response.statusCode,
+      durationMs: Math.max(0, deps.now().getTime() - started),
+      ...(costUsd === undefined ? {} : { costUsd }),
+      ...(error === undefined ? {} : { error }),
+    });
     return response;
   };
   try {
@@ -183,8 +203,9 @@ export async function handleServerRequest(event: ServerEvent, deps: ServerDeps):
     if (body === null) return done(answer(415, SERVER_TEXTS.notText), "not-text");
     // Ticket 3.32 try 2: nothing runs until the admin switches server code on (cost before 3.33's cap).
     if (!(await deps.switchedOn())) return done(answer(503, SERVER_TEXTS.off), "off");
-    // Ticket 3.33 plugs in here: nothing runs when the app is at its cap.
-    if (!(await deps.gate.allows(nickname.toLowerCase()))) return done(answer(429, SERVER_TEXTS.limit), "limit");
+    // Try 2: only an app with server code (its registry item, the one the write check reads for the server key) gets a
+    // reservation, so a caller cannot make figures under made-up names or load the all-apps figure with them.
+    if ((await deps.tokens.getServerKeyHash(nickname.toLowerCase())) === undefined) return done(answer(404, SERVER_TEXTS.noServer), "no-server");
     const editor = readBearerToken(event) === undefined ? false : (await checkAppWrite(event, nickname, deps.tokens)).ok;
     const headers: Record<string, string> = {};
     for (const name of ["content-type", "accept"]) {
@@ -194,7 +215,22 @@ export async function handleServerRequest(event: ServerEvent, deps: ServerDeps):
     const query: Record<string, string> = {};
     for (const [name, value] of Object.entries(event.queryStringParameters ?? {})) if (typeof value === "string") query[name] = value;
     const request = { method, path: `/${sub}`, query, headers, body, editor };
+    // Ticket 3.33: the worst case is reserved last, after every refusal that can come first, so a refused call adds nothing.
+    const reserved = await deps.gate.reserve(nickname.toLowerCase(), SERVER_CALL_RESERVATION_USD);
+    if (!reserved.ok) {
+      if (reserved.reason === "app-limit") return done(answer(429, SERVER_TEXTS.limit), "limit");
+      if (reserved.reason === "workshop-limit") return done(answer(429, SERVER_TEXTS.workshopLimit), "workshop-limit");
+      return done(answer(429, SERVER_TEXTS.busy), "busy");
+    }
+    // Counted while the call is out: the reservation (the most it can cost), until the settlement below corrects it.
+    costUsd = reserved.usd;
+    const callStarted = deps.now().getTime();
     const result = await deps.invoker.call(appServerName(nickname), JSON.stringify(request));
+    const ended = deps.now().getTime();
+    // Nothing ran (no function, or Lambda throttled it): the reservation goes back. Otherwise the measured time counts.
+    const cost = result.kind === "missing" || result.kind === "busy" ? 0 : serverCallCost(ended - started, ended - callStarted);
+    await deps.gate.settle(nickname.toLowerCase(), reserved, cost);
+    costUsd = cost;
     if (result.kind === "missing") return done(answer(404, SERVER_TEXTS.noServer), "no-server");
     if (result.kind === "busy") return done(answer(429, SERVER_TEXTS.busy), "busy");
     if (result.kind === "failed") return done(answer(502, SERVER_TEXTS.failed), "failed");

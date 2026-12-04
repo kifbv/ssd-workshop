@@ -1,3 +1,5 @@
+import { QuietCostMeter } from "../app-cost/meter.js";
+import { DynamoAppCostStore } from "../app-cost/store.js";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { handleAppDataRequest, pauseBeforeRetry, type AppDataDeps, type AppDataLogEntry } from "../app-data/data.js";
 import { DynamoAppDataStore } from "../app-data/store.js";
@@ -37,6 +39,8 @@ export async function handler(event: HttpRequest): Promise<HttpResponse> {
       now: () => new Date(),
       log: logEntry,
       pause: () => pauseBeforeRetry(),
+      // Ticket 3.33: each write's estimated cost on the app's running-cost figure (best effort, logged by error name).
+      meter: new QuietCostMeter(new DynamoAppCostStore(client, TABLE_NAME), () => new Date(), (error) => logEntry({ event: "app-data", method: "other", outcome: "failed", status: 0, error: `meter:${error}` })),
     });
   }
   return live(event);

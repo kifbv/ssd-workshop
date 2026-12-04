@@ -156,21 +156,33 @@ export const appMediaKey = (nickname: string, id: string): ItemKey => ({ pk: app
 export const appMediaUsageKey = (nickname: string): ItemKey => ({ pk: appMediaPk(nickname), sk: "MEDIA_USAGE" });
 
 /**
- * An app's AI spend for the UTC day (ticket 3.21): `APPAI#<lower-cased nickname>` / `AI_USAGE` (day, costUsd). Its own
- * prefix: IAM's `APP#*`, `APPDATA#*`, `APPMEDIA#*` and `APPTOKEN#*` never match `APPAI#...`, so only the AI function's
- * role may move it.
- */
-export const appAiUsageKey = (nickname: string): ItemKey => ({ pk: `APPAI#${checkId("nickname", nickname).toLowerCase()}`, sk: "AI_USAGE" });
-
-/**
  * A signed-in writer's AI spend for the UTC day across all apps (ticket 3.21 try 2): `APPAI_WRITER#<lower-cased writer
  * nickname>` / `AI_USAGE` (day, costUsd). `APPAI#*` never matches it (the character after `APPAI` is `_`), nor does
  * `APPAI_TOTAL`.
  */
 export const appAiWriterKey = (writer: string): ItemKey => ({ pk: `APPAI_WRITER#${checkId("writer nickname", writer).toLowerCase()}`, sk: "AI_USAGE" });
 
-/** All apps' AI spend for the UTC day (ticket 3.21): `APPAI_TOTAL` / `AI_USAGE`, which `APPAI#*` does not match. */
-export const appAiTotalKey = (): ItemKey => ({ pk: "APPAI_TOTAL", sk: "AI_USAGE" });
+/** A UTC day, YYYY-MM-DD (ticket 3.33's day items). */
+export const UTC_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const dayId = (day: string): string => {
+  if (!UTC_DAY_PATTERN.test(day)) throw new Error("day is not YYYY-MM-DD");
+  return `DAY#${day}`;
+};
+
+/**
+ * Ticket 3.33: an app's running cost for one UTC day (AI, server code, schedules, storage writes, sending), one item per
+ * day: `APPCOST#<lower-cased nickname>` / `DAY#<YYYY-MM-DD>` (`costUsd`, `listType` "app-cost", `expiresAt`). A new
+ * day's figure is a new item, so no counter is ever reset (ticket 3.21's AI counters moved their day forward instead).
+ * Its own prefix: `APP#*`, `APPAI_WRITER#*`, `APPDATA#*`, `APPMEDIA#*`, `APPTOKEN#*`, `APPEDIT#*`, `APPSECRET#*` and
+ * `APPSERVERS` never match `APPCOST#...`, and `APPCOST#*` never matches `APPCOST_TOTAL`.
+ * Replaces ticket 3.21's `APPAI#<nickname>` / `AI_USAGE` (the AI's per-app counter is now this figure).
+ */
+export const APP_COST_PREFIX = "APPCOST#";
+export const appCostKey = (nickname: string, day: string): ItemKey => ({ pk: `${APP_COST_PREFIX}${checkId("nickname", nickname).toLowerCase()}`, sk: dayId(day) });
+
+/** Ticket 3.33: all apps' running cost for one UTC day, `APPCOST_TOTAL` / `DAY#<YYYY-MM-DD>` (replaces `APPAI_TOTAL`). */
+export const APP_COST_TOTAL_PK = "APPCOST_TOTAL";
+export const appCostTotalKey = (day: string): ItemKey => ({ pk: APP_COST_TOTAL_PK, sk: dayId(day) });
 
 /**
  * An edit link's lookup item (ticket 3.26; 3.24's app write tokens used the same key), by the SHA-256 (hex) of the

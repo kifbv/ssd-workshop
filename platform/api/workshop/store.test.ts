@@ -31,6 +31,8 @@ describe("DynamoSettingsStore (ticket 3.2)", () => {
       aiBudgetUsd: 10,
       changeRequestsPerPerson: 0,
       buildsAtOnce: 15,
+      appDailyCapUsd: 1,
+      allAppsDailyCapUsd: 15,
       stopped: false,
       appAiEnabled: false,
       appServersEnabled: false,
@@ -40,11 +42,13 @@ describe("DynamoSettingsStore (ticket 3.2)", () => {
       TableName: TABLE,
       Key: KEY,
       ConsistentRead: true,
-      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #stopped, #resumedAt, #appAiEnabled, #appServersEnabled",
+      ProjectionExpression: "#aiBudgetUsd, #changeRequestsPerPerson, #buildsAtOnce, #appDailyCapUsd, #allAppsDailyCapUsd, #stopped, #resumedAt, #appAiEnabled, #appServersEnabled",
       ExpressionAttributeNames: {
         "#aiBudgetUsd": "aiBudgetUsd",
         "#changeRequestsPerPerson": "changeRequestsPerPerson",
         "#buildsAtOnce": "buildsAtOnce",
+        "#appDailyCapUsd": "appDailyCapUsd",
+        "#allAppsDailyCapUsd": "allAppsDailyCapUsd",
         "#stopped": "stopped",
         "#resumedAt": "resumedAt",
         "#appAiEnabled": "appAiEnabled",
@@ -60,26 +64,28 @@ describe("DynamoSettingsStore (ticket 3.2)", () => {
       { Item: { aiBudgetUsd: { N: "8.5" } } },
     ]);
     const store = new DynamoSettingsStore(client, TABLE);
-    await expect(store.getSettings()).resolves.toEqual({ aiBudgetUsd: 8.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, stopped: true, appAiEnabled: false, appServersEnabled: false });
+    await expect(store.getSettings()).resolves.toEqual({ aiBudgetUsd: 8.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, appDailyCapUsd: 1, allAppsDailyCapUsd: 15, stopped: true, appAiEnabled: false, appServersEnabled: false });
     await expect(store.getSettings()).resolves.toEqual({ ...DEFAULT_SETTINGS, aiBudgetUsd: 8.5 });
   });
 
   it("stores the caps with one UpdateItem naming only SETTINGS_UPDATE_ATTRIBUTES, leaving Stop alone and returning nothing", async () => {
     const { client, sent } = stubClient([{}, new Error("down")]);
     const store = new DynamoSettingsStore(client, TABLE);
-    await store.putCaps({ aiBudgetUsd: 7.5, changeRequestsPerPerson: 4, buildsAtOnce: 12 }, "2026-11-25T10:00:00.000Z");
+    await store.putCaps({ aiBudgetUsd: 7.5, changeRequestsPerPerson: 4, buildsAtOnce: 12, appDailyCapUsd: 2, allAppsDailyCapUsd: 20 }, "2026-11-25T10:00:00.000Z");
     expect(sent[0]).toBeInstanceOf(UpdateItemCommand);
     const input = (sent[0] as UpdateItemCommand).input;
     expect(input).toEqual({
       TableName: TABLE,
       Key: KEY,
       UpdateExpression:
-        "SET #type = :type, #aiBudgetUsd = :aiBudgetUsd, #changeRequestsPerPerson = :changeRequestsPerPerson, #buildsAtOnce = :buildsAtOnce, #updatedAt = :updatedAt",
+        "SET #type = :type, #aiBudgetUsd = :aiBudgetUsd, #changeRequestsPerPerson = :changeRequestsPerPerson, #buildsAtOnce = :buildsAtOnce, #appDailyCapUsd = :appDailyCapUsd, #allAppsDailyCapUsd = :allAppsDailyCapUsd, #updatedAt = :updatedAt",
       ExpressionAttributeNames: {
         "#type": "type",
         "#aiBudgetUsd": "aiBudgetUsd",
         "#changeRequestsPerPerson": "changeRequestsPerPerson",
         "#buildsAtOnce": "buildsAtOnce",
+        "#appDailyCapUsd": "appDailyCapUsd",
+        "#allAppsDailyCapUsd": "allAppsDailyCapUsd",
         "#updatedAt": "updatedAt",
       },
       ExpressionAttributeValues: {
@@ -87,13 +93,15 @@ describe("DynamoSettingsStore (ticket 3.2)", () => {
         ":aiBudgetUsd": { N: "7.5" },
         ":changeRequestsPerPerson": { N: "4" },
         ":buildsAtOnce": { N: "12" },
+        ":appDailyCapUsd": { N: "2" },
+        ":allAppsDailyCapUsd": { N: "20" },
         ":updatedAt": { S: "2026-11-25T10:00:00.000Z" },
       },
     });
     for (const name of ["pk", "sk", ...Object.values(input.ExpressionAttributeNames ?? {})]) expect(SETTINGS_UPDATE_ATTRIBUTES, name).toContain(name);
     // The caps' write never names the Stop switch (ticket 3.5 writes it with setStopped).
     expect(Object.values(input.ExpressionAttributeNames ?? {})).not.toContain("stopped");
-    await expect(store.putCaps({ aiBudgetUsd: 1, changeRequestsPerPerson: 1, buildsAtOnce: 1 }, "x")).rejects.toThrow("down");
+    await expect(store.putCaps({ aiBudgetUsd: 1, changeRequestsPerPerson: 1, buildsAtOnce: 1, appDailyCapUsd: 1, allAppsDailyCapUsd: 1 }, "x")).rejects.toThrow("down");
   });
 
   it("turns Stop on and off (ticket 3.5) with one UpdateItem of the switch and its time, naming only SETTINGS_UPDATE_ATTRIBUTES", async () => {
