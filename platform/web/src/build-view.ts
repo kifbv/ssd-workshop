@@ -48,6 +48,8 @@ export interface Build {
   /** Ticket 3.8 (from 3.6): a change build, with its number (1 for the participant's first change). */
   kind?: "change";
   changeNumber?: number;
+  /** Ticket 3.38: the live app still showed this many errors in the builder's last page check (a count, never page text). */
+  pageErrors?: number;
 }
 
 /** The row of stages on the page: the builder's steps, then live. */
@@ -127,8 +129,12 @@ export function parseBuild(body: unknown): Build | undefined {
     ...(b["kind"] === "change" && typeof b["changeNumber"] === "number" && Number.isInteger(b["changeNumber"]) && b["changeNumber"] >= 1
       ? { changeNumber: b["changeNumber"] }
       : {}),
+    ...(typeof b["pageErrors"] === "number" && Number.isInteger(b["pageErrors"]) && b["pageErrors"] >= 1 ? { pageErrors: b["pageErrors"] } : {}),
   };
 }
+
+/** Ticket 3.38: the published app still showed an error in the builder's last check (Franck's answer 3: published anyway, with a note). */
+export const showsPageErrorsNote = (build: Build): boolean => build.status === "live" && build.pageErrors !== undefined;
 
 /**
  * Ticket 3.8: where the page shows a build that is no longer running: step 4 once it is live, and also after a failed

@@ -1229,7 +1229,7 @@ const fileEvent = (path: string): FeedEvent => ({ kind: "file", path, at: "2026-
 
 /** A participant at step building and their build, which the test moves on; every GET /api/build is counted. */
 function fakeBuildApi(status = "building", feed: FeedEvent[] = [stepEvent("preparing"), stepEvent("writing"), fileEvent("index.html")]) {
-  const state = { status, feed: [...feed], polls: 0, answer: undefined as Reply | undefined, editUrl: EDIT_URL as string | undefined, linked: false, renewals: 0, renewAnswer: undefined as Reply | undefined, failureReasons: undefined as string[] | undefined, ahead: undefined as number | undefined, paused: false, pausedUnknown: false, pausedBy: undefined as "facilitator" | undefined };
+  const state = { status, feed: [...feed], polls: 0, answer: undefined as Reply | undefined, editUrl: EDIT_URL as string | undefined, linked: false, renewals: 0, renewAnswer: undefined as Reply | undefined, failureReasons: undefined as string[] | undefined, ahead: undefined as number | undefined, paused: false, pausedUnknown: false, pausedBy: undefined as "facilitator" | undefined, pageErrors: undefined as number | undefined };
   const handlers: Record<string, Handler> = {
     "GET /api/me": () => ({ status: 200, body: { ...ME, step: "building" } }),
     // Ticket 3.8: step 4 reads the change conversation: none yet, no change used, the three suggestions written.
@@ -1253,6 +1253,8 @@ function fakeBuildApi(status = "building", feed: FeedEvent[] = [stepEvent("prepa
           ...(state.linked && state.editUrl !== undefined ? { editUrl: state.editUrl } : {}),
           ...(state.failureReasons === undefined ? {} : { failureReasons: state.failureReasons }),
           ...(state.ahead === undefined ? {} : { ahead: state.ahead }),
+          // Ticket 3.38: the API sends the count once the build is live.
+          ...(state.pageErrors === undefined || state.status !== "live" ? {} : { pageErrors: state.pageErrors }),
           ...(state.pausedUnknown ? { pausedUnknown: true } : state.paused ? { paused: true, ...(state.pausedBy === undefined ? {} : { pausedBy: state.pausedBy }) } : {}),
         },
       };
@@ -1576,6 +1578,40 @@ describe("step 4: Live (ticket 2.11)", () => {
     await page.clock.runFor(20_000);
     await settle();
     expect(api.state.polls).toBe(polls);
+  }, 30_000);
+
+  it("ticket 3.38 criterion 3: WHEN the published build still had page errors THEN step 3 and step 4 show the note, at 375 px; WHEN a later build has none THEN it goes", async () => {
+    const api = fakeBuildApi("building", LIVE_FEED);
+    api.state.pageErrors = 2;
+    await mockApi(api.handlers);
+    await openPaused();
+    await expect.poll(() => api.state.polls).toBe(1);
+    await settle();
+    // While it runs, no note.
+    expect(await page.locator("#build-page-errors").isVisible()).toBe(false);
+    api.state.status = "live";
+    await buildPollAfter(2000);
+    await expectLiveScreen();
+    expect(PHASE_3_TEXTS.pageErrorsNote).toBe("The app was published, but it still shows an error. Ask for a change and describe what you see.");
+    const note = page.locator("#live-page-errors");
+    expect(await note.isVisible()).toBe(true);
+    expect(await note.textContent()).toBe(PHASE_3_TEXTS.pageErrorsNote);
+    expect(await note.getAttribute("role")).toBe("status");
+    // Step 3's own line says the same (its screen is behind step 4 now); a count is all the page gets, so no page text.
+    expect(await page.locator("#build-page-errors").textContent()).toBe(PHASE_3_TEXTS.pageErrorsNote);
+    expect(await page.locator("#build-page-errors").getAttribute("hidden")).toBeNull();
+    expect(await note.locator("*").count()).toBe(0);
+    // Inside the 375 px screen, nothing scrolls sideways, and it stays above the address.
+    const box = await note.boundingBox();
+    expect((box?.x ?? -1) >= 0 && (box?.x ?? 0) + (box?.width ?? 0) <= PHONE.width).toBe(true);
+    const address = await page.locator("#live-address").boundingBox();
+    expect((box?.y ?? 0) < (address?.y ?? 0)).toBe(true);
+    await expectNoSideScroll();
+    // A fresh read without errors (a later change build fixed it): the note goes.
+    api.state.pageErrors = undefined;
+    await page.reload();
+    await expectLiveScreen();
+    await expect.poll(() => note.isVisible()).toBe(false);
   }, 30_000);
 
   it("WHEN the QR code is decoded THEN it gives exactly the app's address (criterion 2)", async () => {

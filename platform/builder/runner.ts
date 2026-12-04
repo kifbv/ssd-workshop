@@ -8,7 +8,9 @@
  *    downloads the repository at that commit into a fresh workspace folder;
  * 3. writing: runs the coding agent (./agent.ts) with AGENTS.md and SPEC.md, at most BUILD_AGENT_TIMEOUT_MS (20
  *    minutes since ticket 3.30); every file it writes and every page it reads with WebFetch (the host only, ticket 2.15) goes into the
- *    feed; its tokens and their cost go to the participant's usage;
+ *    feed; its tokens and their cost go to the participant's usage. Ticket 3.38: then the runner's own page check (no
+ *    actions, both widths, outside the agent's 12); on errors, one fix turn (the agent again, with the error list) and
+ *    the check once more; errors still left are stored on the build at the hand-over (`pageErrors`), which publishes anyway;
  * 4. checking: the deploy check (../api/build/check.ts) on the workspace;
  * 5. committing: the agent's work as a few commits (./repository.ts), each in the feed with its id and message;
  * 6. deploying: stores the pushed commit on the build (`pushedCommit`, which the deployer's start condition requires)
@@ -39,13 +41,27 @@ import { ATTEMPT_ID_PATTERN, BUILD_ID_PATTERN } from "../api/keys.js";
 import { appArchiveUrl, BUILD_AGENT_TIMEOUT_MS, type ModelSetting } from "../api/settings.js";
 import { errorName } from "../api/sign-in/code-request.js";
 import type { TokenUsage } from "../api/types.js";
-import { buildPrompt, changePrompt, type CodingAgent } from "./agent.js";
+import { MAX_FIX_TURNS, buildPrompt, changePrompt, fixPrompt, type AgentRun, type CodingAgent } from "./agent.js";
+import { CLOSE_WAIT_MS, MAX_PAGE_CHECKS, PAGE_CHECK_TIMEOUT_MS, type FinalPageCheck, type PageCheckLog } from "./page-check.js";
 import { MAX_FEED_FETCHES, MAX_FEED_FILES, type BuildRecords, type BuildStep, type FeedEvent } from "./records.js";
 import { changeCommitMessage, planChangeCommit, planCommits, pushCommits, readMain } from "./repository.js";
-import { NO_TOKENS, usageOfTokens, type AgentTokens } from "./usage.js";
+import { NO_TOKENS, addTokens, usageOfTokens, type AgentTokens } from "./usage.js";
 
 /** At most this many distinct non-2xx WebFetch statuses go into the writing log line. */
 export const MAX_LOGGED_FETCH_CODES = 10;
+
+/**
+ * Ticket 3.38: the runner's own page checks per build (the final check and the one after the fix turn). Its own
+ * allowance: they never go through the agent's check_page budget (MAX_PAGE_CHECKS), so they are never refused by it and
+ * never use it up.
+ */
+export const FINAL_PAGE_CHECKS = 2;
+/** Ticket 3.38: time kept before the writing limit for the check after the fix turn (one check and its browser's close). */
+export const FINAL_CHECK_RESERVE_MS = PAGE_CHECK_TIMEOUT_MS + CLOSE_WAIT_MS;
+/** Ticket 3.38: the fix turn runs only when at least this much of the writing limit is left after the final check. */
+export const FIX_TURN_MIN_MS = 3 * 60 * 1000;
+/** Ticket 3.38: the fix turn runs at most this long (and stops earlier when the writing limit less the reserve comes first). */
+export const FIX_TURN_MAX_MS = 5 * 60 * 1000;
 
 /** The deploy message, exactly as the deployer reads it (decision "(2.5) Deploy message"). */
 export interface DeployMessage {
@@ -59,7 +75,7 @@ export interface DeployQueue {
   send(message: DeployMessage): Promise<void>;
 }
 
-export type BuilderPhase = "start" | BuildStep | "usage" | "finish";
+export type BuilderPhase = "start" | BuildStep | "final-check" | "usage" | "finish";
 
 export interface BuilderLogEntry {
   event: "builder";
@@ -82,6 +98,15 @@ export interface BuilderLogEntry {
   pageCheckErrors?: number[];
   pageChecksRefused?: number;
   pageChecksStopped?: number;
+  /**
+   * Ticket 3.38 (the `final-check` line): the errors each of the runner's own checks found (in order), how many of them
+   * could not run, and the fix turn: `none` (no error, or no check), `skipped` (too little time left), `ran`, `error`
+   * (the agent stopped on an error) or `timeout`. The fix turn's own page checks and files use the fields above. Counts
+   * only: never the error list.
+   */
+  finalCheckErrors?: number[];
+  finalChecksStopped?: number;
+  fixTurn?: "none" | "skipped" | "ran" | "error" | "timeout";
   commits?: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -104,8 +129,18 @@ export interface RunnerDeps {
   model: ModelSetting;
   now: () => Date;
   log: (entry: BuilderLogEntry) => void;
-  /** Default BUILD_AGENT_TIMEOUT_MS. */
+  /**
+   * Default BUILD_AGENT_TIMEOUT_MS, from the start of the writing step. Ticket 3.38: the fix turn and the check after it
+   * also end before it (the fix turn stops FINAL_CHECK_RESERVE_MS before it); only the first final check, after an agent
+   * that stopped just before the limit, may end up to FINAL_CHECK_RESERVE_MS after it.
+   */
   agentTimeoutMs?: number;
+  /**
+   * Ticket 3.38: the runner's own look at the finished app (./page-check.ts `finalPageCheck`: no actions, the edit link,
+   * both widths): the error count and list, or undefined when it could not run. Without it (tests of other parts, the
+   * build eval) there is no final check.
+   */
+  pageCheck?: (workspace: string) => Promise<FinalPageCheck | undefined>;
 }
 
 export interface BuildJob {
@@ -252,17 +287,16 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
     // writing
     phase = "writing";
     await feed(step("writing"));
+    const writingStarted = deps.now().getTime();
     const written = new Set<string>();
-    let fetches = 0;
-    let fetchesRefused = 0;
-    let fetchesFailed = 0;
-    let pageChecksRefused = 0;
-    let pageChecksStopped = 0;
-    const pageCheckErrors: number[] = [];
-    const fetchCodes = new Set<number>();
+    // Web fetches fed so far, across the first run and the fix turn (MAX_FEED_FETCHES).
+    let fedFetches = 0;
     const fileWrites: Promise<void>[] = [];
     let tokens: AgentTokens = NO_TOKENS;
-    const controller = new AbortController();
+    // Ticket 3.38: the fix turn's tokens, charged with the first run's.
+    let fixTokens: AgentTokens = NO_TOKENS;
+    // The agent run in progress: the first run's, then the fix turn's own (ticket 3.38).
+    let controller = new AbortController();
     const limit = deps.agentTimeoutMs ?? BUILD_AGENT_TIMEOUT_MS;
     let timedOut = false;
     // Set when a file event is refused (the build was finished elsewhere): the agent is aborted and not waited for.
@@ -292,13 +326,64 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
         stopGone?.();
       });
     const ws = workspace;
+    /** What one agent run did, for its log line (counts only). */
+    interface RunCounts {
+      files: number;
+      fetches: number;
+      fetchesRefused: number;
+      fetchesFailed: number;
+      fetchCodes: Set<number>;
+      pageCheckErrors: number[];
+      pageChecksRefused: number;
+      pageChecksStopped: number;
+    }
+    const newCounts = (): RunCounts => ({ files: 0, fetches: 0, fetchesRefused: 0, fetchesFailed: 0, fetchCodes: new Set(), pageCheckErrors: [], pageChecksRefused: 0, pageChecksStopped: 0 });
+    const countsLog = (counts: RunCounts): Partial<BuilderLogEntry> => ({
+      files: counts.files,
+      fetches: counts.fetches,
+      fetchesRefused: counts.fetchesRefused,
+      fetchesFailed: counts.fetchesFailed,
+      fetchCodes: [...counts.fetchCodes].sort((a, b) => a - b),
+      pageChecks: counts.pageCheckErrors.length + counts.pageChecksStopped,
+      pageCheckErrors: [...counts.pageCheckErrors],
+      pageChecksRefused: counts.pageChecksRefused,
+      pageChecksStopped: counts.pageChecksStopped,
+    });
+    /** The callbacks of one agent run: its files and fetches go into the feed, the rest into its counts. */
+    const runCallbacks = (signal: AbortSignal, counts: RunCounts): Pick<AgentRun, "onFileWritten" | "onWebFetch" | "onWebFetchMiss" | "onPageCheck"> => ({
+      onFileWritten: (path) => {
+        if (written.has(path) || written.size >= MAX_FEED_FILES || signal.aborted) return;
+        written.add(path);
+        counts.files += 1;
+        fileWrites.push(feedDuringWriting({ kind: "file", path: feedPath(path), at: nowIso() }));
+      },
+      onWebFetch: (host) => {
+        if (signal.aborted) return;
+        counts.fetches += 1;
+        fedFetches += 1;
+        if (fedFetches > MAX_FEED_FETCHES) return;
+        fileWrites.push(feedDuringWriting({ kind: "fetch", host: feedPath(host), at: nowIso() }));
+      },
+      onWebFetchMiss: (miss) => {
+        if (miss === "refused") counts.fetchesRefused += 1;
+        else counts.fetchesFailed += 1;
+        if (typeof miss === "number" && counts.fetchCodes.size < MAX_LOGGED_FETCH_CODES) counts.fetchCodes.add(miss);
+      },
+      onPageCheck: (entry: PageCheckLog) => {
+        if (entry.outcome === "done") counts.pageCheckErrors.push(entry.errors);
+        else if (entry.outcome === "refused") counts.pageChecksRefused += 1;
+        else counts.pageChecksStopped += 1;
+      },
+    });
+    const firstCounts = newCounts();
     // The tokens spent are charged even when something below throws (3.37 try 3): `recordUsage` runs once, in the
     // finally at the latest. A runner killed outright (out of memory) still charges nothing (decisions.md, left open).
+    // Ticket 3.38: the fix turn's tokens are added to the first run's.
     let usageRecorded = false;
     const recordUsage = async (): Promise<void> => {
       if (usageRecorded) return;
       usageRecorded = true;
-      const usage: TokenUsage = usageOfTokens(tokens, deps.model.price);
+      const usage: TokenUsage = usageOfTokens(addTokens(tokens, fixTokens), deps.model.price);
       try {
         await deps.records.addUsage(participantId, usage, nowIso());
         log("usage", "ok", { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd });
@@ -306,38 +391,100 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
         log("usage", "error", { error: errorName(error), inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd });
       }
     };
+
+    /**
+     * Ticket 3.38: the runner's final check (`deps.pageCheck`: no actions, both widths), outside the agent's check_page
+     * budget (at most FINAL_PAGE_CHECKS per build). No error, or no check: nothing more. Errors: one fix turn (a new
+     * agent run with the error list, at most MAX_FIX_TURNS turns, the check_page calls the first run left of the build's
+     * MAX_PAGE_CHECKS, FIX_TURN_MAX_MS and never past the writing limit less FINAL_CHECK_RESERVE_MS; skipped when less
+     * than FIX_TURN_MIN_MS of the limit is left), then the check once more. Answers the errors left (the second check's
+     * count; the first one's when the fix turn was skipped or the second check could not run), or undefined when none
+     * are left or the first check could not run.
+     */
+    const finalCheck = async (check: (workspace: string) => Promise<FinalPageCheck | undefined>): Promise<number | undefined> => {
+      const finalCheckErrors: number[] = [];
+      let finalChecksStopped = 0;
+      let fixTurn: NonNullable<BuilderLogEntry["fixTurn"]> = "none";
+      const fixCounts = newCounts();
+      const look = async (): Promise<FinalPageCheck | undefined> => {
+        const found = await check(ws);
+        if (found === undefined) finalChecksStopped += 1;
+        else finalCheckErrors.push(found.errors);
+        return found;
+      };
+      const first = await look();
+      let left = first?.errors;
+      if (first !== undefined && first.errors > 0) {
+        const timeLeft = writingStarted + limit - deps.now().getTime();
+        if (timeLeft < FIX_TURN_MIN_MS) fixTurn = "skipped";
+        else {
+          const fixController = new AbortController();
+          controller = fixController;
+          let fixTimedOut = false;
+          let fixTimer: ReturnType<typeof setTimeout> | undefined;
+          const fixTimeUp = new Promise<"timeout">((resolve) => {
+            fixTimer = setTimeout(() => {
+              fixTimedOut = true;
+              fixController.abort();
+              resolve("timeout");
+            }, Math.min(FIX_TURN_MAX_MS, timeLeft - FINAL_CHECK_RESERVE_MS));
+          });
+          // The agent's check_page budget is per build: the fix turn gets what the first run left of it.
+          const usedChecks = firstCounts.pageCheckErrors.length + firstCounts.pageChecksStopped;
+          let fixResult: Awaited<ReturnType<CodingAgent["run"]>> | "timeout" | "gone";
+          try {
+            fixResult = await Promise.race([
+              deps.agent
+                .run({
+                  workspace: ws,
+                  prompt: fixPrompt(ws, first.list),
+                  modelId: deps.model.modelId,
+                  signal: fixController.signal,
+                  maxTurns: MAX_FIX_TURNS,
+                  maxPageChecks: Math.max(0, MAX_PAGE_CHECKS - usedChecks),
+                  ...runCallbacks(fixController.signal, fixCounts),
+                  onTokens: (total) => {
+                    fixTokens = total;
+                  },
+                })
+                .then(
+                  (outcome) => outcome,
+                  () => ({ outcome: "error" as const, tokens: fixTokens }),
+                ),
+              fixTimeUp,
+              goneNow,
+            ]);
+          } finally {
+            clearTimeout(fixTimer);
+          }
+          if (fixResult !== "timeout" && fixResult !== "gone") fixTokens = fixResult.tokens;
+          fixTurn = fixTimedOut ? "timeout" : fixResult === "timeout" || fixResult === "gone" || fixResult.outcome !== "done" ? "error" : "ran";
+          await Promise.all(fileWrites);
+          // Whatever the fix turn's outcome, the app is checked again and published (Franck's answer 3).
+          if (!gone) {
+            const second = await look();
+            if (second !== undefined) left = second.errors;
+          }
+        }
+      }
+      if (!gone) log("final-check", "ok", { ...countsLog(fixCounts), finalCheckErrors, finalChecksStopped, fixTurn });
+      return left === undefined || left === 0 ? undefined : left;
+    };
+
+    let pageErrors: number | undefined;
     let result: Awaited<ReturnType<CodingAgent["run"]>> | "timeout" | "gone";
     try {
+      const firstController = controller;
       result = await Promise.race([
         deps.agent
           .run({
             workspace: ws,
             prompt: change === undefined ? buildPrompt(ws) : changePrompt(ws, change),
             modelId: deps.model.modelId,
-            signal: controller.signal,
-            onFileWritten: (path) => {
-              if (written.has(path) || written.size >= MAX_FEED_FILES || controller.signal.aborted) return;
-              written.add(path);
-              fileWrites.push(feedDuringWriting({ kind: "file", path: feedPath(path), at: nowIso() }));
-            },
-            onWebFetch: (host) => {
-              if (controller.signal.aborted) return;
-              fetches += 1;
-              if (fetches > MAX_FEED_FETCHES) return;
-              fileWrites.push(feedDuringWriting({ kind: "fetch", host: feedPath(host), at: nowIso() }));
-            },
-            onWebFetchMiss: (miss) => {
-              if (miss === "refused") fetchesRefused += 1;
-              else fetchesFailed += 1;
-              if (typeof miss === "number" && fetchCodes.size < MAX_LOGGED_FETCH_CODES) fetchCodes.add(miss);
-            },
+            signal: firstController.signal,
+            ...runCallbacks(firstController.signal, firstCounts),
             onTokens: (total) => {
               tokens = total;
-            },
-            onPageCheck: (entry) => {
-              if (entry.outcome === "done") pageCheckErrors.push(entry.errors);
-              else if (entry.outcome === "refused") pageChecksRefused += 1;
-              else pageChecksStopped += 1;
             },
           })
           .then(
@@ -350,17 +497,10 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
       clearTimeout(timer);
       if (result !== "timeout" && result !== "gone") tokens = result.tokens;
       await Promise.all(fileWrites);
-      if (!gone) log("writing", timedOut ? "timeout" : result === "timeout" || result === "gone" || result.outcome !== "done" ? "error" : "ok", {
-          files: written.size,
-          fetches,
-          fetchesRefused,
-          fetchesFailed,
-          fetchCodes: [...fetchCodes].sort((a, b) => a - b),
-          pageChecks: pageCheckErrors.length + pageChecksStopped,
-          pageCheckErrors: [...pageCheckErrors],
-          pageChecksRefused,
-          pageChecksStopped,
-        });
+      if (!gone) log("writing", timedOut ? "timeout" : result === "timeout" || result === "gone" || result.outcome !== "done" ? "error" : "ok", countsLog(firstCounts));
+      if (!gone && !timedOut && result !== "timeout" && result !== "gone" && result.outcome === "done" && deps.pageCheck !== undefined) {
+        pageErrors = await finalCheck(deps.pageCheck);
+      }
       await recordUsage();
     } finally {
       clearTimeout(timer);
@@ -395,7 +535,7 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
     // deploying
     phase = "deploying";
     await feedQueue;
-    if (!(await deps.records.handOver(job.buildId, job.attemptId, last.sha, [step("deploying")], nowIso()))) {
+    if (!(await deps.records.handOver(job.buildId, job.attemptId, last.sha, [step("deploying")], nowIso(), pageErrors))) {
       log("deploying", "no-build");
       return "no-build";
     }

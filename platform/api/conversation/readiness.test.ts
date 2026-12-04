@@ -614,6 +614,20 @@ describe("ticket 2.10: GET /api/build carries the feed and the links the step 3 
     expect(mine.body).not.toMatch(/me-1|participantId|@/);
   });
 
+  it("ticket 3.38: WHEN the live build kept page errors THEN the answer holds their count only; never before it is live", async () => {
+    const { s, buildId } = await withBuild();
+    s.table.builds.set(buildId, { ...must(s.table.builds.get(buildId)), status: "deploying", pageErrors: 2 });
+    expect(json(await s.call(buildOf()))).not.toHaveProperty("pageErrors");
+    s.table.builds.set(buildId, { ...must(s.table.builds.get(buildId)), status: "live", pageErrors: 2 });
+    const live = json(await s.call(buildOf()));
+    expect(live["pageErrors"]).toBe(2);
+    expect(typeof live["pageErrors"]).toBe("number");
+    const without = { ...must(s.table.builds.get(buildId)) };
+    delete without.pageErrors;
+    s.table.builds.set(buildId, without);
+    expect(json(await s.call(buildOf()))).not.toHaveProperty("pageErrors");
+  });
+
   it("WHEN the build is not failed THEN no failure reasons are sent, even when some are stored", async () => {
     const { s, buildId } = await withBuild();
     s.table.builds.set(buildId, { ...must(s.table.builds.get(buildId)), status: "live", failureReasons: ["old"] });

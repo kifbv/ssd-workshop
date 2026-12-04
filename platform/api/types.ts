@@ -448,6 +448,12 @@ export interface BuildItem extends Keyed {
   changeNumber?: number;
   /** Ticket 3.6, change builds: the spec version the build makes (the conversation's `approvedSpecVersion` names it too). */
   specVersion?: number;
+  /**
+   * Ticket 3.38: how many errors the builder's last page check still found when it handed the app over (a count only,
+   * never page text; set by the builder with `pushedCommit`, absent when none were left or the check could not run).
+   * `GET /api/build` says so once the build is live, and the page shows a note.
+   */
+  pageErrors?: number;
 }
 
 /**

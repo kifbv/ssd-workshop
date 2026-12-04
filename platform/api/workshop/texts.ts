@@ -75,6 +75,11 @@ export const PHASE_3_TEXTS = {
   changeLoopNoDiagram: "The diagram could not be drawn. Read it as text below.",
   /** Ticket 3.11: a participant opens the facilitator dashboard. */
   facilitatorsOnly: "This page is for facilitators.",
+  /**
+   * Ticket 3.38 (Franck's answer 3): the build was published although the builder's last page check still found errors
+   * (`pageErrors` on `GET /api/build`). Shown on step 3 and on step 4, where changes are asked for.
+   */
+  pageErrorsNote: "The app was published, but it still shows an error. Ask for a change and describe what you see.",
 } as const;
 
 /** Ticket 3.6: every change request is used ("You've used your 5 changes."). */

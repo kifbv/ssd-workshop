@@ -25,6 +25,8 @@ export interface FakeBuildItem {
   changeNumber?: number;
   changeSpec?: string;
   changeList?: string[];
+  /** Ticket 3.38: errors the runner's last page check still found (stored with the hand-over, only when 1 or more). */
+  pageErrors?: number;
 }
 
 /** Follows DynamoBuildRecords' conditions. */
@@ -71,13 +73,14 @@ export class FakeBuildRecords implements BuildRecords {
     return true;
   }
 
-  async handOver(buildId: string, attemptId: string, commit: string, events: readonly FeedEvent[], nowIso: string): Promise<boolean> {
+  async handOver(buildId: string, attemptId: string, commit: string, events: readonly FeedEvent[], nowIso: string, pageErrors?: number): Promise<boolean> {
     const build = this.thisAttempt(buildId, attemptId);
     if (!build || build.pushedCommit !== undefined) return false;
     build.pushedCommit = commit;
+    if (pageErrors !== undefined && Number.isInteger(pageErrors) && pageErrors >= 1) build.pageErrors = pageErrors;
     build.feed = [...(build.feed ?? []), ...events];
     build.updatedAt = nowIso;
-    this.writes.push({ method: "handOver", value: { commit, events } });
+    this.writes.push({ method: "handOver", value: { commit, events, ...(pageErrors === undefined ? {} : { pageErrors }) } });
     return true;
   }
 
@@ -131,13 +134,20 @@ export type AgentStep =
 export class FakeAgent implements CodingAgent {
   readonly runs: AgentRun[] = [];
 
-  /** The script (a test may add steps that need its fakes). */
-  constructor(readonly script: AgentStep[]) {}
+  /**
+   * The script of the first run (a test may add steps that need its fakes) and, ticket 3.38, those of later runs (the
+   * fix turn): run n + 2 follows `later[n]`, or does nothing when there is none.
+   */
+  constructor(
+    readonly script: AgentStep[],
+    readonly later: AgentStep[][] = [],
+  ) {}
 
   async run(run: AgentRun): Promise<AgentResult> {
     this.runs.push(run);
     let tokens = NO_TOKENS;
-    for (const step of this.script) {
+    const script = this.runs.length === 1 ? this.script : (this.later[this.runs.length - 2] ?? []);
+    for (const step of script) {
       if ("write" in step) {
         const target = join(run.workspace, ...step.write.split("/"));
         await mkdir(dirname(target), { recursive: true });

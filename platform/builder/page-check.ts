@@ -668,6 +668,52 @@ export function reportText(report: PageCheckReport): string {
   ].join("\n");
 }
 
+/**
+ * Ticket 3.38: only the lists that hold something (uncaught errors, console errors, failed and blocked requests), as
+ * reportText writes them: the error list the fix prompt quotes. Empty when the check found no error.
+ */
+export function errorListText(report: PageCheckReport): string {
+  const at = (item: { message: string; where?: string }): string => (item.where === undefined ? item.message : `${item.message} (${item.where})`);
+  const request = (r: { address: string; reason: string }): string => `${r.address}: ${r.reason}`;
+  return [
+    ...(report.errors.length === 0 ? [] : list("Uncaught errors", report.errors, at)),
+    ...(report.consoleErrors.length === 0 ? [] : list("Console errors", report.consoleErrors, at)),
+    ...(report.failed.length === 0 ? [] : list("Failed requests", report.failed, request)),
+    ...(report.blocked.length === 0 ? [] : list("Blocked requests", report.blocked, request)),
+  ].join("\n");
+}
+
+/** Ticket 3.38: what the runner's own check found: the error count and the error list (page-derived text, for the fix prompt only). */
+export interface FinalPageCheck {
+  errors: number;
+  list: string;
+}
+
+/**
+ * Ticket 3.38: the runner's final check of the finished app: the same check as check_page, with no actions and the edit
+ * link, screenshots at both widths (not read). It is not one of the agent's MAX_PAGE_CHECKS (it never goes through
+ * PageChecks): the runner makes at most FINAL_PAGE_CHECKS of these per build. Undefined when it could not run (the
+ * browser did not start, or the PAGE_CHECK_TIMEOUT_MS ran out). Returns only once the browser is closed (at most
+ * CLOSE_WAIT_MS after the answer), so it never leaves a Chromium running beside the next one. Never throws, never logs.
+ */
+export async function finalPageCheck(workspace: string, deps: PageCheckDeps = {}): Promise<FinalPageCheck | undefined> {
+  let started: StartedPageCheck | undefined;
+  try {
+    started = startPageCheck(workspace, [], false, deps);
+    const report = await started.result;
+    return report === undefined ? undefined : { errors: errorCount(report), list: errorListText(report) };
+  } catch {
+    return undefined;
+  } finally {
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<void>((resolve) => {
+      waitTimer = setTimeout(resolve, deps.closeWaitMs ?? CLOSE_WAIT_MS);
+    });
+    await Promise.race([started?.closed ?? Promise.resolve(), waited]);
+    clearTimeout(waitTimer);
+  }
+}
+
 type ToolAnswer = { content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[]; isError?: boolean };
 
 const textAnswer = (text: string, isError = false): ToolAnswer => ({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });

@@ -587,7 +587,8 @@ async function queueReadiness(participantId: string, messageId: string, version:
 
 /**
  * The caller's own build (ticket 2.7; the step 3 page polls it from ticket 2.10): its id, status, feed, repository
- * and app address and, when it failed, the reasons; while queued, the number of builds ahead of it (ticket 3.4). Found through the caller's own conversation, and only a build that names the caller:
+ * and app address and, when it failed, the reasons; once live, how many errors the builder's last page check still found
+ * (`pageErrors`, ticket 3.38: a count, never page text); while queued, the number of builds ahead of it (ticket 3.4). Found through the caller's own conversation, and only a build that names the caller:
  * anyone else's build (or none yet) is simply not found.
  */
 async function build(participant: ParticipantRecord, deps: ConversationDeps): Promise<Result> {
@@ -637,6 +638,8 @@ async function build(participant: ParticipantRecord, deps: ConversationDeps): Pr
       ...(nickname === undefined ? {} : { repositoryUrl: appRepositoryUrl(nickname), appUrl: appAddress(nickname) }),
       ...(nickname === undefined || link === undefined ? {} : { editUrl: editUrl(nickname, link.secret) }),
       ...(found.status === "failed" && found.failureReasons !== undefined ? { failureReasons: found.failureReasons } : {}),
+      // Ticket 3.38: the published app still showed errors in the builder's last page check: the count only, once live.
+      ...(found.status === "live" && found.pageErrors !== undefined && found.pageErrors >= 1 ? { pageErrors: found.pageErrors } : {}),
       ...(ahead === undefined ? {} : { ahead }),
       // Ticket 3.6: a change build says so, with its number.
       ...(found.kind === "change" ? { kind: "change", ...(found.changeNumber === undefined ? {} : { changeNumber: found.changeNumber }) } : {}),

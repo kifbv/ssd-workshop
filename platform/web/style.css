@@ -564,6 +564,11 @@ main:has(#screen-spec:not([hidden])) {
 .live-failed .reasons {
   margin: 0;
 }
+/* Ticket 3.38: published, but the builder's last page check still saw an error. */
+.page-errors {
+  border-left-color: var(--error);
+  overflow-wrap: anywhere;
+}
 .suggestions {
   margin-top: 1rem;
 }

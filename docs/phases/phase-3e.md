@@ -162,10 +162,12 @@ Acceptance criteria (each starts as FAIL):
   more (test).
 - WHEN errors remain after the fix turn THEN the build publishes, the build record holds the error count, and step 3
   shows the note (test, web test at 375 px).
-- WHEN the build eval runs THEN it holds at least one case each for data-heavy, keyless outside service, CDN library,
-  interactive (a quiz with a score), look and francky's globe, and every case opens with no error (eval).
-- WHEN the live check in infra/README.md is followed (rebuild `francky` with a change) THEN the globe shows flooded
-  areas where the Earth picture shows coasts and the tooltip names the country under the cursor (live check, Franck).
+- ~~WHEN the build eval runs THEN it holds at least one case each for data-heavy, keyless outside service, CDN library,
+  interactive (a quiz with a score), look and francky's globe, and every case opens with no error (eval).~~ Dropped
+  (Franck, 2026-12-04: no build evals).
+- ~~WHEN the live check in infra/README.md is followed (rebuild `francky` with a change) THEN the globe shows flooded
+  areas where the Earth picture shows coasts and the tooltip names the country under the cursor (live check, Franck).~~
+  Dropped (Franck, 2026-12-04: no build evals).
 
 ## Questions for Franck
 

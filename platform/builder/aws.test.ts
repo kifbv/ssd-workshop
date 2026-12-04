@@ -96,7 +96,8 @@ describe("DynamoBuildRecords (ticket 2.8)", () => {
     expect(await records.read("b-1")).toEqual({ nickname: "Ada", participantId: "p-1", status: "queued", kind: "first" });
     expect(await records.claim("b-1", ATTEMPT, "Ada", step, NOW)).toBe(true);
     expect(await records.addFeed("b-1", ATTEMPT, [{ kind: "file", path: "index.html", at: NOW }, { kind: "fetch", host: "en.wikipedia.org", at: NOW }], NOW)).toBe(true);
-    expect(await records.handOver("b-1", ATTEMPT, COMMIT, [{ kind: "step", step: "deploying", at: NOW }], NOW)).toBe(true);
+    // Ticket 3.38: the hand-over with the errors the runner's last page check still found.
+    expect(await records.handOver("b-1", ATTEMPT, COMMIT, [{ kind: "step", step: "deploying", at: NOW }], NOW, 2)).toBe(true);
     expect(await records.markFailed("b-1", ATTEMPT, ["The build took too long."], NOW)).toBe(true);
     await records.addUsage("p-1", { inputTokens: 10, outputTokens: 2, costUsd: 0.01 }, NOW);
     expect(sent).toHaveLength(6);
@@ -123,6 +124,11 @@ describe("DynamoBuildRecords (ticket 2.8)", () => {
     // The update list is exactly what the builder's BUILD# updates name: nothing more for 2.9's role to touch.
     expect([...buildNames].sort()).toEqual([...BUILDER_BUILD_UPDATE_ATTRIBUTES].sort());
     expect(BUILDER_BUILD_UPDATE_ATTRIBUTES).not.toContain("participantId");
+    // Ticket 3.38: the count only, set in the hand-over's conditional update.
+    const handOver = updates[2]?.input as UpdateItemCommandInput;
+    expect(handOver.UpdateExpression).toContain("#pageErrors = :pageErrors");
+    expect(handOver.ConditionExpression).toContain("#attemptId = :attemptId");
+    expect(handOver.ExpressionAttributeValues?.[":pageErrors"]).toEqual({ N: "2" });
     // Ticket 2.15: a web fetch is stored with its host only.
     expect((updates[1]?.input as UpdateItemCommandInput).ExpressionAttributeValues?.[":events"]).toEqual({
       L: [{ M: { kind: { S: "file" }, at: { S: NOW }, path: { S: "index.html" } } }, { M: { kind: { S: "fetch" }, at: { S: NOW }, host: { S: "en.wikipedia.org" } } }],

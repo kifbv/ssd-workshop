@@ -531,3 +531,8 @@ paths:
 - Removing a step that wrote stored data (3.39, the guardrail): keep the statuses and fields it left readable (old items
   stay in the table and the history shows them), drop it from the write types and from the writer's IAM attribute list,
   and seed such old items in tests with `FakeConversationTable.seedFlagged`/`seedDeclined`, never through the removed code.
+- A per-build budget held by an object made per agent run (3.37's `PageChecks`, made inside `ClaudeAgent.run`) restarts
+  with every run: a second run of the same build (3.38's fix turn) gets only what the first left (`maxPageChecks`), and
+  the runner's own checks go around it (`finalPageCheck`), never through it. A second run also shares the build's time
+  limit: compute its own limit from the time left less what must still fit after it (the second check), and skip it
+  below a useful minimum instead of failing the build.

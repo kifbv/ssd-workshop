@@ -93,6 +93,8 @@ export interface FakeBuild {
   specVersion?: number;
   /** Ticket 3.10: when the launcher started its task (the facilitator's Retry reads it). */
   launchedAt?: string;
+  /** Ticket 3.38: errors the builder's last page check still found. */
+  pageErrors?: number;
 }
 
 export interface FakeSpec {
@@ -478,6 +480,7 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
         ...(b.queueKey === undefined ? {} : { queueKey: b.queueKey }),
         kind: b.kind === "change" ? "change" : "first",
         ...(b.kind === "change" && b.changeNumber !== undefined ? { changeNumber: b.changeNumber } : {}),
+        ...(b.pageErrors === undefined ? {} : { pageErrors: b.pageErrors }),
       }
     );
   }
