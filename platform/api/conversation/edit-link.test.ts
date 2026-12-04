@@ -1,5 +1,6 @@
 // Ticket 3.26: the builder's edit link in `GET /api/build`, and "New edit link" (`POST /api/build/edit-link`), written
 // before the code. Criteria 3, 4 and 6 (the build routes' part).
+import { NO_COST_METER } from "../app-cost/meter.js";
 import { describe, expect, it } from "vitest";
 import { handleAppDataRequest } from "../app-data/data.js";
 import { FakeAppDataStore } from "../app-data/fakes.js";
@@ -68,7 +69,7 @@ async function putWith(table: FakeConversationTable, secret: string): Promise<nu
       headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
       body: '"hi"',
     },
-    { store: apps, tokens: table.appTokens, now: () => NOW, log: () => undefined, pause: async () => {} },
+    { store: apps, tokens: table.appTokens, now: () => NOW, log: () => undefined, pause: async () => {}, meter: NO_COST_METER },
   );
   return answer.statusCode;
 }

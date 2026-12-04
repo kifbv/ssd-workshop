@@ -1,6 +1,7 @@
 // Ticket 2.4: the data API's rules, on the in-memory store (criteria 1 to 4; 5 is browser.test.ts,
 // 6 is handlers/app-data.test.ts). Ticket 3.17 raised the limits: 10 MB per app, 350 KB per value,
 // 500 keys, 50 MB written per app and UTC day (its criteria 1 to 4 are marked "3.17").
+import { dataWriteCost } from "../app-cost/meter.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HttpRequest, HttpResponse } from "../http.js";
 import { FakeAppDataStore } from "./fakes.js";
@@ -44,6 +45,8 @@ function setup(live: string[] = [NICK]) {
   const logs: AppDataLogEntry[] = [];
   const clock = { now: NOW };
   let pauses = 0;
+  // Ticket 3.33: what each write added to the app's running-cost figure.
+  const meterAdds: { nickname: string; usd: number }[] = [];
   const call = (request: HttpRequest): Promise<HttpResponse> =>
     handleAppDataRequest(request, {
       store,
@@ -53,8 +56,9 @@ function setup(live: string[] = [NICK]) {
       pause: async () => {
         pauses += 1;
       },
+      meter: { add: async (nickname, usd) => void meterAdds.push({ nickname, usd }) },
     });
-  return { store, logs, call, clock, pauses: () => pauses };
+  return { store, logs, call, clock, pauses: () => pauses, meterAdds };
 }
 
 const route = (method: string) => `${method} /api/apps/{nickname}/data/{key}`;
@@ -1007,5 +1011,20 @@ describe("ticket 3.26: the app's edit link", () => {
     await call({ ...request("GET", "score", { token: SECRET }), queryStringParameters: { whoami: "1" } });
     const text = JSON.stringify(logs);
     for (const secret of [SECRET, hashAppToken(SECRET), GRACE_SECRET, hashAppToken(GRACE_SECRET)]) expect(text).not.toContain(secret);
+  });
+});
+
+describe("ticket 3.33: data writes on the app's running-cost figure", () => {
+  it("WHEN a value is saved or removed THEN its billed write units are added to the app's figure; reads and refused writes add nothing", async () => {
+    const { call, meterAdds } = setup();
+    expect((await call(put("notes", valueOfBytes(1500)))).statusCode).toBe(204);
+    // 1.5 KB value plus its overhead (2 KB) and the totals item (1 KB): 3 write units.
+    expect(meterAdds).toEqual([{ nickname: NICK, usd: dataWriteCost(3 * 1024) }]);
+    expect((await call(request("GET", "notes"))).statusCode).toBe(200);
+    expect((await call(put("bad key!", 1))).statusCode).toBe(400);
+    expect((await call(put("notes", 1, { token: null }))).statusCode).toBe(401);
+    expect(meterAdds).toHaveLength(1);
+    expect((await call(request("DELETE", "notes"))).statusCode).toBe(204);
+    expect(meterAdds).toHaveLength(2);
   });
 });

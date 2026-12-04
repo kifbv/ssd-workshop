@@ -140,6 +140,8 @@ export class FakeBuildTable implements LaunchRecords {
       aiBudgetUsd: 5,
       changeRequestsPerPerson: 5,
       buildsAtOnce: this.buildsAtOnce,
+      appDailyCapUsd: 1,
+      allAppsDailyCapUsd: 15,
       stopped: this.stopped,
       appAiEnabled: false,
       appServersEnabled: false,

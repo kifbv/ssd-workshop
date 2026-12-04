@@ -8,10 +8,12 @@ export class FakeFacilitatorTable extends FakeConversationTable implements Facil
   readonly retryRequests = new Map<string, string>();
   /** Calls to `roster` (the list reads everything in a few queries, never per row beyond the flagged message). */
   rosterCalls = 0;
+  /** Ticket 3.33: the apps' running-cost figures the index would list. */
+  appCosts: Roster["appCosts"] = [];
 
   async roster(): Promise<Roster> {
     this.rosterCalls += 1;
-    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries: new Set(this.retryRequests.keys()) };
+    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries: new Set(this.retryRequests.keys()), appCosts: [...this.appCosts] };
     for (const p of this.profiles.values()) {
       roster.profiles.push({
         participantId: p.id,

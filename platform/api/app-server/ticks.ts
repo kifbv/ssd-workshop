@@ -7,13 +7,16 @@
  * At most as often as the cap allows (criterion 3): only `dueSchedules` of the stored, checked schedules run (at most 3
  * per app, every 15 minutes at most), and each app's slot is claimed first with one conditional write (`lastSlot` only
  * moves forward), so a tick delivered twice, a late tick or two ticks at once never run a slot twice. A tick older than
- * one slot is dropped. Ticket 3.33's cap plugs in as `gate`.
+ * one slot is dropped. Ticket 3.33's running-cost cap is `gate`: after the slot is claimed, each due run reserves its worst
+ * case (SCHEDULED_RUN_USD, never settled: an `Event` call has no measured time) and is skipped when a cap is reached;
+ * a run Lambda did not start gives its reservation back.
  *
  * Logs: counts and an outcome only.
  */
 import { errorName } from "../sign-in/code-request.js";
 import { dueSchedules, SCHEDULE_TICK_MINUTES, slotOf, type Schedule } from "./limits.js";
-import { scheduledRequest, type AppServerInvoker, type RunGate } from "./router.js";
+import { SCHEDULED_RUN_USD, type RunGate } from "../app-cost/meter.js";
+import { scheduledRequest, type AppServerInvoker } from "./router.js";
 import { appServerName } from "./limits.js";
 
 /** An app with server code as the tick sees it. */
@@ -35,6 +38,8 @@ export interface TickLogEntry {
   apps?: number;
   started?: number;
   skipped?: number;
+  /** Ticket 3.33: due runs skipped because the app's or all apps' running-cost cap is reached. */
+  capped?: number;
   error?: string;
 }
 
@@ -83,28 +88,35 @@ export async function processTick(body: string | undefined, deps: TickDeps): Pro
   const slot = slotOf(time + 30_000); // a tick sent a little before the quarter hour still counts for it
   let started = 0;
   let skipped = 0;
+  let capped = 0;
   try {
     const apps = await deps.registry.withSchedules();
     for (const app of apps) {
       const due = dueSchedules(app.schedules, slot);
       if (due.length === 0) continue;
-      if (!(await deps.gate.allows(app.nickname))) {
-        skipped += due.length;
-        continue;
-      }
       if (!(await deps.registry.claimSlot(app.nickname, slot))) {
         skipped += due.length;
         continue;
       }
       for (const schedule of due) {
+        // Ticket 3.33: each run's worst case is counted before it starts; at a cap nothing starts and nothing is added.
+        const reserved = await deps.gate.reserve(app.nickname, SCHEDULED_RUN_USD);
+        if (!reserved.ok) {
+          capped += 1;
+          continue;
+        }
         const result = await deps.invoker.start(appServerName(app.nickname), scheduledRequest(schedule.name));
         if (result.kind === "ok") started += 1;
-        else skipped += 1;
+        else {
+          skipped += 1;
+          // Not started by Lambda (no function, throttled, failed to queue): nothing runs, the reservation goes back.
+          await deps.gate.settle(app.nickname, reserved, 0);
+        }
       }
     }
-    deps.log({ event: "app-schedules", outcome: "ran", apps: apps.length, started, skipped });
+    deps.log({ event: "app-schedules", outcome: "ran", apps: apps.length, started, skipped, capped });
   } catch (error) {
     // Nothing to retry: the next tick comes within 15 minutes, and a slot already claimed never runs twice.
-    deps.log({ event: "app-schedules", outcome: "error", started, skipped, error: errorName(error) });
+    deps.log({ event: "app-schedules", outcome: "error", started, skipped, capped, error: errorName(error) });
   }
 }

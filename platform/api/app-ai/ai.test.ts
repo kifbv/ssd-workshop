@@ -23,7 +23,8 @@ import {
   type AppAiLogEntry,
   type ModelAnswer,
 } from "./ai.js";
-import { ALL_APPS_AI_DAILY_BUDGET_USD, APP_AI_DAILY_BUDGET_USD, modelCost, modelReservation, transcribeCost, WRITER_AI_DAILY_BUDGET_USD } from "./budget.js";
+import { DEFAULT_SETTINGS } from "../workshop/settings.js";
+import { modelCost, modelReservation, transcribeCost, WRITER_AI_DAILY_BUDGET_USD } from "./budget.js";
 import { FakeAppAiModel, FakeAppAiStore, FakeMediaReader, FakeTranscriber } from "./fakes.js";
 import { MAX_ANSWER_CHARACTERS, MAX_ASK_PHOTOS, MAX_PROMPT_CHARACTERS, MAX_VALUE_CHARACTERS } from "./tasks.js";
 
@@ -340,10 +341,10 @@ describe("criterion 4: only what was asked, each cut to 200 characters; unusable
   });
 });
 
-describe("criterion 5: the app's $1 and the workshop's $10 per UTC day", () => {
-  it("are $1 per app and $10 for all apps", () => {
-    expect(APP_AI_DAILY_BUDGET_USD).toBe(1);
-    expect(ALL_APPS_AI_DAILY_BUDGET_USD).toBe(10);
+describe("criterion 5 (ticket 3.33: the running-cost caps): the app's $1 and all apps' $15 per UTC day", () => {
+  it("are $1 per app and $15 for all apps by default (admin settings)", () => {
+    expect(DEFAULT_SETTINGS.appDailyCapUsd).toBe(1);
+    expect(DEFAULT_SETTINGS.allAppsDailyCapUsd).toBe(15);
   });
 
   it("WHEN the app's $1 for today is spent THEN every task answers 429 with the app's message and makes no Bedrock or Transcribe call", async () => {
@@ -359,9 +360,9 @@ describe("criterion 5: the app's $1 and the workshop's $10 per UTC day", () => {
     expect(media.reads).toEqual([]);
   });
 
-  it("WHEN the workshop's $10 for today is spent THEN 429 with the workshop's message and no Bedrock call", async () => {
+  it("WHEN all apps' $15 for today is spent THEN 429 with the workshop's message and no Bedrock call", async () => {
     const { call, store, model } = setup();
-    store.all = { day: TODAY, usd: 10.01 };
+    store.all = { day: TODAY, usd: 15.01 };
     for (const body of [TAG, READ, SORT]) {
       const answer = await call(post(body));
       expect(answer.statusCode).toBe(429);
@@ -419,10 +420,12 @@ describe("criterion 5: the app's $1 and the workshop's $10 per UTC day", () => {
   it("WHEN a counter changes day between the read and the reservation THEN it reads again; after 4 lost races, 409", async () => {
     const { call, store, model } = setup();
     let moves = 0;
-    // Each time, another call has just moved the all-apps counter to or from today (a day turning, a reset).
+    // Each time, another call has just moved the writer's counter to or from today (a day turning, a reset). Ticket 3.33:
+    // the app's and all apps' figures are one item per day, so they never turn day.
     store.beforeReserve = () => {
       moves += 1;
-      store.all = store.all.day === TODAY ? { day: "2026-11-26", usd: 0 } : { day: TODAY, usd: 0.001 };
+      const writer = store.writers.get("bob");
+      store.writers.set("bob", writer?.day === TODAY ? { day: "2026-11-26", usd: 0 } : { day: TODAY, usd: 0.001 });
     };
     const answer = await call(post(SORT));
     expect(answer.statusCode).toBe(409);
@@ -959,7 +962,7 @@ describe("ticket 3.30: ask, the general AI helper (a free prompt, up to 3 photos
     t.store.settings = { ...t.store.settings, appAiEnabled: true, stopped: true };
     expect((await t.call(post(ASK))).statusCode).toBe(503);
     t.store.settings = { ...t.store.settings, stopped: false };
-    t.store.apps.set(NICK.toLowerCase(), { day: TODAY, usd: APP_AI_DAILY_BUDGET_USD });
+    t.store.apps.set(NICK.toLowerCase(), { day: TODAY, usd: DEFAULT_SETTINGS.appDailyCapUsd });
     let answer = await t.call(post(ASK));
     expect([answer.statusCode, message(answer)]).toEqual([429, APP_AI_TEXTS.appBudget]);
     t.store.apps.clear();
@@ -967,7 +970,7 @@ describe("ticket 3.30: ask, the general AI helper (a free prompt, up to 3 photos
     answer = await t.call(post(ASK));
     expect([answer.statusCode, message(answer)]).toEqual([429, APP_AI_TEXTS.writerBudget]);
     t.store.writers.clear();
-    t.store.all = { day: TODAY, usd: ALL_APPS_AI_DAILY_BUDGET_USD };
+    t.store.all = { day: TODAY, usd: DEFAULT_SETTINGS.allAppsDailyCapUsd };
     answer = await t.call(post(ASK));
     expect([answer.statusCode, message(answer)]).toEqual([429, APP_AI_TEXTS.workshopBudget]);
     expect(t.model.calls).toEqual([]);

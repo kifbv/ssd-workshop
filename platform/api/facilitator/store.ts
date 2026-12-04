@@ -17,7 +17,7 @@ import {
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
 import { DynamoFlagDecisions } from "../flags/flags.js";
-import { BUILD_ID_PATTERN, BUILD_RETRIES_PK, buildKey, conversationKey, nicknameKey, participantKey, retryRequestKey, type ItemKey } from "../keys.js";
+import { APP_COST_PREFIX, APP_COST_TOTAL_PK, BUILD_ID_PATTERN, BUILD_RETRIES_PK, buildKey, conversationKey, nicknameKey, participantKey, retryRequestKey, type ItemKey } from "../keys.js";
 import { BY_TYPE_INDEX_KEY, BY_TYPE_INDEX_NAME } from "../settings.js";
 import type { BuildStatus } from "../types.js";
 import { limitsFromItem } from "../workshop/settings.js";
@@ -45,6 +45,8 @@ export const ROSTER_PROJECTIONS = {
   conversation: ["pk", "buildId", "state", "pendingId"],
   usage: ["participantId", "costUsd"],
   build: ["buildId", "participantId", "status", "launchedAt", "kind", "changeNumber"],
+  // Ticket 3.33: the apps' running-cost figures (one item per app and day, and all apps'), read from their keys.
+  "app-cost": ["pk", "sk", "costUsd"],
 } as const;
 
 export class DynamoFacilitatorStore extends DynamoFlagDecisions implements FacilitatorStore {
@@ -102,14 +104,23 @@ export class DynamoFacilitatorStore extends DynamoFlagDecisions implements Facil
   }
 
   async roster(): Promise<Roster> {
-    const [profiles, conversations, usage, builds, retries] = await Promise.all([
+    const [profiles, conversations, usage, builds, retries, costs] = await Promise.all([
       this.byType("participant"),
       this.byType("conversation"),
       this.byType("usage"),
       this.byType("build"),
       this.retryRequests(),
+      this.byType("app-cost"),
     ]);
-    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries };
+    const roster: Roster = { profiles: [], conversations: new Map(), spend: new Map(), builds: new Map(), retries, appCosts: [] };
+    for (const item of costs) {
+      const pk = item.pk?.S;
+      const day = item.sk?.S?.startsWith("DAY#") === true ? item.sk.S.slice(4) : undefined;
+      const usd = Number(item.costUsd?.N);
+      if (pk === undefined || day === undefined || !Number.isFinite(usd)) continue;
+      if (pk === APP_COST_TOTAL_PK) roster.appCosts.push({ nickname: null, day, usd });
+      else if (pk.startsWith(APP_COST_PREFIX)) roster.appCosts.push({ nickname: pk.slice(APP_COST_PREFIX.length), day, usd });
+    }
     for (const item of profiles) {
       const participantId = item.id?.S;
       if (participantId === undefined) continue;

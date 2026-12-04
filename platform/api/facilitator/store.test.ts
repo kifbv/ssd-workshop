@@ -86,6 +86,15 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
           return { Items: [{ participantId: { S: "p-1" }, costUsd: { N: "0.5" } }, { participantId: { S: "p-2" }, costUsd: { N: "oops" } }] };
         case "build":
           return { Items: [{ buildId: { S: BUILD }, participantId: { S: "p-1" }, status: { S: "building" }, launchedAt: { S: "t" }, kind: { S: "change" }, changeNumber: { N: "2" } }, { buildId: { S: "c" }, participantId: { S: "p-1" }, status: { S: "weird" } }] };
+        case "app-cost":
+          return {
+            Items: [
+              { pk: { S: "APPCOST#ada" }, sk: { S: "DAY#2026-12-04" }, costUsd: { N: "0.25" } },
+              { pk: { S: "APPCOST_TOTAL" }, sk: { S: "DAY#2026-12-04" }, costUsd: { N: "3.5" } },
+              { pk: { S: "APPCOST#bob" }, sk: { S: "DAY#2026-12-03" }, costUsd: { N: "oops" } },
+              { pk: { S: "OTHER#x" }, sk: { S: "DAY#2026-12-04" }, costUsd: { N: "1" } },
+            ],
+          };
         default:
           return {};
       }
@@ -99,6 +108,11 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
     expect([...roster.spend]).toEqual([["p-1", 0.5], ["p-2", 0]]);
     expect([...roster.builds]).toEqual([[BUILD, { participantId: "p-1", status: "building", launchedAt: "t", kind: "change", changeNumber: 2 }]]);
     expect([...roster.retries]).toEqual([BUILD]);
+    // Ticket 3.33: the apps' running-cost figures, by app and day (a broken amount or a foreign key left out).
+    expect(roster.appCosts).toEqual([
+      { nickname: "ada", day: "2026-12-04", usd: 0.25 },
+      { nickname: null, day: "2026-12-04", usd: 3.5 },
+    ]);
     expect(sent.every((c) => c.name === "QueryCommand")).toBe(true);
     for (const { input } of sent) {
       const query = input as unknown as QueryCommandInput & Named;
@@ -115,8 +129,8 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
         for (const name of attributeNames(query)) expect(FACILITATOR_INDEX_READ_ATTRIBUTES as readonly string[], name).toContain(name);
       }
     }
-    // Four types (the profiles over two pages) and the Retry requests.
-    expect(sent).toHaveLength(6);
+    // Five types (the profiles over two pages) and the Retry requests.
+    expect(sent).toHaveLength(7);
   });
 
   it("writes Pause, Add budget, Retry and both flag decisions with only the role's attribute names and limited return values", async () => {

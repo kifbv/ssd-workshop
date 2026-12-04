@@ -190,6 +190,29 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
     s.table.retryRequests.set("b-ada", NOW.toISOString());
     expect(must(rows(await s.call(list()))[0]).build).toEqual({ status: "failed", kind: "first", stuck: false, retryRequested: true });
   });
+
+  it("ticket 3.33: WHEN a facilitator lists participants THEN the answer has every app's running cost today (highest first), all apps' total and both caps; other days are left out", async () => {
+    const s = setup();
+    const today = NOW.toISOString().slice(0, 10);
+    s.table.appCosts = [
+      { nickname: "ada", day: today, usd: 0.1234567 },
+      { nickname: "bob", day: today, usd: 1.02 },
+      { nickname: "cyd", day: "2000-01-01", usd: 9 },
+      { nickname: null, day: today, usd: 1.1434567 },
+      { nickname: null, day: "2000-01-01", usd: 9 },
+    ];
+    const body = JSON.parse((await s.call(list(FACILITATOR, "green"))).body ?? "{}") as Record<string, unknown>;
+    expect(body["appCosts"]).toEqual({
+      day: today,
+      appCapUsd: 1,
+      allAppsCapUsd: 15,
+      totalUsd: 1.143457,
+      apps: [
+        { nickname: "bob", costUsd: 1.02, atCap: true },
+        { nickname: "ada", costUsd: 0.123457, atCap: false },
+      ],
+    });
+  });
 });
 
 describe("who may call the facilitator routes (ticket 3.10)", () => {

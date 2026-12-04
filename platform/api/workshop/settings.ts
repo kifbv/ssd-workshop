@@ -14,6 +14,13 @@ export interface WorkshopSettings {
   changeRequestsPerPerson: number;
   /** Builds running at once (ticket 3.4). */
   buildsAtOnce: number;
+  /**
+   * Ticket 3.33: US dollars one app may spend per UTC day on running costs (AI, server code, schedules, storage writes,
+   * sending; phase-3d answer 2: $1). At it, the app's server code, schedules and AI pause until midnight UTC.
+   */
+  appDailyCapUsd: number;
+  /** Ticket 3.33: US dollars all apps together may spend per UTC day on running costs (phase-3d answer 2: $15). */
+  allAppsDailyCapUsd: number;
   /** The admin's global Stop (ticket 3.5): AI calls and builds wait while it is on. */
   stopped: boolean;
   /**
@@ -35,7 +42,7 @@ export interface WorkshopSettings {
   appServersEnabled: boolean;
 }
 
-/** The three caps the admin changes with `PUT /api/admin/settings` (Stop has its own routes, ticket 3.5). */
+/** The caps the admin changes with `PUT /api/admin/settings` (Stop has its own routes, ticket 3.5). */
 export type WorkshopCaps = Omit<WorkshopSettings, "stopped" | "resumedAt" | "appAiEnabled" | "appServersEnabled">;
 
 /** Ticket 3.29: `changeRequestsPerPerson` with this value sets no limit by count (the dollar budget still applies). */
@@ -48,12 +55,15 @@ export function changeLimitReached(used: number, cap: number): boolean {
 
 /**
  * What every reader gets when the item, or one of its values, is missing: $10 (ticket 3.29, Franck's answer 2; was $5),
- * no limit on changes by count (ticket 3.29; was 5), 15 builds, Stop off, apps' AI off.
+ * no limit on changes by count (ticket 3.29; was 5), 15 builds, $1 per app and $15 for all apps a day (ticket 3.33), Stop
+ * off, apps' AI and server code off.
  */
 export const DEFAULT_SETTINGS: Readonly<WorkshopSettings> = Object.freeze({
   aiBudgetUsd: 10,
   changeRequestsPerPerson: NO_CHANGE_LIMIT,
   buildsAtOnce: 15,
+  appDailyCapUsd: 1,
+  allAppsDailyCapUsd: 15,
   stopped: false,
   appAiEnabled: false,
   appServersEnabled: false,
@@ -64,6 +74,9 @@ export const CAP_RANGES = {
   aiBudgetUsd: { min: 0, max: 50, whole: false },
   changeRequestsPerPerson: { min: 0, max: 20, whole: true },
   buildsAtOnce: { min: 1, max: 30, whole: true },
+  // Ticket 3.33 (please veto): up to $5 per app and $50 for all apps a day; 0 pauses every app's running costs.
+  appDailyCapUsd: { min: 0, max: 5, whole: false },
+  allAppsDailyCapUsd: { min: 0, max: 50, whole: false },
 } as const satisfies Record<keyof WorkshopCaps, { min: number; max: number; whole: boolean }>;
 
 export const CAP_NAMES = Object.keys(CAP_RANGES) as (keyof WorkshopCaps)[];
@@ -79,7 +92,7 @@ function inRange(name: keyof WorkshopCaps, value: unknown): value is number {
 export const toCents = (dollars: number): number => Math.round(dollars * 100) / 100;
 
 /**
- * The caps from a request body: all three present and in range, or the names of the ones that are not (missing, not a
+ * The caps from a request body: all present and in range, or the names of the ones that are not (missing, not a
  * number, a fraction where a whole number is needed, or out of range). Other fields are ignored. The budget is kept to
  * whole cents.
  */
@@ -92,6 +105,8 @@ export function parseCaps(body: Record<string, unknown>): { ok: true; caps: Work
       aiBudgetUsd: toCents(body["aiBudgetUsd"] as number),
       changeRequestsPerPerson: body["changeRequestsPerPerson"] as number,
       buildsAtOnce: body["buildsAtOnce"] as number,
+      appDailyCapUsd: toCents(body["appDailyCapUsd"] as number),
+      allAppsDailyCapUsd: toCents(body["allAppsDailyCapUsd"] as number),
     },
   };
 }
@@ -113,6 +128,8 @@ export function settingsFromItem(item: Record<string, AttributeValue> | undefine
     aiBudgetUsd: cap("aiBudgetUsd"),
     changeRequestsPerPerson: cap("changeRequestsPerPerson"),
     buildsAtOnce: cap("buildsAtOnce"),
+    appDailyCapUsd: cap("appDailyCapUsd"),
+    allAppsDailyCapUsd: cap("allAppsDailyCapUsd"),
     stopped: item?.["stopped"]?.BOOL === true,
     appAiEnabled: item?.["appAiEnabled"]?.BOOL === true,
     appServersEnabled: item?.["appServersEnabled"]?.BOOL === true,

@@ -9,7 +9,8 @@
 // 2. the admin's switch "Apps may use AI" is on and the global Stop is off (503 "AI is switched off for apps right now");
 // 3. the request is one of the tasks with only its fields, within the limits, and a photo or recording address is under
 //    `/app-media/<this nickname>/` (400);
-// 4. neither the app's $1, nor the writer's $1 across all apps (try 2), nor all apps' $10 for the UTC day is spent (429),
+// 4. neither the app's running-cost cap ($1, ticket 3.33), nor the writer's $1 across all apps (try 2), nor all apps'
+//    running-cost cap ($15) for the UTC day is reached (429),
 //    the file exists and is a photo (at most 3.75 MB, Bedrock's limit; each of an `ask`'s photos, read in parallel) or a
 //    recording of at most 5 minutes counted from its packets (400);
 // 5. the most the call can cost is reserved against the three budgets in one transaction (./budget.ts, ./store.ts), then
@@ -44,6 +45,7 @@ import { checkNickname } from "../participant/participant.js";
 import { errorName } from "../sign-in/code-request.js";
 import type { WorkshopSettings } from "../workshop/settings.js";
 import { APP_AI_TEXTS, APP_EDIT_LINK_TEXTS } from "../workshop/texts.js";
+import { capsOf, type AppCostCaps } from "../app-cost/meter.js";
 import { BEDROCK_MAX_IMAGE_BYTES, MAX_TRANSCRIBE_SECONDS, modelCost, modelReservation, spentBudget, transcribeCost, utcDay, type AiSpend, type SpentBudget } from "./budget.js";
 import {
   askAnswer,
@@ -122,16 +124,16 @@ export interface AppAiStore {
   /** True once the deployer has marked the app live. */
   isLive(nickname: string): Promise<boolean>;
   getSettings(): Promise<WorkshopSettings>;
-  /** The app's counter, the writer's counter and the all-apps counter (consistent reads). */
-  getSpend(nickname: string, writer: string): Promise<AiSpend>;
+  /** The app's running-cost figure for `today` (ticket 3.33), the writer's counter and all apps' figure (consistent reads). */
+  getSpend(nickname: string, writer: string, today: string): Promise<AiSpend>;
   /**
-   * In one transaction, adds `costUsd` to the app's, the writer's and the all-apps counter: a counter read as today's only
-   * while it still counts today and is under its budget, one read as an earlier day's (or absent) set to `today` and
-   * the cost only while it still counts an earlier day. `conflict`: a condition failed (a budget filled, or a day
-   * turned): read again.
+   * In one transaction, adds `costUsd` to the app's and all apps' running-cost figures for `today`, each only while it is
+   * under its cap (ticket 3.33), and to the writer's counter: read as today's only while it still counts today and is
+   * under its budget, read as an earlier day's (or absent) set to `today` and the cost only while it still counts an
+   * earlier day. `conflict`: a condition failed (a cap or budget filled, or a day turned): read again.
    */
-  reserve(nickname: string, writer: string, spend: AiSpend, today: string, costUsd: number): Promise<"reserved" | "conflict">;
-  /** Adds `deltaUsd` (negative to give back) to the three counters, each only while it still counts `today`. */
+  reserve(nickname: string, writer: string, spend: AiSpend, today: string, costUsd: number, caps: AppCostCaps): Promise<"reserved" | "conflict">;
+  /** Adds `deltaUsd` (negative to give back) to the day's figures and the writer's counter (only while it still counts `today`). */
   settle(nickname: string, writer: string, today: string, deltaUsd: number): Promise<void>;
 }
 
@@ -254,6 +256,8 @@ interface Caller {
   nickname: string;
   writer: string;
   startedAt: number;
+  /** Ticket 3.33: the running-cost caps, from the settings this request read. */
+  caps: AppCostCaps;
 }
 
 const timeLeft = (deps: AppAiDeps, caller: Caller): number => caller.startedAt + REQUEST_DEADLINE_MS - deps.now().getTime();
@@ -301,10 +305,10 @@ async function reserve(deps: AppAiDeps, caller: Caller, cost: number, seen: Seen
   for (let attempt = 0; attempt < RESERVE_ATTEMPTS; attempt += 1) {
     if (attempt > 0) await deps.pause();
     const today = utcDay(deps.now());
-    const spend = await deps.store.getSpend(caller.nickname, caller.writer);
-    const spent = spentBudget(spend, today);
+    const spend = await deps.store.getSpend(caller.nickname, caller.writer, today);
+    const spent = spentBudget(spend, today, caller.caps);
     if (spent !== undefined) return { answer: spentAnswer(spent) };
-    if ((await deps.store.reserve(caller.nickname, caller.writer, spend, today, cost)) === "reserved") {
+    if ((await deps.store.reserve(caller.nickname, caller.writer, spend, today, cost, caller.caps)) === "reserved") {
       seen.costUsd += cost;
       return { today };
     }
@@ -314,7 +318,8 @@ async function reserve(deps: AppAiDeps, caller: Caller, cost: number, seen: Seen
 
 /** A budget already spent (429) before any file is read; undefined when all three have room. */
 async function budgetSpent(deps: AppAiDeps, caller: Caller): Promise<Answer | undefined> {
-  const spent = spentBudget(await deps.store.getSpend(caller.nickname, caller.writer), utcDay(deps.now()));
+  const today = utcDay(deps.now());
+  const spent = spentBudget(await deps.store.getSpend(caller.nickname, caller.writer, today), today, caller.caps);
   return spent === undefined ? undefined : spentAnswer(spent);
 }
 
@@ -466,8 +471,8 @@ async function route(request: HttpRequest, method: AppAiMethod | "other", deps: 
   // The writer's nickname keys its own day counter: one that is not a nickname (it cannot be, by 3.24) is refused.
   if (!write.ok || checkNickname(write.writer) === "rules") return refuse(401, "unauthorized", APP_EDIT_LINK_TEXTS.viewOnly);
   seen.writer = write.writer;
-  const caller: Caller = { nickname, writer: write.writer, startedAt };
   const settings = await deps.store.getSettings();
+  const caller: Caller = { nickname, writer: write.writer, startedAt, caps: capsOf(settings) };
   if (!settings.appAiEnabled || settings.stopped) return refuse(503, "switched-off", APP_AI_TEXTS.switchedOff);
   const parsed = parseAppAiRequest(readBody(request), nickname);
   if (!parsed.ok) {

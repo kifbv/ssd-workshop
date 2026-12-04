@@ -1,21 +1,21 @@
-// The AI tasks' budgets (ticket 3.21, question 7): each UTC day, at most $1 of AI per app, $1 per signed-in writer
-// across all apps (try 2, decided by Franck 2026-11-27: WRITER_AI_DAILY_BUDGET_USD) and $10 for all apps together, kept apart from every participant's own $5 (ticket 3.3). Pure: what a call may cost at most (reserved
+// The AI tasks' budgets (ticket 3.21, question 7): each UTC day, at most $1 of AI per signed-in writer across all apps
+// (try 2, decided by Franck 2026-11-27: WRITER_AI_DAILY_BUDGET_USD), kept apart from every participant's own budget
+// (ticket 3.3). Ticket 3.33: the app's and all apps' AI budgets ($1 and $10) became the running-cost caps ($1 per app
+// and $15 for all apps a day, admin settings): an AI call counts on the app's running-cost figure and all apps' figure
+// (../app-cost/), beside the writer's own AI counter. Pure: what a call may cost at most (reserved
 // before it runs, so parallel calls cannot pass a budget by more than one call), what it did cost (tokens x Haiku 4.5's
 // EU price, or Amazon Transcribe's $0.024 a minute), and whether a budget is spent. The table side is ./store.ts.
+import { utcDay, type AppCostCaps } from "../app-cost/meter.js";
 import { MAX_RECORDING_SECONDS, RECORDING_MARGIN_SECONDS } from "../app-media/media.js";
 import { MODELS, TRANSCRIBE_MINIMUM_SECONDS, TRANSCRIBE_PRICE_PER_MINUTE } from "../settings.js";
 import { requestTextBytes, type ModelRequest } from "./tasks.js";
 
-/** What one app may spend on AI tasks per UTC day (question 7: doubled to $1). */
-export const APP_AI_DAILY_BUDGET_USD = 1;
 /**
  * What one signed-in writer (the nickname stored with the app write token) may spend on AI tasks per UTC day, across
  * every app (ticket 3.21 try 2; decided by Franck 2026-11-27 04:15 UTC, ADDED to question 7's answer in docs/decisions.md). Without it,
  * one participant holding tokens for ten apps could use the whole $10 alone.
  */
 export const WRITER_AI_DAILY_BUDGET_USD = 1;
-/** What all apps together may spend on AI tasks per UTC day (question 7: doubled to $10). */
-export const ALL_APPS_AI_DAILY_BUDGET_USD = 10;
 /** The model's answer is at most this many tokens (a tool call with up to 12 values of 200 characters fits; an `ask` answer of about 700 words, ticket 3.30). */
 export const MAX_OUTPUT_TOKENS = 1024;
 /**
@@ -65,7 +65,7 @@ export interface DaySpend {
   usd: number;
 }
 
-/** The app's counter, the writer's counter and the all-apps counter, as read. */
+/** The app's running-cost figure (ticket 3.33), the writer's AI counter and all apps' running-cost figure, as read. */
 export interface AiSpend {
   app: DaySpend;
   writer: DaySpend;
@@ -74,7 +74,7 @@ export interface AiSpend {
 
 export type SpentBudget = "app-budget" | "writer-budget" | "workshop-budget";
 
-export const utcDay = (time: Date): string => time.toISOString().slice(0, 10);
+export { utcDay };
 
 /** Spent today: the counter's dollars when it counts today, else 0; a broken counter reads as the whole budget (closed). */
 export function spentToday(spend: DaySpend, today: string, budget: number): number {
@@ -82,10 +82,13 @@ export function spentToday(spend: DaySpend, today: string, budget: number): numb
   return Number.isFinite(spend.usd) && spend.usd >= 0 ? spend.usd : budget;
 }
 
-/** Which budget is spent (the app's, then the writer's, then all apps'), or undefined when all have room. At or over a budget, no AI call runs. */
-export function spentBudget(spend: AiSpend, today: string): SpentBudget | undefined {
-  if (spentToday(spend.app, today, APP_AI_DAILY_BUDGET_USD) >= APP_AI_DAILY_BUDGET_USD) return "app-budget";
+/**
+ * Which budget is spent (the app's running-cost cap, then the writer's AI budget, then all apps' running-cost cap), or
+ * undefined when all have room. At or over one, no AI call runs (a cap of 0 stops every call).
+ */
+export function spentBudget(spend: AiSpend, today: string, caps: AppCostCaps): SpentBudget | undefined {
+  if (spentToday(spend.app, today, caps.appUsd) >= caps.appUsd) return "app-budget";
   if (spentToday(spend.writer, today, WRITER_AI_DAILY_BUDGET_USD) >= WRITER_AI_DAILY_BUDGET_USD) return "writer-budget";
-  if (spentToday(spend.all, today, ALL_APPS_AI_DAILY_BUDGET_USD) >= ALL_APPS_AI_DAILY_BUDGET_USD) return "workshop-budget";
+  if (spentToday(spend.all, today, caps.allAppsUsd) >= caps.allAppsUsd) return "workshop-budget";
   return undefined;
 }

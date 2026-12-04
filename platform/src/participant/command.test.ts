@@ -1,5 +1,6 @@
 // Ticket 2.13: `npm run participant -- reset <nickname> [--yes]` against the in-memory table the API's tests use, the
 // in-memory app data store and the in-memory GitHub. Test names start with the criterion they prove (AC1 to AC5).
+import { NO_COST_METER } from "../../api/app-cost/meter.js";
 import { describe, expect, it } from "vitest";
 import { FakeAppDataStore } from "../../api/app-data/fakes.js";
 import { handleAppDataRequest } from "../../api/app-data/data.js";
@@ -487,7 +488,7 @@ describe("ticket 3.26: reset deletes the app's edit secret", () => {
           headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
           body: '"hello"',
         },
-        { store: s.apps, tokens: s.store.tokens, now: () => NOW, log: () => undefined, pause: async () => {} },
+        { store: s.apps, tokens: s.store.tokens, now: () => NOW, log: () => undefined, pause: async () => {}, meter: NO_COST_METER },
       );
     expect((await put("ada", ADA_EDIT_SECRET)).statusCode).toBe(204);
     await expect(s.run("reset", "Ada", "--yes")).resolves.toBe(0);
@@ -527,7 +528,7 @@ describe("ticket 3.18 criterion 8: reset and the app's photos and recordings", (
         headers: { authorization: `Bearer ${token}` },
         ...(body === undefined ? {} : { body: body.toString("base64"), isBase64Encoded: true }),
       },
-      { store: s.media, bucket: s.bucket, tokens: s.media.tokens, now: () => NOW, log: () => undefined, pause: async () => {} },
+      { store: s.media, bucket: s.bucket, tokens: s.media.tokens, now: () => NOW, log: () => undefined, pause: async () => {}, meter: NO_COST_METER },
     );
 
   it("WHEN reset runs without --yes THEN it counts the app's photos and recordings and deletes none, and CloudFront is not asked", async () => {

@@ -301,6 +301,9 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
   "aiBudgetUsd",
   "changeRequestsPerPerson",
   "buildsAtOnce",
+  // Ticket 3.33: the apps' daily running-cost caps.
+  "appDailyCapUsd",
+  "allAppsDailyCapUsd",
   "updatedAt",
   "stopped",
   "stoppedAt",
@@ -319,7 +322,7 @@ export const SETTINGS_UPDATE_ATTRIBUTES = [
  * launcher's queued time limit, `resumedAt`). `readSettings` in platform/api/workshop/store.ts projects exactly these
  * (tested).
  */
-export const SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"] as const;
+export const SETTINGS_READ_ATTRIBUTES = ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"] as const;
 
 /**
  * Ticket 3.10: Lambda function, role and log group of the facilitator routes (`/api/facilitator/...`: the dashboard's
@@ -339,7 +342,7 @@ export const BY_TYPE_INDEX_NAME = `${PREFIX}-by-type`;
 /** Ticket 3.10: the partition key of BY_TYPE_INDEX_NAME (same value as the item's `type`, on the four listed kinds only). */
 export const BY_TYPE_INDEX_KEY = "listType";
 /** Ticket 3.10: the item types the facilitator role may query in BY_TYPE_INDEX_NAME. */
-export const FACILITATOR_INDEX_TYPES = ["participant", "conversation", "usage", "build"] as const;
+export const FACILITATOR_INDEX_TYPES = ["participant", "conversation", "usage", "build", "app-cost"] as const;
 /**
  * Ticket 3.10: the non-key attributes BY_TYPE_INDEX_NAME projects (INCLUDE): what one dashboard row needs from a profile
  * (`id`, `nickname`, `role`, `group`, `step`, `stepSince`, `createdAt`, `paused`, `extraBudget`, `changeRequestsUsed`),
@@ -489,11 +492,10 @@ export const APP_AI_ROLE_ARN_WITHOUT_PATH = `arn:aws:iam::${ACCOUNT}:role/${APP_
 export const APP_AI_WRITE_ATTRIBUTES = ["pk", "sk", "type", "day", "costUsd", "updatedAt"] as const;
 export const APP_AI_READ_ATTRIBUTES = ["pk", "sk", "day", "costUsd"] as const;
 /**
- * The three counters' partitions: per app, per signed-in writer (try 2) and for all apps. `APPAI#*` matches neither
- * `APPAI_WRITER#...` nor `APPAI_TOTAL` (the character after `APPAI` is `_`), `APPAI_WRITER#*` not `APPAI_TOTAL`, and `APP#*`
- * none of them.
+ * The writer's AI counter's partition (try 2). Ticket 3.33: 3.21's per-app (`APPAI#*`) and all-apps (`APPAI_TOTAL`)
+ * counters became the running-cost figures (APP_COST_LEADING_KEYS). `APP#*` does not match it.
  */
-export const APP_AI_LEADING_KEYS = ["APPAI#*", "APPAI_WRITER#*", "APPAI_TOTAL"] as const;
+export const APP_AI_LEADING_KEYS = ["APPAI_WRITER#*"] as const;
 /** The model of the AI tasks (question 7); must equal platform/api/settings.ts MODELS.appAi.modelId. */
 export const APP_AI_MODEL_ID = "eu.anthropic.claude-haiku-4-5-20251001-v1:0";
 /** The foundation model behind APP_AI_MODEL_ID (the EU profile routes to it in several EU regions). */
@@ -1028,3 +1030,23 @@ export const ALERT_EMAIL_PARAMETER_VERSION = 1;
 /** Email subscribers take only DAILY or WEEKLY (IMMEDIATE needs an SNS topic, whose email subscriptions the deploy rights deny). */
 export const COST_ANOMALY_FREQUENCY = "DAILY";
 export const COST_ANOMALY_THRESHOLD_USD = 10;
+
+/**
+ * Ticket 3.33: the apps' running-cost figures, one item per app and UTC day (`APPCOST#<nickname>` / `DAY#<day>`) and one
+ * for all apps (`APPCOST_TOTAL` / `DAY#<day>`), listed on the by-type index (`listType` "app-cost", FACILITATOR_INDEX_TYPES).
+ * `APPCOST#*` never matches `APPCOST_TOTAL` (the character after `APPCOST` is `_`), and no other role's pattern
+ * (`APP#*`, `APPDATA#*`, `APPMEDIA#*`, `APPAI_WRITER#*`, ...) matches either (synth test).
+ */
+export const APP_COST_LEADING_KEYS = ["APPCOST#*", "APPCOST_TOTAL"] as const;
+/** What the figures' writers may name (UpdateItem only, also in transactions): platform/api/app-cost/store.ts `costUpdate`. */
+export const APP_COST_WRITE_ATTRIBUTES = ["pk", "sk", "type", "listType", "day", "expiresAt", "updatedAt", "costUsd"] as const;
+/** What the AI tasks read of a figure (projected GetItem) before reserving. */
+export const APP_COST_READ_ATTRIBUTES = ["pk", "sk", "costUsd"] as const;
+/** The only functions whose roles may write the figures: AI tasks, the server router, the schedule tick, data and media. */
+export const APP_COST_WRITER_FUNCTIONS = [
+  APP_AI_FUNCTION_NAME,
+  APP_SERVERS_ROUTER_FUNCTION_NAME,
+  APP_SCHEDULES_FUNCTION_NAME,
+  APP_DATA_FUNCTION_NAME,
+  APP_MEDIA_FUNCTION_NAME,
+] as const;

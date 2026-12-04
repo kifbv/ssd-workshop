@@ -156,12 +156,13 @@ function room(): TestRow[] {
 
 /** A stand-in for the facilitator API (ticket 3.10): the list, and every action, with its answers. */
 function fakeFacilitatorApi(rows: TestRow[] = room(), viewer = { role: "facilitator", group: "g1" }) {
-  const state = { rows, viewer, stopped: false, lists: 0 };
+  const state = { rows, viewer, stopped: false, lists: 0, appCosts: undefined as unknown };
   const find = (call: Call) => state.rows.find((r) => r.nickname !== null && call.path.startsWith(`${LIST}/${r.nickname}/`));
   const handlers: Record<string, Handler> = {
     [`GET ${LIST}`]: () => {
       state.lists++;
-      return { status: 200, body: { viewer: state.viewer, stopped: state.stopped, participants: state.rows } };
+      const costs = state.appCosts === undefined ? {} : { appCosts: state.appCosts };
+      return { status: 200, body: { viewer: state.viewer, stopped: state.stopped, participants: state.rows, ...costs } };
     },
   };
   for (const r of rows) {
@@ -546,6 +547,47 @@ describe("facilitator dashboard (ticket 3.11)", () => {
   });
 });
 
+describe("apps' running costs on the dashboard (ticket 3.33)", () => {
+  it("shows each app's figure today and the total against the caps, marks an app at its cap, and follows the next read", async () => {
+    const api = fakeFacilitatorApi();
+    api.state.appCosts = {
+      day: "2026-12-04",
+      appCapUsd: 1,
+      allAppsCapUsd: 15,
+      totalUsd: 1.0421,
+      apps: [
+        { nickname: "ada", costUsd: 1, atCap: true },
+        { nickname: "bo", costUsd: 0.0421, atCap: false },
+      ],
+    };
+    await mockApi(api.handlers);
+    await openDashboard();
+    await expectDashboard();
+    await expect.poll(() => page.locator("#app-costs").isVisible()).toBe(true);
+    expect(await page.locator("#app-costs-total").textContent()).toBe("All apps: $1.042 of $15.00 today");
+    expect(await page.locator("#app-cost-list > li").allTextContents()).toEqual([`ada$1.000 of $1.00 today. ${DASHBOARD_TEXTS.appAtCap}`, "bo$0.042 of $1.00 today"]);
+    expect(await page.locator("#app-cost-list > li").first().getAttribute("data-alert")).toBe("cap");
+    expect(await page.locator("#app-cost-list > li").nth(1).getAttribute("data-alert")).toBeNull();
+    expect(await page.locator("#app-costs-empty").isVisible()).toBe(false);
+    await expectNoSideScroll();
+    // The workshop's cap reached; then a new day with nothing spent yet.
+    api.state.appCosts = { day: "2026-12-04", appCapUsd: 1, allAppsCapUsd: 15, totalUsd: 15, apps: [{ nickname: "ada", costUsd: 1, atCap: true }] };
+    await listAfter(5_000);
+    await expect.poll(() => page.locator("#app-costs-total").textContent()).toBe(`All apps: $15.000 of $15.00 today. ${DASHBOARD_TEXTS.appsAtCap}`);
+    api.state.appCosts = { day: "2026-12-05", appCapUsd: 1, allAppsCapUsd: 15, totalUsd: 0, apps: [] };
+    await listAfter(5_000);
+    await expect.poll(() => page.locator("#app-costs-empty").textContent()).toBe(DASHBOARD_TEXTS.noAppCosts);
+    expect(await page.locator("#app-cost-list > li").count()).toBe(0);
+  });
+
+  it("hides the section when the list sends no figures", async () => {
+    await mockApi(fakeFacilitatorApi().handlers);
+    await openDashboard();
+    await expectDashboard();
+    expect(await page.locator("#app-costs").isVisible()).toBe(false);
+  });
+});
+
 describe("dashboard link on the workshop page (ticket 3.11)", () => {
   for (const [role, shown] of [["facilitator", true], ["admin", true], ["participant", false]] as const) {
     it(`${shown ? "shows" : "hides"} the Facilitator dashboard link for a${role === "admin" ? "n" : ""} ${role}`, async () => {
@@ -588,10 +630,10 @@ const SETTINGS = "/api/admin/settings";
  */
 function fakeAdminApi() {
   const api = fakeFacilitatorApi(room(), { role: "admin", group: "staff" });
-  const caps = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15 };
+  const caps = { aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15 };
   const admin = { caps, failSwitch: undefined as "applied" | "lost" | undefined, settingsReads: 0, appAiEnabled: false, appServersEnabled: false };
   const body = () => ({ status: 200, body: { ...admin.caps, stopped: api.state.stopped, appAiEnabled: admin.appAiEnabled, appServersEnabled: admin.appServersEnabled } });
-  const ranges = { aiBudgetUsd: [0, 50, false], changeRequestsPerPerson: [0, 20, true], buildsAtOnce: [1, 30, true] } as const;
+  const ranges = { aiBudgetUsd: [0, 50, false], changeRequestsPerPerson: [0, 20, true], buildsAtOnce: [1, 30, true], appDailyCapUsd: [0, 5, false], allAppsDailyCapUsd: [0, 50, false] } as const;
   const switchTo = (stopped: boolean): Reply => {
     const failing = admin.failSwitch;
     admin.failSwitch = undefined;
@@ -613,7 +655,14 @@ function fakeAdminApi() {
       if (invalid.length > 0) {
         return { status: 400, body: { message: "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20, 0 for no limit) and buildsAtOnce (1 to 30), as numbers.", invalid } };
       }
-      admin.caps = { aiBudgetUsd: Math.round((sent["aiBudgetUsd"] as number) * 100) / 100, changeRequestsPerPerson: sent["changeRequestsPerPerson"] as number, buildsAtOnce: sent["buildsAtOnce"] as number };
+      const cents = (name: string): number => Math.round((sent[name] as number) * 100) / 100;
+      admin.caps = {
+        aiBudgetUsd: cents("aiBudgetUsd"),
+        changeRequestsPerPerson: sent["changeRequestsPerPerson"] as number,
+        buildsAtOnce: sent["buildsAtOnce"] as number,
+        appDailyCapUsd: cents("appDailyCapUsd"),
+        allAppsDailyCapUsd: cents("allAppsDailyCapUsd"),
+      };
       return body();
     },
     "POST /api/admin/stop": () => switchTo(true),
@@ -653,6 +702,9 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     expect(await page.locator("#cap-aiBudgetUsd").inputValue()).toBe("5.00");
     expect(await page.locator("#cap-changeRequestsPerPerson").inputValue()).toBe("5");
     expect(await page.locator("#cap-buildsAtOnce").inputValue()).toBe("15");
+    // Ticket 3.33: the running-cost caps, $1 per app and $15 for all apps per day.
+    expect(await page.getByLabel("Running cost per app per day ($)").inputValue()).toBe("1.00");
+    expect(await page.getByLabel("Running cost of all apps per day ($)").inputValue()).toBe("15.00");
     expect(await page.getByLabel("AI budget per person ($)").isVisible()).toBe(true);
     expect(await page.getByLabel("Change requests per person").isVisible()).toBe(true);
     expect(await page.getByLabel("Builds at once").isVisible()).toBe(true);
@@ -698,6 +750,8 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     await page.getByLabel("AI budget per person ($)").fill("7.5");
     await page.getByLabel("Change requests per person").fill("3");
     await page.getByLabel("Builds at once").fill("10");
+    await page.getByLabel("Running cost per app per day ($)").fill("0.5");
+    await page.getByLabel("Running cost of all apps per day ($)").fill("20");
     // A list read meanwhile does not overwrite what the admin typed.
     await listAfter(5_000);
     expect(await page.locator("#cap-aiBudgetUsd").inputValue()).toBe("7.5");
@@ -706,8 +760,9 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     const puts = calls.filter((c) => c.method === "PUT" && c.path === SETTINGS);
     expect(puts.length).toBe(1);
     expect(puts[0]?.contentType).toBe("application/json");
-    expect(JSON.parse(puts[0]?.body ?? "")).toEqual({ aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10 });
-    expect(api.admin.caps).toEqual({ aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10 });
+    expect(JSON.parse(puts[0]?.body ?? "")).toEqual({ aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, appDailyCapUsd: 0.5, allAppsDailyCapUsd: 20 });
+    expect(api.admin.caps).toEqual({ aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, appDailyCapUsd: 0.5, allAppsDailyCapUsd: 20 });
+    expect(await page.locator("#cap-appDailyCapUsd").inputValue()).toBe("0.50");
     // The fields show the caps as the API read them back.
     expect(await page.locator("#cap-aiBudgetUsd").inputValue()).toBe("7.50");
     expect(await page.locator("#message-caps").getAttribute("data-tone")).toBe("info");
@@ -724,13 +779,13 @@ describe("admin controls on the dashboard (ticket 3.12)", () => {
     await expect.poll(() => page.locator("#message-caps").getAttribute("data-tone")).toBe("error");
     expect(await page.locator("#message-caps").textContent()).toContain("Send aiBudgetUsd (0 to 50 dollars)");
     const put = calls.find((c) => c.method === "PUT");
-    expect(JSON.parse(put?.body ?? "")).toEqual({ aiBudgetUsd: 99, changeRequestsPerPerson: 5, buildsAtOnce: null });
+    expect(JSON.parse(put?.body ?? "")).toEqual({ aiBudgetUsd: 99, changeRequestsPerPerson: 5, buildsAtOnce: null, appDailyCapUsd: 1, allAppsDailyCapUsd: 15 });
     expect(await page.locator("#cap-aiBudgetUsd-error").textContent()).toBe(capErrorText("aiBudgetUsd"));
     expect(await page.locator("#cap-buildsAtOnce-error").textContent()).toBe(capErrorText("buildsAtOnce"));
     expect(await page.locator("#cap-changeRequestsPerPerson-error").isVisible()).toBe(false);
     expect(await page.locator("#cap-aiBudgetUsd").getAttribute("aria-invalid")).toBe("true");
     expect(await page.locator("#cap-changeRequestsPerPerson").getAttribute("aria-invalid")).toBeNull();
-    expect(api.admin.caps).toEqual({ aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15 });
+    expect(api.admin.caps).toEqual({ aiBudgetUsd: 5, changeRequestsPerPerson: 5, buildsAtOnce: 15, appDailyCapUsd: 1, allAppsDailyCapUsd: 15 });
     await expectNoSideScroll();
     // Fixed and saved again: the errors go.
     await page.getByLabel("AI budget per person ($)").fill("20");

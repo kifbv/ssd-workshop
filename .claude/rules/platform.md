@@ -463,3 +463,10 @@ paths:
   errors, logging only the error's name: the runtime's own error log would print the message and stack. Node: also
   `process.on("uncaughtException"/"unhandledRejection")` (a timer's throw, a promise nobody awaits) and mask any
   `ArrayBuffer.isView` chunk written to stdout/stderr, not only strings and Buffers (3.32 try 3).
+- A cost cap across every kind of spend (ticket 3.33, `platform/api/app-cost/`): one item per subject per UTC day
+  (`APPCOST#<nick>` / `DAY#<day>`, plus `APPCOST_TOTAL`), so a new day needs no reset. Paid work that can be refused
+  reserves its worst case on both items in ONE transaction (each `attribute_not_exists(#costUsd) OR #costUsd < :cap`),
+  then settles with plain `ADD`s on the reservation's day; work that must never be refused (data writes, uploads) adds
+  with plain `ADD`s, never a transaction (the total is a hot item: transactions on it cancel each other with
+  `TransactionConflict`, so retry a few times, then answer "busy"). An index's projection cannot change in place: a new
+  listed kind reuses names the index already projects (`costUsd` in dollars), or it needs a new index.

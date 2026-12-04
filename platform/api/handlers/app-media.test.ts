@@ -1,5 +1,6 @@
 // Ticket 3.18: the media function's logs hold no token, no email, no app nickname and no id. Every console method is
 // captured while the handler (with its real logger) serves uploads, refusals, deletes and a failure.
+import { NO_COST_METER } from "../app-cost/meter.js";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashAppToken } from "../app-token/token.js";
@@ -32,7 +33,7 @@ describe("ticket 3.18: the media function's logs", () => {
     const bucket = new FakeMediaBucket();
     store.live.add(NICK.toLowerCase());
     store.tokens.tokens.set(hashAppToken(TOKEN), { app: NICK.toLowerCase(), nickname: "Writer-Nick", kind: "edit" });
-    const call = createHandler({ store, bucket, tokens: store.tokens, now: () => new Date("2026-11-27T10:00:00.000Z"), log: logEntry, pause: async () => {} });
+    const call = createHandler({ store, bucket, tokens: store.tokens, now: () => new Date("2026-11-27T10:00:00.000Z"), log: logEntry, pause: async () => {}, meter: NO_COST_METER });
 
     const statuses: number[] = [];
     statuses.push((await call(req("PUT", { body: jpegOfSize(20_000, [exifWithGps()]) }))).statusCode);

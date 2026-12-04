@@ -1,3 +1,5 @@
+import { QuietCostMeter } from "../app-cost/meter.js";
+import { DynamoAppCostStore } from "../app-cost/store.js";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
@@ -42,6 +44,8 @@ export async function handler(event: HttpRequest): Promise<HttpResponse> {
       now: () => new Date(),
       log: logEntry,
       pause: () => pauseBeforeUploadRetry(),
+      // Ticket 3.33: each stored file's estimated cost on the app's running-cost figure (best effort, logged by error name).
+      meter: new QuietCostMeter(new DynamoAppCostStore(table, TABLE_NAME), () => new Date(), (error) => logEntry({ event: "app-media", method: "other", outcome: "failed", status: 0, error: `meter:${error}` })),
     });
   }
   return live(event);

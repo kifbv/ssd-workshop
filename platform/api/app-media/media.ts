@@ -16,6 +16,7 @@
 // the app is still live (a ConditionCheck on the live marker), so a reset that deleted the marker makes a late upload
 // delete its own file. Never logs a token, an email, the app's nickname or an id: method, outcome, status, size, kind
 // and (after the token check) the writer's nickname, like the data API.
+import { mediaUploadCost, type CostMeter } from "../app-cost/meter.js";
 import type { HttpRequest, HttpResponse } from "../http.js";
 import { checkAppWrite, type AppTokenReader } from "../app-token/token.js";
 import { CORS_HEADERS, retryPauseMs } from "../app-data/data.js";
@@ -223,6 +224,11 @@ export interface AppMediaDeps {
   log: (entry: AppMediaLogEntry) => void;
   /** Waits before another try after a lost race (tests pass no wait). */
   pause: () => Promise<void>;
+  /**
+   * Ticket 3.33: adds each stored file's estimated cost (`mediaUploadCost`) to the app's running-cost figure. Never refuses
+   * and never throws: uploads stay allowed at the cap (the daily upload budget caps them).
+   */
+  meter: CostMeter;
 }
 
 /** Waits a random 20 to 80 ms (the data API's RETRY_PAUSE_MS) before another try. */
@@ -322,6 +328,7 @@ async function putMedia(request: HttpRequest, nickname: string, id: string, writ
       await quietly(() => deps.store.release(nickname, id, file.length, deps.now().toISOString()));
       return { ...notFound(), ...sized };
     }
+    await deps.meter.add(nickname, mediaUploadCost(file.length));
     return { outcome: "stored", response: json(201, { address: mediaAddress(nickname, id), contentType, bytes: file.length }), ...sized };
   }
   return { ...refuse(409, "conflict", APP_MEDIA_MESSAGES.conflict), ...sized };

@@ -81,6 +81,8 @@ import {
   APP_AI_MODEL_ID,
   APP_AI_ROLE_ARN,
   APP_AI_LEADING_KEYS,
+  APP_COST_LEADING_KEYS,
+  APP_COST_WRITER_FUNCTIONS,
   APP_AI_TRANSCRIPTS_PREFIX,
   WAF_AI_RATE_BODY,
   WAF_AI_RATE_BODY_KEY,
@@ -1008,7 +1010,7 @@ describe("api stack: the index by type (ticket 3.10)", () => {
     }
   });
 
-  it("WHEN the synthesized stacks are inspected THEN only the facilitator role may query the index, only for its four types, projected", () => {
+  it("WHEN the synthesized stacks are inspected THEN only the facilitator role may query the index, only for its five types, projected", () => {
     const readers: { role: string; statement: Record<string, unknown> }[] = [];
     for (const [, , policy] of [...ofType("AWS::IAM::Policy"), ...ofType("AWS::IAM::ManagedPolicy")]) {
       for (const st of (policy.Properties?.PolicyDocument as { Statement: Record<string, unknown>[] }).Statement) {
@@ -1023,7 +1025,7 @@ describe("api stack: the index by type (ticket 3.10)", () => {
     expect(readers[0]?.statement).toMatchObject({
       Action: "dynamodb:Query",
       Condition: {
-        "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["participant", "conversation", "usage", "build"], "dynamodb:Attributes": [...FACILITATOR_INDEX_READ_ATTRIBUTES] },
+        "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["participant", "conversation", "usage", "build", "app-cost"], "dynamodb:Attributes": [...FACILITATOR_INDEX_READ_ATTRIBUTES] },
         Null: { "dynamodb:LeadingKeys": "false" },
         StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
       },
@@ -1657,7 +1659,7 @@ describe("api stack: secrets function (ticket 3.31)", () => {
   });
 
   it("APPSECRET# never overlaps another partition pattern, and only this role (and, ticket 3.32, the deployer's projected Query of fingerprints) reaches it", () => {
-    for (const pattern of ["APP#*", "APPDATA#*", "APPMEDIA#*", "APPAI#*", "APPTOKEN#*", "APPEDIT#*", "PARTICIPANT#*", "SESSION#*", "APPSERVERS"]) {
+    for (const pattern of ["APP#*", "APPDATA#*", "APPMEDIA#*", "APPAI#*", "APPTOKEN#*", "APPEDIT#*", "PARTICIPANT#*", "SESSION#*", "APPSERVERS", "APPCOST#*", "APPCOST_TOTAL"]) {
       expect(actionCovers(pattern, "APPSECRET#ada"), pattern).toBe(false);
     }
     const reachers = new Set<string>();
@@ -1891,7 +1893,7 @@ describe("api stack: admin function (ticket 3.2)", () => {
         Condition: {
           "ForAllValues:StringEquals": {
             "dynamodb:LeadingKeys": ["SETTINGS"],
-            "dynamodb:Attributes": ["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt", "appServersEnabled", "appServersChangedAt"],
+            "dynamodb:Attributes": ["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt", "appServersEnabled", "appServersChangedAt"],
           },
           StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE"] },
         },
@@ -1956,7 +1958,7 @@ describe("api stack: facilitator function (ticket 3.10)", () => {
         Action: "dynamodb:Query",
         Resource: indexArn,
         Condition: {
-          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["participant", "conversation", "usage", "build"], "dynamodb:Attributes": [...FACILITATOR_INDEX_READ_ATTRIBUTES] },
+          "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["participant", "conversation", "usage", "build", "app-cost"], "dynamodb:Attributes": [...FACILITATOR_INDEX_READ_ATTRIBUTES] },
           Null: { "dynamodb:LeadingKeys": "false" },
           StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
         },
@@ -2020,6 +2022,23 @@ function serverKeyReadStatement(tableArn: unknown) {
   };
 }
 
+/**
+ * Ticket 3.33: the running-cost figures' writes (`APPCOST#<nick>` and `APPCOST_TOTAL`, one item per UTC day): UpdateItem
+ * only, of the figure's own attributes, returning nothing beyond them.
+ */
+function appCostWriteStatement(tableArn: unknown) {
+  return {
+    Effect: "Allow",
+    Action: "dynamodb:UpdateItem",
+    Resource: tableArn,
+    Condition: {
+      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPCOST#*", "APPCOST_TOTAL"] },
+      "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "type", "listType", "day", "expiresAt", "updatedAt", "costUsd"] },
+      StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE", "UPDATED_OLD", "UPDATED_NEW"] },
+    },
+  };
+}
+
 /** Ticket 3.3: a projected read of the settings' caps and Stop, nothing else of `SETTINGS`. */
 function settingsReadStatement(tableArn: unknown) {
   return {
@@ -2029,7 +2048,7 @@ function settingsReadStatement(tableArn: unknown) {
     Condition: {
       "ForAllValues:StringEquals": {
         "dynamodb:LeadingKeys": ["SETTINGS"],
-        "dynamodb:Attributes": ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"],
+        "dynamodb:Attributes": ["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"],
       },
       StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
     },
@@ -2066,7 +2085,7 @@ function slotReleaseExpected(tableArn: unknown) {
 describe("SETTINGS readers (ticket 3.3)", () => {
   it("WHEN the synthesized stack is inspected THEN the AI worker and the conversation function read SETTINGS only projected to the listed attributes, and the participant function not at all", () => {
     // Ticket 3.21: and the switch "Apps may use AI".
-    expect([...SETTINGS_READ_ATTRIBUTES]).toEqual(["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"]);
+    expect([...SETTINGS_READ_ATTRIBUTES]).toEqual(["pk", "sk", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd", "stopped", "resumedAt", "appAiEnabled", "appServersEnabled"]);
     for (const name of [AI_WORKER_FUNCTION_NAME, CONVERSATION_FUNCTION_NAME]) {
       const reads = apiFunction(name).statements().filter((st) => JSON.stringify(st).includes('"SETTINGS"'));
       expect(reads, name).toEqual([settingsReadStatement(apiFunction(name).tableArn())]);
@@ -2099,7 +2118,7 @@ describe("SETTINGS item (ticket 3.2 criterion 5)", () => {
     expect(admin).toBeDefined();
     expect(writers).toEqual([{ roles: JSON.stringify([{ Ref: admin }]), actions: ["dynamodb:UpdateItem"], attributes: [...SETTINGS_UPDATE_ATTRIBUTES] }]);
     // Ticket 3.5: the global Stop is written by the admin function only (its Stop and Resume routes); 3.21: and the switch.
-    expect([...SETTINGS_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt", "appServersEnabled", "appServersChangedAt"]);
+    expect([...SETTINGS_UPDATE_ATTRIBUTES]).toEqual(["pk", "sk", "type", "aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd", "updatedAt", "stopped", "stoppedAt", "resumedAt", "appAiEnabled", "appAiChangedAt", "appServersEnabled", "appServersChangedAt"]);
   });
 
   it("counts a partition pattern that matches SETTINGS, wildcards included, as reaching it", () => {
@@ -2170,10 +2189,24 @@ describe("budget attributes (ticket 3.3)", () => {
     // Profiles (sign-in verify), conversations (conversation function), usage totals and builds (AI worker).
     expect(listTypeWriters("PARTICIPANT#p-1")).toEqual([AI_WORKER_FUNCTION_NAME, CONVERSATION_FUNCTION_NAME, SIGN_IN_VERIFY_FUNCTION_NAME].sort());
     expect(listTypeWriters("BUILD#b-1")).toEqual([AI_WORKER_FUNCTION_NAME]);
+    // Ticket 3.33: the apps' running-cost figures, written (listType included) only by the functions that add to them.
+    expect(listTypeWriters("APPCOST#ada")).toEqual([...APP_COST_WRITER_FUNCTIONS].sort());
+    expect(listTypeWriters("APPCOST_TOTAL")).toEqual([...APP_COST_WRITER_FUNCTIONS].sort());
     // The allow-list, codes and code requests (EMAIL#), sessions, nickname claims and every platform partition: no writer
     // may name listType (nor write without an attribute list), so none of their items can enter the index.
     for (const key of ["EMAIL#ada@example.org", "SESSION#x", "NICK#ada", "SETTINGS", "BUILD_QUEUE", "BUILD_SLOTS", "BUILD_RETRIES", "APP#ada", "APPDATA#ada", "SPEC#1"]) {
       expect(listTypeWriters(key), key).toEqual([]);
+    }
+  });
+
+  it("ticket 3.33: WHEN the synthesized stacks are inspected THEN only the functions that run apps' code, AI, data and media may write the running-cost figures, and only UpdateItem of their own attributes", () => {
+    for (const key of ["APPCOST#ada", "APPCOST_TOTAL"]) {
+      const writers = participantWriters(key);
+      expect([...new Set(writers.map((w) => w.role))].sort(), key).toEqual([...APP_COST_WRITER_FUNCTIONS].sort());
+      for (const w of writers) {
+        expect(w.actions, `${w.role} ${key}`).toEqual(["dynamodb:UpdateItem"]);
+        expect([...w.attributes].sort(), `${w.role} ${key}`).toEqual(["costUsd", "day", "expiresAt", "listType", "pk", "sk", "type", "updatedAt"]);
+      }
     }
   });
 
@@ -2339,9 +2372,11 @@ describe("api stack: data API for apps (ticket 2.4)", () => {
       },
       // Ticket 3.32 try 2: and the app's server key hash.
       serverKeyReadStatement(f.tableArn()),
+      // Ticket 3.33: each write's estimated cost on the app's running-cost figure.
+      appCostWriteStatement(f.tableArn()),
     ]);
     // The live marker lives in `APP#<nickname>` and needs `liveAt`: no write right reaches either.
-    const writes = f.statements().filter((s) => JSON.stringify(s.Action).match(/dynamodb:(Put|Update|Delete|BatchWrite)/));
+    const writes = f.statements().filter((s) => JSON.stringify(s.Action).match(/dynamodb:(Put|Update|Delete|BatchWrite)/) && !JSON.stringify(s).includes("APPCOST"));
     for (const statement of writes) {
       const condition = statement.Condition as Record<string, Record<string, string[]>>;
       expect(condition["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"]).toEqual(["APPDATA#*"]);
@@ -4532,6 +4567,7 @@ describe("ticket 3.18: the media bucket, the media function and /app-media/*", (
       projected("APP#*", APP_LIVE_READ_ATTRIBUTES),
       projected("APPTOKEN#*", APP_TOKEN_READ_ATTRIBUTES),
       serverKeyReadStatement(f.tableArn()),
+      appCostWriteStatement(f.tableArn()),
       projected("APPMEDIA#*", APP_MEDIA_READ_ATTRIBUTES),
       {
         Effect: "Allow",
@@ -4637,7 +4673,7 @@ describe("ticket 3.21: the AI tasks for apps (function, role, routes, transcript
     expect(f.logGroupId()).toBeDefined();
   });
 
-  it("criterion 9: WHEN npm run synth runs THEN the role may invoke only the Haiku 4.5 EU profile (and its foundation models), read only ssd-workshop-app-media, run only its own Transcribe jobs and update only its three day counters (app, writer, all apps)", () => {
+  it("criterion 9: WHEN npm run synth runs THEN the role may invoke only the Haiku 4.5 EU profile (and its foundation models), read only ssd-workshop-app-media, run only its own Transcribe jobs and update only the writer's counter and (ticket 3.33) the running-cost figures", () => {
     const table = f.tableArn();
     const media = (suffix: string) => `arn:aws:s3:::${APP_MEDIA_BUCKET_NAME}/${suffix}`;
     expect(f.statements()).toEqual([
@@ -4665,17 +4701,29 @@ describe("ticket 3.21: the AI tasks for apps (function, role, routes, transcript
         Action: "dynamodb:GetItem",
         Resource: table,
         Condition: {
-          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPAI#*", "APPAI_WRITER#*", "APPAI_TOTAL"] },
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPAI_WRITER#*"] },
           "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "day", "costUsd"] },
           StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
         },
       },
+      // Ticket 3.33: the app's and all apps' running-cost figures replace the AI-only app and all-apps counters.
+      {
+        Effect: "Allow",
+        Action: "dynamodb:GetItem",
+        Resource: table,
+        Condition: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPCOST#*", "APPCOST_TOTAL"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "costUsd"] },
+          StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+        },
+      },
+      appCostWriteStatement(table),
       {
         Effect: "Allow",
         Action: "dynamodb:UpdateItem",
         Resource: table,
         Condition: {
-          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPAI#*", "APPAI_WRITER#*", "APPAI_TOTAL"] },
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["APPAI_WRITER#*"] },
           "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "type", "day", "costUsd", "updatedAt"] },
           StringEqualsIfExists: { "dynamodb:ReturnValues": ["NONE", "UPDATED_OLD", "UPDATED_NEW"] },
         },
@@ -4711,9 +4759,10 @@ describe("ticket 3.21: the AI tasks for apps (function, role, routes, transcript
     for (const st of s3) for (const resource of [st.Resource].flat()) expect(String(resource).startsWith(`arn:aws:s3:::${APP_MEDIA_BUCKET_NAME}/`), String(resource)).toBe(true);
     // The counters' partitions cannot overlap the live marker's, the data's, the media's or the tokens'.
     for (const other of ["APP#ada", "APPDATA#ada", "APPMEDIA#ada", "APPTOKEN#x", "SETTINGS"]) for (const pattern of APP_AI_LEADING_KEYS) expect(actionCovers(pattern, other), `${pattern} ${other}`).toBe(false);
-    // Nor each other (try 2): the app's, the writer's and the all-apps counter are told apart by their patterns.
-    const examples: Record<string, string> = { "APPAI#*": "APPAI#ada", "APPAI_WRITER#*": "APPAI_WRITER#bob", APPAI_TOTAL: "APPAI_TOTAL" };
-    for (const pattern of APP_AI_LEADING_KEYS) for (const [owner, key] of Object.entries(examples)) expect(actionCovers(pattern, key), `${pattern} ${key}`).toBe(owner === pattern);
+    // Nor each other (try 2; since 3.33 the writer's counter and the running-cost figures): told apart by their patterns.
+    const examples: Record<string, string> = { "APPAI_WRITER#*": "APPAI_WRITER#bob", "APPCOST#*": "APPCOST#ada", APPCOST_TOTAL: "APPCOST_TOTAL" };
+    for (const pattern of [...APP_AI_LEADING_KEYS, ...APP_COST_LEADING_KEYS]) for (const [owner, key] of Object.entries(examples)) expect(actionCovers(pattern, key), `${pattern} ${key}`).toBe(owner === pattern);
+    for (const other of ["APP#ada", "APPDATA#ada", "APPMEDIA#ada", "APPTOKEN#x", "APPEDIT#ada", "APPSECRET#ada", "APPSERVERS", "SETTINGS"]) for (const pattern of APP_COST_LEADING_KEYS) expect(actionCovers(pattern, other), `${pattern} ${other}`).toBe(false);
   });
 
   it("WHEN the synthesized stacks are inspected THEN no IAM policy but the AI role's names a transcribe: action (the boundary allows Transcribe on * to every bounded role)", () => {
@@ -4829,6 +4878,8 @@ describe("ticket 3.32: apps' server code (criterion 1, synth: each app's role re
       // Try 2: the app's server key hash (editor for its own server key), and the admin's switch.
       serverKeyReadStatement(router.tableArn()),
       settingsReadStatement(router.tableArn()),
+      // Ticket 3.33: the running-cost figures (reserve before the call, settle after).
+      appCostWriteStatement(router.tableArn()),
     ]);
   });
 
@@ -4854,6 +4905,8 @@ describe("ticket 3.32: apps' server code (criterion 1, synth: each app's role re
       },
       // Try 2: the admin's switch "Apps may run server code".
       settingsReadStatement(tick.tableArn()),
+      // Ticket 3.33: each scheduled run's worst case, reserved before it starts.
+      appCostWriteStatement(tick.tableArn()),
     ]);
     const schedulerRole = ofType("AWS::IAM::Role").find(([, , r]) => r.Properties?.RoleName === "ssd-workshop-app-schedules-scheduler");
     expect(JSON.stringify(schedulerRole?.[2].Properties?.AssumeRolePolicyDocument)).toContain("schedule-group/default");

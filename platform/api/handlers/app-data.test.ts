@@ -1,6 +1,7 @@
 // Ticket 2.4 criterion 6: the function's logs hold no stored value. Every console method is captured
 // while the handler (with its real logger) serves the whole range of requests; then no stored value,
 // key or nickname may appear in what was written.
+import { NO_COST_METER } from "../app-cost/meter.js";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeAppDataStore } from "../app-data/fakes.js";
@@ -54,7 +55,7 @@ describe("criterion 6: the function's logs hold no stored value", () => {
     const store = new FakeAppDataStore();
     store.live.add(NICK.toLowerCase());
     store.tokens.tokens.set(hashAppToken(TOKEN), { app: NICK.toLowerCase(), nickname: "Writer-Nick", kind: "edit" });
-    const call = createHandler({ store, tokens: store.tokens, now: () => new Date("2026-11-24T10:00:00.000Z"), log: logEntry, pause: async () => {} });
+    const call = createHandler({ store, tokens: store.tokens, now: () => new Date("2026-11-24T10:00:00.000Z"), log: logEntry, pause: async () => {}, meter: NO_COST_METER });
     const values = [
       "VALUE-MARKER-TEXT",
       { secretField: "VALUE-MARKER-OBJECT", list: ["VALUE-MARKER-LIST"] },
