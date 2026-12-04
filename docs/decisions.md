@@ -94,6 +94,9 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 
 ### Fix: secret names in specs (after 3.34)
 
+- **Approach chosen by Franck (decision card, 2026-12-04 12:28 UTC):** change the spec format, relax no detector. Three
+  earlier tries that exempted shapes in `keysIn` were each found by an access review to let real keys through; they were
+  never pushed.
 - **Bug:** since 3.29 the spec listed secrets as "- NAME: what it is for". A name ending in `API_KEY` or `ACCESS_TOKEN`
   followed by ":" or "=" is a key name given a value for the deploy check (`KEY_NAME` in `build/check.ts`, whatever
   follows), so francky's "- NASA_API_KEY: the key for NASA's imagery service" failed the build ("SPEC.md, line 33: ...

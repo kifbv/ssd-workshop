@@ -677,6 +677,8 @@ describe("API keys and tokens (ticket 2.14)", () => {
     // A name padded with a long run of spaces stays quick to clean and is cut short in the reason.
     const started = performance.now();
     expect(quotedKeyName(`api_key${" ".repeat(256 * 1024)}=`)).toBe("api_key");
+    // Worst case for a trailing-run regex: a long run of separators followed by another character.
+    expect(quotedKeyName(`a${" =:".repeat(87 * 1024)}x`)).toBe(`a${" =:".repeat(87 * 1024)}x`);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 

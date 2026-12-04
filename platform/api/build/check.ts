@@ -456,7 +456,15 @@ export function keysIn(line: string, server = false): string[] {
  * `API_KEY`), so the reason itself never reads as a name given a value. Fix after 3.34: participants paste the reason
  * into the chat, whose filter (`secretValueIn`) refused "(API_KEY:)"; the platform's own messages pass its own filters.
  */
-export const quotedKeyName = (name: string): string => name.replace(/^["'`\s]+/, "").replace(/["'`\s=:,]+$/, "");
+export const quotedKeyName = (name: string): string => {
+  // A loop from each end, not a trailing-run regex: `/[...]+$/` is quadratic on a long run followed by another character.
+  const edge = (char: string, separators: boolean): boolean => /["'`\s]/.test(char) || (separators && /[=:,]/.test(char));
+  let start = 0;
+  let end = name.length;
+  while (start < end && edge(name.charAt(start), false)) start++;
+  while (end > start && edge(name.charAt(end - 1), true)) end--;
+  return name.slice(start, end);
+};
 
 const keyReason = (name: string): string =>
   `It holds what looks like a key or password for another service (${shorten(quotedKeyName(name))}). Anything in an app's files is public: use free services that need no key.`;
