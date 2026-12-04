@@ -3117,6 +3117,8 @@ describe("builds stack: builder task and launcher (ticket 2.9)", () => {
 
   it("criterion 1: the task definition holds no secret and no environment; the image is pinned by digest; logs go to /ecs/ssd-workshop-builder", () => {
     const [, td] = taskDefinition();
+    // Ticket 3.37: 1 vCPU and 4 GB (Chromium beside the agent), a pair Fargate accepts (2 to 8 GB with 1 vCPU).
+    expect(td.Properties).toMatchObject({ Cpu: "1024", Memory: "4096" });
     expect(td.Properties).toMatchObject({
       Family: BUILDER_TASK_FAMILY,
       Cpu: String(BUILDER_CPU),

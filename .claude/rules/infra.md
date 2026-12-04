@@ -418,3 +418,5 @@ paths:
 - A DynamoDB secondary index's projection (`nonKeyAttributes`) cannot change in place (CloudFormation fails the update;
   it needs a new index under a new name): to stop a role reading a projected name, narrow the role's
   `dynamodb:Attributes` list and leave the projection (ticket 3.41, `FACILITATOR_INDEX_UNREAD_ATTRIBUTES`).
+- Some sessions have no Docker daemon at all (`/var/run/docker.sock` missing, ticket 3.37): the builder image then cannot be
+  built from the session; say so, and rely on the deploy workflow's build and smoke run (`chromium-smoke.mjs`).

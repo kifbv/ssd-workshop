@@ -12,6 +12,7 @@ import { settle } from "../api/sign-in/fakes.js";
 import { FakeAgent, FakeBuildRecords, FakeDeployQueue, type AgentStep } from "./fakes.js";
 import { BUILD_STEPS, MAX_FEED_FETCHES, type FeedEvent } from "./records.js";
 import { buildPrompt } from "./agent.js";
+import { PageChecks } from "./page-check.js";
 import { BEHAVIOUR_COMMIT_MESSAGE, CHANGE_COMMIT_FALLBACK, CHANGE_COMMIT_MAX, PAGE_COMMIT_MESSAGE, SINGLE_COMMIT_MESSAGE, changeCommitMessage, planChangeCommit, planCommits } from "./repository.js";
 import {
   AGENT_FAILED_REASON,
@@ -191,6 +192,44 @@ describe("criterion 3: the feed holds the steps in order and every written file,
     expect(t.records.builds.get(BUILD)?.failureReasons).toEqual(['GitHub: GitHub answered 404 to the step "get-branch".']);
     expect(t.agent.runs).toEqual([]);
   });
+});
+
+describe("ticket 3.37: the build log records how many page checks ran and how many errors each found, nothing else", () => {
+  it("logs counts only: never the page's text, a typed value, an address or a screenshot (real checks in Chromium)", async () => {
+    const PAGE_TEXT = "Marguerite's secret garden plan";
+    const TYPED = "typed-value-7c1f";
+    const ADDRESS = "https://169.254.170.2/v2/credentials?who=builder";
+    const app = [
+      `document.querySelector("h1").textContent = ${JSON.stringify(PAGE_TEXT)};`,
+      `document.body.insertAdjacentHTML("beforeend", '<input id="name"><button id="go">Go</button>');`,
+      `document.querySelector("#go").addEventListener("click", () => { throw new Error("clicked with " + document.querySelector("#name").value); });`,
+      `fetch(${JSON.stringify(ADDRESS)}).catch(() => undefined);`,
+      'console.error("console says " + document.querySelector("h1").textContent);',
+    ].join("\n");
+    const fence = { resolve: async (): Promise<string[]> => ["93.184.216.34"] };
+    const consoleSpies = (["log", "info", "warn", "error", "debug"] as const).map((name) => vi.spyOn(console, name));
+    const t = await setup([
+      { write: "index.html", content: PAGE },
+      { write: "app.js", content: app },
+      {
+        withRun: async (run) => {
+          const checks = new PageChecks(run.workspace, run.onPageCheck, { fence });
+          await checks.call({});
+          await checks.call({ actions: [{ do: "type", selector: "#name", value: TYPED }, { do: "click", text: "Go" }] });
+        },
+      },
+    ]);
+    try {
+      expect(await runBuild(jobFor(t), t.deps)).toBe("handed-over");
+    } finally {
+      for (const spy of consoleSpies) spy.mockRestore();
+    }
+    const writing = t.logs.find((entry): entry is BuilderLogEntry => entry.event === "builder" && entry.phase === "writing");
+    // First check: the console error and the refused address (2); second: those and the click's uncaught error (3).
+    expect(writing).toMatchObject({ pageChecks: 2, pageCheckErrors: [2, 3], pageChecksRefused: 0, pageChecksStopped: 0 });
+    const everything = [...t.logs.map((entry) => JSON.stringify(entry)), ...consoleSpies.flatMap((spy) => spy.mock.calls.map((call) => JSON.stringify(call)))].join("\n");
+    for (const secret of [PAGE_TEXT, "Marguerite", TYPED, "169.254.170.2", "credentials", "data:image", "/9j/"]) expect(everything, secret).not.toContain(secret);
+  }, 60_000);
 });
 
 describe("ticket 2.15: each web fetch shows in the feed as a step, with the host only", () => {
@@ -480,6 +519,19 @@ describe("criterion 5: the build's tokens and their cost are added to the partic
     expect(usage).toEqual({ inputTokens: 641_000, outputTokens: 20_000, costUsd: 0.6963 });
     // 1,000 x 3.30 + 20,000 x 16.50 + 600,000 x 0.33 + 40,000 x 4.125, per million.
     expect(MODELS.build.price).toEqual({ input: 3.3, output: 16.5, cacheRead: 0.33, cacheWrite: 4.125 });
+    expect(t.records.writes.filter((write) => write.method === "addUsage")).toHaveLength(1);
+  });
+
+  it("adds the tokens spent even when the run throws before its end (3.37 try 3)", async () => {
+    const t = await setup([]);
+    t.deps.agent = {
+      run: (run) => {
+        run.onTokens(TOKENS);
+        throw new Error("the agent fell over");
+      },
+    };
+    await runBuild(jobFor(t), t.deps).catch(() => undefined);
+    expect(t.records.usage.get("p-1")?.costUsd).toBe(0.6963);
     expect(t.records.writes.filter((write) => write.method === "addUsage")).toHaveLength(1);
   });
 

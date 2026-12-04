@@ -73,6 +73,15 @@ export interface BuilderLogEntry {
   fetchesFailed?: number;
   /** The distinct non-2xx statuses those answers had (at most MAX_LOGGED_FETCH_CODES), never an address. */
   fetchCodes?: number[];
+  /**
+   * Ticket 3.37: check_page calls that ran (stopped ones included), the errors each finished one found (in order), calls
+   * refused (over the build's limit) and checks stopped (time limit, or the browser did not start). Counts only: never
+   * page text, an address, a typed value or a screenshot.
+   */
+  pageChecks?: number;
+  pageCheckErrors?: number[];
+  pageChecksRefused?: number;
+  pageChecksStopped?: number;
   commits?: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -247,6 +256,9 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
     let fetches = 0;
     let fetchesRefused = 0;
     let fetchesFailed = 0;
+    let pageChecksRefused = 0;
+    let pageChecksStopped = 0;
+    const pageCheckErrors: number[] = [];
     const fetchCodes = new Set<number>();
     const fileWrites: Promise<void>[] = [];
     let tokens: AgentTokens = NO_TOKENS;
@@ -280,56 +292,79 @@ export async function runBuild(job: BuildJob, deps: RunnerDeps): Promise<BuildOu
         stopGone?.();
       });
     const ws = workspace;
-    const result = await Promise.race([
-      deps.agent
-        .run({
-          workspace: ws,
-          prompt: change === undefined ? buildPrompt(ws) : changePrompt(ws, change),
-          modelId: deps.model.modelId,
-          signal: controller.signal,
-          onFileWritten: (path) => {
-            if (written.has(path) || written.size >= MAX_FEED_FILES || controller.signal.aborted) return;
-            written.add(path);
-            fileWrites.push(feedDuringWriting({ kind: "file", path: feedPath(path), at: nowIso() }));
-          },
-          onWebFetch: (host) => {
-            if (controller.signal.aborted) return;
-            fetches += 1;
-            if (fetches > MAX_FEED_FETCHES) return;
-            fileWrites.push(feedDuringWriting({ kind: "fetch", host: feedPath(host), at: nowIso() }));
-          },
-          onWebFetchMiss: (miss) => {
-            if (miss === "refused") fetchesRefused += 1;
-            else fetchesFailed += 1;
-            if (typeof miss === "number" && fetchCodes.size < MAX_LOGGED_FETCH_CODES) fetchCodes.add(miss);
-          },
-          onTokens: (total) => {
-            tokens = total;
-          },
-        })
-        .then(
-          (outcome) => outcome,
-          () => ({ outcome: "error" as const, tokens }),
-        ),
-      timeUp,
-      goneNow,
-    ]);
-    clearTimeout(timer);
-    if (result !== "timeout" && result !== "gone") tokens = result.tokens;
-    await Promise.all(fileWrites);
-    const usage: TokenUsage = usageOfTokens(tokens, deps.model.price);
-    if (!gone) log("writing", timedOut ? "timeout" : result === "timeout" || result === "gone" || result.outcome !== "done" ? "error" : "ok", {
-        files: written.size,
-        fetches,
-        fetchesRefused,
-        fetchesFailed,
-        fetchCodes: [...fetchCodes].sort((a, b) => a - b),
-      });
+    // The tokens spent are charged even when something below throws (3.37 try 3): `recordUsage` runs once, in the
+    // finally at the latest. A runner killed outright (out of memory) still charges nothing (decisions.md, left open).
+    let usageRecorded = false;
+    const recordUsage = async (): Promise<void> => {
+      if (usageRecorded) return;
+      usageRecorded = true;
+      const usage: TokenUsage = usageOfTokens(tokens, deps.model.price);
+      try {
+        await deps.records.addUsage(participantId, usage, nowIso());
+        log("usage", "ok", { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd });
+      } catch (error) {
+        log("usage", "error", { error: errorName(error), inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd });
+      }
+    };
+    let result: Awaited<ReturnType<CodingAgent["run"]>> | "timeout" | "gone";
     try {
-      await deps.records.addUsage(participantId, usage, nowIso());
-      log("usage", "ok", { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd });
-    } catch (error) {
-      log("usage", "error", { error: errorName(error), inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd });
+      result = await Promise.race([
+        deps.agent
+          .run({
+            workspace: ws,
+            prompt: change === undefined ? buildPrompt(ws) : changePrompt(ws, change),
+            modelId: deps.model.modelId,
+            signal: controller.signal,
+            onFileWritten: (path) => {
+              if (written.has(path) || written.size >= MAX_FEED_FILES || controller.signal.aborted) return;
+              written.add(path);
+              fileWrites.push(feedDuringWriting({ kind: "file", path: feedPath(path), at: nowIso() }));
+            },
+            onWebFetch: (host) => {
+              if (controller.signal.aborted) return;
+              fetches += 1;
+              if (fetches > MAX_FEED_FETCHES) return;
+              fileWrites.push(feedDuringWriting({ kind: "fetch", host: feedPath(host), at: nowIso() }));
+            },
+            onWebFetchMiss: (miss) => {
+              if (miss === "refused") fetchesRefused += 1;
+              else fetchesFailed += 1;
+              if (typeof miss === "number" && fetchCodes.size < MAX_LOGGED_FETCH_CODES) fetchCodes.add(miss);
+            },
+            onTokens: (total) => {
+              tokens = total;
+            },
+            onPageCheck: (entry) => {
+              if (entry.outcome === "done") pageCheckErrors.push(entry.errors);
+              else if (entry.outcome === "refused") pageChecksRefused += 1;
+              else pageChecksStopped += 1;
+            },
+          })
+          .then(
+            (outcome) => outcome,
+            () => ({ outcome: "error" as const, tokens }),
+          ),
+        timeUp,
+        goneNow,
+      ]);
+      clearTimeout(timer);
+      if (result !== "timeout" && result !== "gone") tokens = result.tokens;
+      await Promise.all(fileWrites);
+      if (!gone) log("writing", timedOut ? "timeout" : result === "timeout" || result === "gone" || result.outcome !== "done" ? "error" : "ok", {
+          files: written.size,
+          fetches,
+          fetchesRefused,
+          fetchesFailed,
+          fetchCodes: [...fetchCodes].sort((a, b) => a - b),
+          pageChecks: pageCheckErrors.length + pageChecksStopped,
+          pageCheckErrors: [...pageCheckErrors],
+          pageChecksRefused,
+          pageChecksStopped,
+        });
+      await recordUsage();
+    } finally {
+      clearTimeout(timer);
+      await recordUsage();
     }
     if (gone) throw new BuildGone();
     if (timedOut) throw new BuildFailure([TIME_UP_REASON]);

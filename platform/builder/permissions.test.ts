@@ -147,9 +147,29 @@ describe("criterion 2: the permission hook refuses anything outside the workspac
   });
 
   it("allows exactly the file tools and WebFetch (ticket 2.15), and lists the shell, web search and agent tools as disallowed", () => {
-    expect([...ALLOWED_TOOLS]).toEqual(["Read", "Write", "Edit", "Glob", "WebFetch"]);
+    expect([...ALLOWED_TOOLS]).toEqual(["Read", "Write", "Edit", "Glob", "WebFetch", "mcp__page__check_page"]);
     for (const tool of ["Bash", "WebSearch", "Task", "Agent", "NotebookEdit"]) expect(DISALLOWED_TOOLS).toContain(tool);
     for (const tool of ALLOWED_TOOLS) expect(DISALLOWED_TOOLS).not.toContain(tool);
+  });
+
+  it("ticket 3.37: allows check_page with a list of known actions only, and no other MCP tool", () => {
+    expect(checkToolCall(ws, "mcp__page__check_page", {})).toEqual(allowed);
+    expect(checkToolCall(ws, "mcp__page__check_page", { actions: [{ do: "click", text: "Start" }, { do: "type", selector: "#name", value: "Ada" }, { do: "press", key: "Enter" }, { do: "wait", ms: 500 }], view_only: true })).toEqual(allowed);
+    for (const input of [
+      { url: "http://127.0.0.1/" },
+      { actions: [{ do: "goto", text: "x" }] },
+      { actions: [{ do: "click" }] },
+      { actions: [{ do: "click", selector: "a", text: "b" }] },
+      { actions: [{ do: "type", selector: "#x" }] },
+      { actions: [{ do: "press", key: "Enter; rm" }] },
+      { actions: [{ do: "wait", ms: 10_000 }] },
+      { actions: [{ do: "click", text: "x", script: "alert(1)" }] },
+      { actions: Array.from({ length: 21 }, () => ({ do: "scroll" })) },
+      { view_only: "yes" },
+    ]) {
+      expect(checkToolCall(ws, "mcp__page__check_page", input).allow, JSON.stringify(input).slice(0, 80)).toBe(false);
+    }
+    for (const tool of ["mcp__page__other", "mcp__pages__check_page", "check_page"]) expect(checkToolCall(ws, tool, {}).allow, tool).toBe(false);
   });
 
   it("gives the workspace-relative path of an allowed file", () => {

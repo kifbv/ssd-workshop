@@ -141,8 +141,8 @@ Acceptance criteria (each starts as FAIL):
   refusal and the build goes on (test).
 - WHEN a build runs THEN the build log records how many checks ran and how many errors each found, never page text,
   addresses typed or screenshots (test).
-- WHEN the build eval builds an app seeded with a script error and a wrong library address THEN the finished app
-  opens with no error (eval).
+- ~~WHEN the build eval builds an app seeded with a script error and a wrong library address THEN the finished app
+  opens with no error (eval).~~ Dropped (Franck, 2026-12-04: no build evals).
 - WHEN the builder image is built THEN Chromium starts in it as the non-root user (`docker build` and a smoke run in
   CI or the deploy workflow).
 

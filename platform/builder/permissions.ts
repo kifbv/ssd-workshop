@@ -16,12 +16,19 @@
  */
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { PAGE_CHECK_TOOL, parsePageCheckInput } from "./page-actions.js";
 
 /**
  * The only tools the agent gets: read, write and edit files, list them by pattern, and read a public web page or API
  * answer (ticket 2.15). WebSearch is not here: Claude Code does not offer it on Bedrock (decision "(2.15) WebSearch").
  */
-export const ALLOWED_TOOLS = ["Read", "Write", "Edit", "Glob", "WebFetch"] as const;
+export const BUILT_IN_TOOLS = ["Read", "Write", "Edit", "Glob", "WebFetch"] as const;
+
+/**
+ * Every tool the agent may call: the built-in ones and, since ticket 3.37, `check_page`, the builder's own in-process tool
+ * (./page-check.ts) that opens the app in a fenced headless browser. No other MCP tool is allowed.
+ */
+export const ALLOWED_TOOLS = [...BUILT_IN_TOOLS, PAGE_CHECK_TOOL] as const;
 
 /**
  * Removed from the agent's context as well (belt and braces: the tool list above already leaves them out, and the
@@ -154,10 +161,15 @@ export function workspacePath(workspace: string, path: string): string {
  * joined to its folder and expanded by Claude Code).
  */
 export function checkToolCall(workspace: string, tool: string, input: unknown): ToolDecision {
-  if (!(ALLOWED_TOOLS as readonly string[]).includes(tool)) return deny(`The tool ${JSON.stringify(tool).slice(0, 60)} is not available: only Read, Write, Edit, Glob and WebFetch.`);
+  if (!(ALLOWED_TOOLS as readonly string[]).includes(tool)) return deny(`The tool ${JSON.stringify(tool).slice(0, 60)} is not available: only Read, Write, Edit, Glob, WebFetch and check_page.`);
   if (input === null || typeof input !== "object" || Array.isArray(input)) return deny("The tool call has no input.");
   const fields = input as Record<string, unknown>;
   if (tool === "WebFetch") return checkWebFetch(fields);
+  // Ticket 3.37: check_page reads the workspace itself (its own folder only); its input is a list of actions.
+  if (tool === PAGE_CHECK_TOOL) {
+    const parsed = parsePageCheckInput(fields);
+    return parsed.ok ? { allow: true } : deny(parsed.reason);
+  }
   if (tool === "Glob") {
     const pattern = text(fields.pattern);
     if (pattern === undefined || !plainGlobText(pattern)) {
