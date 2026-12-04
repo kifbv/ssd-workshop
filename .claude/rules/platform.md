@@ -499,3 +499,7 @@ paths:
   Scope a data rule to what it is about (real-world figures and shapes), or it shrinks quiz questions and recipes too.
 - An "unnamed source" check must allow a named source followed by a description ("from Open-Meteo, a free weather
   service"): flag the unnamed phrase only right after a source word (from, using, based on), not anywhere (3.35 try 3).
+- Fix a false positive in a secret detector by changing the text the platform writes, never by exempting shapes in the
+  detector (three tries that relaxed `keysIn` for "- NASA_API_KEY: ..." were each reviewed unsafe; the fix after 3.34
+  changed the spec's Secrets format to "- NAME (what it is for)"). The platform's own messages must pass its own
+  filters: a deploy check reason a participant pastes into the chat goes through `secretValueIn` (`quotedKeyName`).

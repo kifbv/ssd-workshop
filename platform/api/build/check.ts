@@ -451,8 +451,23 @@ export function keysIn(line: string, server = false): string[] {
   return [];
 }
 
+/**
+ * A found key's name as the reason quotes it: without the quotes, spaces, ":", "=" and "," around it (`API_KEY:` becomes
+ * `API_KEY`), so the reason itself never reads as a name given a value. Fix after 3.34: participants paste the reason
+ * into the chat, whose filter (`secretValueIn`) refused "(API_KEY:)"; the platform's own messages pass its own filters.
+ */
+export const quotedKeyName = (name: string): string => {
+  // A loop from each end, not a trailing-run regex: `/[...]+$/` is quadratic on a long run followed by another character.
+  const edge = (char: string, separators: boolean): boolean => /["'`\s]/.test(char) || (separators && /[=:,]/.test(char));
+  let start = 0;
+  let end = name.length;
+  while (start < end && edge(name.charAt(start), false)) start++;
+  while (end > start && edge(name.charAt(end - 1), true)) end--;
+  return name.slice(start, end);
+};
+
 const keyReason = (name: string): string =>
-  `It holds what looks like a key or password for another service (${shorten(name)}). Anything in an app's files is public: use free services that need no key.`;
+  `It holds what looks like a key or password for another service (${shorten(quotedKeyName(name))}). Anything in an app's files is public: use free services that need no key.`;
 
 /** Text that is not UTF-8, or holds NUL bytes, cannot be scanned reliably. A UTF-8 BOM is fine. */
 const NOT_TEXT_REASON = "It is not plain UTF-8 text, so it cannot be checked. Save it as UTF-8 text.";

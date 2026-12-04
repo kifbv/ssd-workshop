@@ -1,5 +1,5 @@
 {
-  "description": "Step 2 (Spec) examples (ticket 1.9): `npm run eval -- spec` sends each one to the real answer call with the spec system prompt. A new-spec example must give a spec with a title, the sections \"What it does\", \"Screens\" and \"Data it keeps\", and one Mermaid flowchart that Mermaid parses and draws (in Chromium, with the page's own diagram.js), naming the keywords; a keeps-spec example (a question) must be answered without a new spec. Ticket 3.20: an app that keeps photos (a drawing gallery) or voice messages (a team board) gets a spec of the same shape naming them. Ticket 3.23: an app whose participant agreed that the workshop's AI suggests tags gets a spec naming the suggestion. Ticket 3.29 (spec-v5 and change-v5): `step` \"change\" sends an example to step 4's change prompt (its currentSpec as the live spec; the answer must carry its What changes list); `sections` names sections the new spec must have, each naming one word of every group (pierrel's \"a photo of the Pyrénées as the background\" must stay a photo in \"## Look\", at step 2 and at step 4; a login with a weekly email goes in \"## Server\"); `avoids` lists text the whole answer must not hold and `answerMentions` word groups the words around the spec must name (a key pasted in a message is named in \"## Secrets\", its value never written, and the participant is pointed to the Secrets form). Ticket 3.35 (spec-v6 and change-v6): every new spec and What changes list must hold no promise of work done before the app runs (\"pre-calculated when the app is built\") and no instruction to the builder (\"the builder must verify\", \"test that\"); `dataSources` lists public sources of which the spec must name one in a sentence saying it is loaded while the app runs, unless it labels its figures approximate (francky's flooded globe, a statistics idea); `fix` marks a bug report at step 4, whose list must have a line starting \"Fix:\" (and a change without it must have none).",
+  "description": "Step 2 (Spec) examples (ticket 1.9): `npm run eval -- spec` sends each one to the real answer call with the spec system prompt. A new-spec example must give a spec with a title, the sections \"What it does\", \"Screens\" and \"Data it keeps\", and one Mermaid flowchart that Mermaid parses and draws (in Chromium, with the page's own diagram.js), naming the keywords; a keeps-spec example (a question) must be answered without a new spec. Ticket 3.20: an app that keeps photos (a drawing gallery) or voice messages (a team board) gets a spec of the same shape naming them. Ticket 3.23: an app whose participant agreed that the workshop's AI suggests tags gets a spec naming the suggestion. Ticket 3.29 (spec-v5 and change-v5): `step` \"change\" sends an example to step 4's change prompt (its currentSpec as the live spec; the answer must carry its What changes list); `sections` names sections the new spec must have, each naming one word of every group (pierrel's \"a photo of the Pyrénées as the background\" must stay a photo in \"## Look\", at step 2 and at step 4; a login with a weekly email goes in \"## Server\"); `avoids` lists text the whole answer must not hold and `answerMentions` word groups the words around the spec must name (a key pasted in a message is named in \"## Secrets\", its value never written, and the participant is pointed to the Secrets form). Ticket 3.35 (spec-v6 and change-v6): every new spec and What changes list must hold no promise of work done before the app runs (\"pre-calculated when the app is built\") and no instruction to the builder (\"the builder must verify\", \"test that\"); `dataSources` lists public sources of which the spec must name one in a sentence saying it is loaded while the app runs, unless it labels its figures approximate (francky's flooded globe, a statistics idea); `fix` marks a bug report at step 4, whose list must have a line starting \"Fix:\" (and a change without it must have none). Fix after 3.34 (spec-v7 and change-v7): every new spec lists its secrets as \"- NAME (what it is for)\", never \"- NAME:\" or \"- NAME =\", and no line may trip the deploy check's key names or the chat filter (francky's NASA key at step 2; a live spec in the old form is rewritten at step 4).",
   "examples": [
     {
       "name": "fitness tracker: first spec",
@@ -307,6 +307,59 @@
           "Secrets"
         ]
       ]
+    },
+    {
+      "name": "a NASA key named at step 2 (francky): Secrets entry as NAME (what it is for)",
+      "check": "new-spec",
+      "history": [
+        {
+          "question": "I'd like a fitness tracker where I log my runs and see my weekly distance.",
+          "answer": "A simple log of your runs with a weekly distance total.\n1. Is it just for you, or for a group?\n2. What do you want to record for each run: distance only, or also time and date?\n3. Should it show anything besides the weekly total?\n4. What can a first version leave out?"
+        },
+        {
+          "question": "Just for me. For each run: the date, the distance in km and how long it took. Show this week's total distance and my longest run. Leave out maps, GPS, sharing and reminders.",
+          "answer": "A personal run log with the date, distance and time of each run, this week's total and your longest run, without maps or sharing. I have enough to write your spec: press \"Write my spec\" when you are ready."
+        },
+        {
+          "question": "Please write my spec.",
+          "answer": "Here is your spec. Ask me anything about it, or ask for a change."
+        }
+      ],
+      "currentSpec": "# Run log\n\n```mermaid\nflowchart TD\n  home[Home] -->|add a run| add[Add a run]\n  add -->|saves| runs[(Runs)]\n  runs -->|weekly total| home\n```\n\n## What it does\nA personal log of your runs. It shows this week's total distance so you can see how much you ran.\n\n## Screens\n- Home: this week's total distance and the list of your runs, newest first.\n- Add a run: the date, the distance in km and how long it took.\n\n## Data it keeps\n- Runs: the date, the distance in km and the time for each run.",
+      "text": "Please also show NASA's astronomy picture of the day on the home screen. I have a NASA API key for it.",
+      "keywords": [
+        "NASA"
+      ],
+      "sections": {
+        "Secrets": [
+          [
+            "NASA"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "a live spec with a secret in the old NAME: form (step 4 change): rewritten as NAME (what it is for)",
+      "check": "new-spec",
+      "step": "change",
+      "history": [],
+      "currentSpec": "# Space picture\n\n```mermaid\nflowchart TD\n  home[Home] -->|reads| nasa[NASA picture service]\n  home -->|save a favourite| favs[(Favourites)]\n  favs -->|list| saved[Favourites screen]\n```\n\n## What it does\nShows NASA's astronomy picture of the day with its explanation, and lets visitors keep their favourite pictures.\n\n## Screens\n- Home: today's picture, its title and explanation, and a button to save it as a favourite.\n- Favourites: the saved pictures, newest first.\n\n## Data it keeps\n- Favourites: the picture, its title and the day it was saved.\n\n## Server\n- Reads NASA's picture of the day with the participant's key.\n\n## Secrets\n- NASA_API_KEY: the key for NASA's imagery service, from NASA's website.",
+      "text": "Please make the background dark blue, like the night sky.",
+      "keywords": [
+        "NASA"
+      ],
+      "sections": {
+        "Secrets": [
+          [
+            "NASA_API_KEY"
+          ]
+        ],
+        "Look": [
+          [
+            "blue"
+          ]
+        ]
+      }
     },
     {
       "name": "team reading list with a sign-in and a weekly email: first spec",

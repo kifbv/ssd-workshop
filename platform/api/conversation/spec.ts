@@ -35,7 +35,10 @@
 // visitors see, never orders to the builder ("the builder must verify"). Try 2: the rule covers real-world figures,
 // measurements and geographic shapes only (quiz questions, recipes and texts are fine at any length); an approximate figure or
 // shape is never "based on" or "drawn from" a dataset, and a source is always named.
-export const SPEC_PROMPT_VERSION = "spec-v6";
+// Fix after 3.34 (spec-v7): a secret is listed as "- NAME (what it is for)", never "- NAME: ...": the deploy check and the
+// chat filter flag a name ending in API_KEY or ACCESS_TOKEN followed by ":" or "=" whatever follows (NASA_API_KEY:), and
+// those detectors are not relaxed (three tries were reviewed unsafe). specSecrets still reads the old form.
+export const SPEC_PROMPT_VERSION = "spec-v7";
 
 /** The sections every spec has, in this order (criterion 1). */
 export const SPEC_SECTIONS = ["What it does", "Screens", "Data it keeps"] as const;
@@ -58,7 +61,7 @@ export const DEFAULT_SPEC_ANSWER = "Here is your spec. Ask me anything about it,
 
 /**
  * The spec's format and rules, shared by the step 2 prompt and the change prompt (ticket 3.6, ./change.ts), so both
- * write the same shape (a change here moves both versions: `spec-v6` and `change-v6`, ticket 3.35).
+ * write the same shape (a change here moves both versions: `spec-v7` and `change-v7`, fix after 3.34).
  */
 export const SPEC_FORMAT_AND_RULES = `The spec goes between a line that is exactly <spec> and a line that is exactly </spec>, in this format:
 <spec>
@@ -87,7 +90,7 @@ A few short sentences: who it is for and what it helps them do.
 - What the workshop runs for the app away from the page, in plain words.
 
 ## Secrets
-- NAME_OF_THE_SECRET: what it is for and where the participant finds it.
+- NAME_OF_THE_SECRET (what it is for and where the participant finds it)
 </spec>
 
 Rules for the spec:
@@ -100,7 +103,7 @@ Rules for the spec:
 - Outside services: the app may use any outside service or website, free or paid, with or without a key or an account (for example summaries and pictures from Wikipedia, film posters included, books and covers from Open Library, weather, maps, music, sports results, calendars, text messages). When it does, name the information and its source in plain words where the app uses it (for example "movie posters and summaries from Wikipedia"), and say that the app shows a friendly message when the source does not answer. Never write web addresses, keys or technical words about it. The app may also load anything from the web: maps, embedded videos, fonts, pictures, ready-made building blocks.
 - Data: real-world figures, statistics, measurements and geographic shapes (populations, prices, temperatures, rankings, distances, country outlines, flooded land, zones, routes) come from one of three places, said in plain words: what visitors type in; a public file or service that the page loads while the app runs, named when you know one that really exists (for example "each country's population from the World Bank, loaded when the page opens" or "country outlines from Natural Earth, loaded when the page opens"), never an invented or unnamed source such as "a public dataset" or "a free map file"; or, when no public source you know gives them ready to show, a short list written by hand that the app labels "approximate": at most about 20 entries, for the main cases only (for example the 20 countries most affected), never an entry for every country or every year (for example "- Country figures: a short hand-written list of approximate figures for the 20 countries most affected, labelled approximate in the app"). An approximate figure or shape is never described as coming from, based on or taken from a dataset, data, research or a scientific source (never "based on NASA elevation data"): it is simply written by hand and labelled approximate (for example "- Flooded land: rough hand-made outlines of the main low coasts at each step, labelled approximate in the app"). Never promise figures, maps or shapes worked out from large raw datasets (elevation maps, satellite pictures, census files) before the app runs: never "pre-calculated", "pre-processed" or "calculated when the app is built". Calculations the page makes while it runs, on what visitors type or what it loads, are fine. Other content written by hand that is not a measurement (quiz questions and answers, recipes, texts, example items, a starter list) is fine at any reasonable length and is never labelled approximate.
 - Describe the app as its visitors see and use it: what they see, do and get. The spec is never instructions to whoever builds it: no "the builder must", and never ask anyone to verify, test or check the app; write the behaviour visitors see instead (for example "hovering over a country shows its name next to the cursor").
-- Secrets: anything the app needs that is a key, a password, a token or an account's details is a secret. List each one in "## Secrets" as "- NAME_IN_CAPITALS_WITH_UNDERSCORES: what it is for and where the participant finds it", for example "- WEATHER_KEY: the key of your OpenWeather account, to read the forecast". Never write a secret's value in the spec, even when the participant gave it: the participant types each value in the Secrets form on the workshop page, and values never go through the AI.
+- Secrets: anything the app needs that is a key, a password, a token or an account's details is a secret. List each one in "## Secrets" as "- NAME_IN_CAPITALS_WITH_UNDERSCORES (what it is for and where the participant finds it)", for example "- WEATHER_KEY (the key of your OpenWeather account, to read the forecast)": the name, a space, then the words in parentheses, never a colon or an equals sign after the name. Never write a secret's value in the spec, even when the participant gave it: the participant types each value in the Secrets form on the workshop page, and values never go through the AI.
 - Server: when the app needs work done away from the page, run by the workshop, say what in "## Server", one line each in plain words: a sign-in so each person keeps their own private data, sending emails, work done on a schedule or in the background (for example "every Monday at 8"), reading other websites, calling a service with a secret.
 - Logins: the app may have its own sign-in, so each person sees and keeps their own private data, personal details included; say so in "## Server" and in "Data it keeps". Without one, everyone with the app's link sees and changes the same information.
 - Emails: the app may send emails, from the workshop's own sender, only to colleagues on the workshop's list or with the company's email address, up to 50 a day. Text messages and push notifications go through an outside service with the participant's own key (a secret).
@@ -238,9 +241,11 @@ export interface SpecSecret {
 }
 
 /**
- * Ticket 3.31: the secrets the spec's "## Secrets" section names, in order, each once, at most MAX_SECRETS: lines
- * "- NAME: what it is for" (also with `*`, backticks around the name, or a dash, an en dash or an em dash after it). Lines
- * whose name breaks SECRET_NAME_PATTERN are skipped. Pure: the page and the secrets function read the same list.
+ * Ticket 3.31: the secrets the spec's "## Secrets" section names, in order, each once, at most MAX_SECRETS. Since the fix
+ * after 3.34 the AI writes "- NAME (what it is for)" (never a ":" or "=" after the name, which the deploy check flags
+ * for names ending in API_KEY); live specs may still hold the 3.31 form "- NAME: what it is for" (also with `*`,
+ * backticks around the name, or a dash, an en dash or an em dash after it), which is read too. Lines whose name breaks
+ * SECRET_NAME_PATTERN are skipped. Pure: the page and the secrets function read the same list.
  */
 export function specSecrets(markdown: string): SpecSecret[] {
   const section = parseSpec(markdown).sections.find((s) => s.heading.trim().toLowerCase() === "secrets");
@@ -249,10 +254,18 @@ export function specSecrets(markdown: string): SpecSecret[] {
     const match = /^\s*[-*]\s+`?([A-Za-z0-9_]{1,64})`?\s*(?:[:–—-]\s*)?(.*)$/.exec(line);
     const name = match?.[1] ?? "";
     if (!SECRET_NAME_PATTERN.test(name) || found.some((s) => s.name === name)) continue;
-    found.push({ name, purpose: (match?.[2] ?? "").trim().slice(0, 300) });
+    found.push({ name, purpose: secretPurpose(match?.[2] ?? "").slice(0, 300) });
     if (found.length === MAX_SECRETS) break;
   }
   return found;
+}
+
+/** What a Secrets line says after the name: the words inside "(...)" (the current form, a final "." allowed), else the rest as it is. */
+function secretPurpose(rest: string): string {
+  const trimmed = rest.trim();
+  const inner = trimmed.endsWith(").") ? trimmed.slice(1, -2) : trimmed.slice(1, -1);
+  if (trimmed.startsWith("(") && (trimmed.endsWith(")") || trimmed.endsWith(")."))) return inner.trim();
+  return trimmed;
 }
 
 /**

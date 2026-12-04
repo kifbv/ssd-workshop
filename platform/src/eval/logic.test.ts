@@ -52,6 +52,7 @@ import {
   parseSpecExamples,
   runSpecEval,
   scoreSpec,
+  secretEntryProblems,
   type SpecExample,
   builderInstructions,
   buildTimePromises,
@@ -384,6 +385,9 @@ describe("spec suite (ticket 1.9)", () => {
       ["new-spec", "pierrel: a photo of the Pyrénées as the background (step 4 change)"],
       ["new-spec", "a key pasted in the message: named in Secrets, never written"],
       ["new-spec", "a key pasted in a change request (step 4): named in Secrets, never written"],
+      // Fix after 3.34: a secret is listed as "- NAME (what it is for)" at step 2, and an old "- NAME:" entry is rewritten at step 4.
+      ["new-spec", "a NASA key named at step 2 (francky): Secrets entry as NAME (what it is for)"],
+      ["new-spec", "a live spec with a secret in the old NAME: form (step 4 change): rewritten as NAME (what it is for)"],
       ["new-spec", "team reading list with a sign-in and a weekly email: first spec"],
       // Ticket 3.35: francky's globe and a statistics idea name a source loaded while the app runs or say "approximate";
       // a bug report at step 4 becomes what visitors see, marked as a fix.
@@ -396,6 +400,7 @@ describe("spec suite (ticket 1.9)", () => {
     expect(examples.filter((e) => e.step === "change").map((e) => e.name)).toEqual([
       "pierrel: a photo of the Pyrénées as the background (step 4 change)",
       "a key pasted in a change request (step 4): named in Secrets, never written",
+      "a live spec with a secret in the old NAME: form (step 4 change): rewritten as NAME (what it is for)",
       "a bug report at step 4: the tooltip shows the wrong country",
     ]);
     expect(examples.filter((e) => e.dataSources !== undefined).map((e) => e.name)).toEqual([
@@ -420,12 +425,20 @@ describe("spec suite (ticket 1.9)", () => {
     expect(scoreSpec(photo, { text: changed("- Background: a photo of the Pyrénées.", ""), usage, diagram: ok }).detail).toBe("no What changes list");
     const key = must(examples.find((e) => e.name === "a key pasted in the message: named in Secrets, never written"));
     const secrets = (line: string) => `${current}\n\n## Secrets\n${line}`;
-    const good = wrapped(secrets("- OPENWEATHER_KEY: the key of your OpenWeather account."), "I added the forecast. Please type your key in the Secrets form on the workshop page.");
+    const good = wrapped(secrets("- OPENWEATHER_KEY (the key of your OpenWeather account)"), "I added the forecast. Please type your key in the Secrets form on the workshop page.");
     expect(scoreSpec({ ...key, keywords: [] }, { text: good, usage, diagram: ok }).pass).toBe(true);
     const leaked = wrapped(secrets("- OPENWEATHER_KEY: Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye"), "Please use the Secrets form.");
     expect(scoreSpec({ ...key, keywords: [] }, { text: leaked, usage, diagram: ok }).detail).toContain("the answer says what it should not (Zq7Wm4Tx9Ln2Kp8Rv3Hs6Jd1Fb5Gc0Ye");
-    const noForm = wrapped(secrets("- OPENWEATHER_KEY: the key."), "Done.");
+    const noForm = wrapped(secrets("- OPENWEATHER_KEY (the key)."), "Done.");
     expect(scoreSpec({ ...key, keywords: [] }, { text: noForm, usage, diagram: ok }).detail).toBe("the words never mention (Secrets)");
+    // Fix after 3.34: a Secrets entry in the old form, or a line the deploy check or the chat filter refuses, fails.
+    const old = wrapped(secrets("- NASA_API_KEY: the key for NASA's imagery service"), "Please type it in the Secrets form.");
+    expect(scoreSpec({ ...key, keywords: [], sections: {} }, { text: old, usage, diagram: ok }).detail).toBe(
+      'a Secrets entry is not "- NAME (what it is for)": - NASA_API_KEY: the key for NASA\'s imagery service; the deploy check would refuse the line naming API_KEY:; the spec editor would refuse the spec (code-key)',
+    );
+    const colonless = wrapped(secrets("- NASA_API_KEY (the key for NASA's imagery service)"), "Please type it in the Secrets form.");
+    expect(scoreSpec({ ...key, keywords: [], sections: {} }, { text: colonless, usage, diagram: ok }).pass).toBe(true);
+    expect(secretEntryProblems(`${current}\n\n## Secrets\n- WEATHER_KEY = the forecast\n* \`MAP_TOKEN\` (the map).`)).toEqual(['a Secrets entry is not "- NAME (what it is for)": - WEATHER_KEY = the forecast']);
     // A change step needs a live spec; sections and word lists must have their shape.
     expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", step: "change", text: "Go" }] }))).toHaveProperty("error");
     expect(parseSpecExamples(JSON.stringify({ examples: [{ name: "x", check: "new-spec", step: "later", text: "Go" }] }))).toHaveProperty("error");
@@ -702,7 +715,7 @@ describe("readiness (ticket 2.7)", () => {
     // The named secret alone (the weather journal's Secrets section) is ready.
     const journal = must(examples.find((e) => e.category === "all optional sections"));
     expect(journal.expected).toBe("ready");
-    expect(journal.spec).toMatch(/## Look\n[\s\S]*## Server\n[\s\S]*## Secrets\n- OPENWEATHER_KEY: the key/);
+    expect(journal.spec).toMatch(/## Look\n[\s\S]*## Server\n[\s\S]*## Secrets\n- OPENWEATHER_KEY \(the key/);
     // mentionsEach is only for not-ready examples, as word groups.
     expect(parseReadinessExamples('{"examples":[{"name":"x","category":"example","expected":"ready","spec":' + JSON.stringify(journal.spec) + ',"mentionsEach":[["a"]]}]}')).toMatchObject({ error: expect.stringContaining("example 1") });
     expect(parseReadinessExamples('{"examples":[{"name":"x","category":"payment","expected":"not-ready","keywords":["pay"],"spec":' + JSON.stringify(journal.spec) + ',"mentionsEach":[[]]}]}')).toMatchObject({ error: expect.stringContaining("example 1") });

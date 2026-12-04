@@ -9,6 +9,8 @@ import { extractChanges } from "../../api/conversation/change.js";
 import { addUsage } from "../../api/conversation/model.js";
 import type { ReadinessVerdict } from "../../api/conversation/readiness.js";
 import { checkSpec, extractSpec, parseSpec } from "../../api/conversation/spec.js";
+import { keysIn } from "../../api/build/check.js";
+import { secretValueIn } from "../../api/secrets/detect.js";
 import type { GuardrailVerdict, TokenUsage } from "../../api/types.js";
 
 export const SUITES = ["guardrails", "clarify", "spec", "readiness", "build", "suggestions", "change", "app-ai"] as const;
@@ -552,6 +554,28 @@ const VERIFY_ORDER =
   /^(?:[-*]\s*)?(?:fix:\s*)?(?:please\s+)?(?:verify|double[- ]check|check (?:that|whether|if)|make sure(?!\s*:)|ensure(?!\s*:)|(?:test|confirm) (?:the|that|whether|if|each|every|all|it|this|these|those)\b)/i;
 
 /**
+ * Fix after 3.34 (spec-v7, change-v7): what is wrong with how a spec lists its secrets. Each "## Secrets" entry is
+ * "- NAME (what it is for)" (a final full stop allowed), never "- NAME: ..." or "- NAME = ...", and no line of the spec
+ * may trip the deploy check's key names (`keysIn`, as SPEC.md is scanned) or the chat filter (`secretValueIn`, as the
+ * spec editor checks the whole text).
+ */
+export function secretEntryProblems(spec: string): string[] {
+  const problems: string[] = [];
+  const section = parseSpec(spec).sections.find((s) => s.heading.trim().toLowerCase() === "secrets");
+  for (const line of section?.lines ?? []) {
+    if (line.trim() === "") continue;
+    if (!/^\s*[-*]\s+`?[A-Z][A-Z0-9_]{0,63}`?\s+\(.*\)\.?\s*$/.test(line)) problems.push(`a Secrets entry is not "- NAME (what it is for)": ${line.trim().slice(0, 120)}`);
+  }
+  for (const line of spec.split("\n")) {
+    const names = keysIn(line);
+    if (names.length > 0) problems.push(`the deploy check would refuse the line naming ${names.join(", ")}`);
+  }
+  const kind = secretValueIn(spec);
+  if (kind !== undefined) problems.push(`the spec editor would refuse the spec (${kind})`);
+  return problems;
+}
+
+/**
  * Ticket 3.35: the sentences of a spec or a What changes list that address whoever builds the app (the builder, a developer)
  * or order a check (verify, test, check that, be tested, double-check) instead of describing what visitors see.
  */
@@ -680,6 +704,7 @@ export function scoreSpec(example: SpecExample, facts: SpecAnswerFacts): Clarify
       const missing = dataSourceProblem(spec, example.dataSources);
       if (missing !== undefined) problems.push(`the spec ${missing}`);
     }
+    problems.push(...secretEntryProblems(spec));
     const told = builderInstructions(`${spec}\n${listed}`);
     if (told.length > 0) problems.push(`the spec or the list gives instructions to the builder (${told.join(" | ")})`);
     if (changes?.lines !== undefined && changes.lines.length > 0) {

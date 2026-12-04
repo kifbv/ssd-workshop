@@ -187,7 +187,7 @@ async function proposeChart(s: ReturnType<typeof setup>): Promise<string> {
   return json(res)["id"] as string;
 }
 
-describe("the change answer (change-v6)", () => {
+describe("the change answer (change-v7)", () => {
   it("splits the words, the new spec and the What changes list; a question has neither; broken answers throw", () => {
     expect(readChangeAnswer(changeReply(CHART_SPEC, ["Adds a weekly chart screen", "  Keeps   everything\telse "]).text)).toEqual({
       text: "I added a weekly chart.",
@@ -220,7 +220,10 @@ describe("the change answer (change-v6)", () => {
     expect(CHANGE_SYSTEM_PROMPT).toContain(SPEC_FORMAT_AND_RULES);
     // Ticket 3.29: the shared rules of spec-v5 moved the change prompt's version too; any change, several at once, no
     // list of what cannot be built, no payments, secret values to the Secrets form, looks kept.
-    expect(CHANGE_PROMPT_VERSION).toBe("change-v6");
+    expect(CHANGE_PROMPT_VERSION).toBe("change-v7");
+    // Fix after 3.34 (change-v7): a live spec's Secrets entries in the old "- NAME: ..." form are rewritten and listed.
+    expect(CHANGE_SYSTEM_PROMPT).toContain('When the live spec lists a secret in "## Secrets" with a colon or an equals sign after its name');
+    expect(CHANGE_SYSTEM_PROMPT).toContain('rewrite each such line in the form below ("- WEATHER_KEY (the key of your OpenWeather account)"), keeping the name and the words, as part of the change, and add the line "- Tidies how the secrets are listed" to the list.');
     // Ticket 3.35 (change-v6): a bug report becomes the behaviour visitors should see, its list line marked "Fix: ", which
     // the builder's change prompt receives as it is; a spec that promises work before the app runs is rewritten.
     expect(CHANGE_SYSTEM_PROMPT).toContain('When the participant reports something that does not work as they expect (a bug');

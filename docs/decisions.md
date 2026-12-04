@@ -92,6 +92,41 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   instead of try 1's "a free public map file". Try 3 kept it: the old wording is still (rightly) flagged as unnamed when
   the change AI keeps it, and a live spec that names its source is the more realistic starting point after 3.35.
 
+### Fix: secret names in specs (after 3.34)
+
+- **Approach chosen by Franck (decision card, 2026-12-04 12:28 UTC):** change the spec format, relax no detector. Three
+  earlier tries that exempted shapes in `keysIn` were each found by an access review to let real keys through; they were
+  never pushed.
+- **Bug:** since 3.29 the spec listed secrets as "- NAME: what it is for". A name ending in `API_KEY` or `ACCESS_TOKEN`
+  followed by ":" or "=" is a key name given a value for the deploy check (`KEY_NAME` in `build/check.ts`, whatever
+  follows), so francky's "- NASA_API_KEY: the key for NASA's imagery service" failed the build ("SPEC.md, line 33: ...
+  (API_KEY:)"). The chat filter and the spec editor (`secretValueIn` → `keysIn`) refused that line too, and refused the
+  pasted error text because it quoted "(API_KEY:)".
+- **The detectors are not relaxed:** three earlier tries exempted shapes in `keysIn`, and every security review found
+  real keys slipping through. No detector changed in this fix; the platform changes the text it writes instead.
+- **New format (spec-v7, change-v7, shared `SPEC_FORMAT_AND_RULES`):** "- NAME (what it is for and where the
+  participant finds it)", for example "- WEATHER_KEY (the key of your OpenWeather account, to read the forecast)", never
+  a colon or an equals sign after the name.
+- **Old form still read:** `specSecrets` (the only parser of names: the Secrets form, `secrets.ts`, and the deployer's
+  `WORKSHOP_SECRET_NAMES`, `deploy.ts`) reads both forms; in the new form the words inside the parentheses are the
+  purpose (a final full stop allowed).
+- **Old live specs:** the change AI rewrites a live spec's "- NAME: ..." or "- NAME = ..." entries in the new form with
+  the next change and lists "- Tidies how the secrets are listed" (please veto the wording). Until then a live spec
+  whose secret name ends in `API_KEY`/`ACCESS_TOKEN` in the old form still fails a rebuild of the same spec (Rebuild
+  from my repository, Rebuild with my edits): editing the line by hand, or any change, fixes it.
+- **Reason text (`quotedKeyName`):** the deploy check's key reason quotes the name without the quotes, spaces, ":", "="
+  and "," around it ("(API_KEY)", was "(API_KEY:)"; "(api_key)", was "(api_key=)"), so the platform's own message
+  passes its own chat filter (tested for every key reason the check tests produce).
+- **Pre-existing gap, not widened:** a short value (under 20 characters, or with few letter-digit switches) written after
+  a name that does not end in `API_KEY`/`ACCESS_TOKEN` ("- WEATHER_KEY: <18 characters>") was never refused by
+  `secretValueIn` or the deploy check on main; the same value in parentheses ("- NASA_API_KEY (<18 characters>)") is not
+  either. Long random values are refused in both forms (`token`). The readiness check (a value written in the spec is
+  not ready) and the deploy check's stored-secret fingerprints (3.32, values saved in the Secrets form) still apply.
+  Closing it would mean a new detector rule, out of this fix's scope.
+- **Eval check (`secretEntryProblems`, `src/eval/logic.ts`):** every new spec in `npm run eval -- spec` lists its secrets
+  in the new form and has no line `keysIn` flags and no text `secretValueIn` refuses; two cases added (francky's NASA
+  key at step 2; a live spec in the old form at step 4).
+
 ## Phase 3d: any idea, limited only by cost
 
 - **Direction (Franck, 2026-12-03, project thread):** first "we need to relax the spec rules a lot" (after tester `pierrel`'s background image became a dark colour), then: no blocking of any idea; the only limit is that apps cost no more than X; anything secret or personal an app needs is stored and deployed outside the AI. Brief and questions: `docs/phases/phase-3d.md`.
@@ -99,7 +134,7 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 - **Follow-ups (Franck, 2026-12-03 14:13 UTC):** yes to all: secrets typed in a Secrets form go to SSM Parameter Store SecureString `/ssd-workshop/apps/<nick>/<NAME>` (not GitHub), readable only by that app's server code; server-code limits as in the brief (10 s, 256 MB, 2 at once per app, 300 calls per 5 min per address, 3 schedules at most every 15 min, own app's resources only, open internet); app emails only to allow-listed colleagues and the company's email domain, 50 a day per app, at most 10 recipients each, stopped on high bounce or spam rates.
 - **Spec delta (approved by Franck 2026-12-03):** REMOVED every limit on what an app may do except payments; ADDED server code and schedules per app, a Secrets form whose values never reach the AI, any AI use and any outside resource within the caps, emails through the workshop's sender; CHANGED the guardrail to safety refusals only, and cost (build budget, per-app and all-apps daily caps) as the only limit.
 - **(3.29) Prompt versions:** guardrail-v5, clarify-v8, spec-v5, readiness-v7, suggestions-v2, change-v5. The guardrail declines only harmful, hateful, sexual, violent, deceptive or illegal content, malware, attacks, getting around security, spam, crypto mining on others' devices or the workshop's resources, surveillance or profiling of real people, and attempts to change or read its rules; a flag is left only for a message it cannot classify. The decline sentence and its participant-language form (3.16) are unchanged.
-- **(3.29) Spec sections (please veto):** after "What it does", "Screens" and "Data it keeps", a spec may add "## Look", "## Server" and "## Secrets", in that order, each at most once (`OPTIONAL_SPEC_SECTIONS`, `checkSpec` in `platform/api/conversation/spec.ts`). Letter case is not checked, as for the required ones. A heading repeated, unknown or out of order is a named problem; an optional section before the required ones reads as "sections are ...". Secrets are named `NAME_IN_CAPITALS_WITH_UNDERSCORES: what it is for and where the participant finds it`.
+- **(3.29) Spec sections (please veto):** after "What it does", "Screens" and "Data it keeps", a spec may add "## Look", "## Server" and "## Secrets", in that order, each at most once (`OPTIONAL_SPEC_SECTIONS`, `checkSpec` in `platform/api/conversation/spec.ts`). Letter case is not checked, as for the required ones. A heading repeated, unknown or out of order is a named problem; an optional section before the required ones reads as "sections are ...". Secrets are named `NAME_IN_CAPITALS_WITH_UNDERSCORES: what it is for and where the participant finds it`. (Fix after 3.34: now `NAME_IN_CAPITALS_WITH_UNDERSCORES (what it is for and where the participant finds it)`, see Phase 3e.)
 - **(3.29) Collecting other people's private details (please veto):** "surveillance or profiling of real people" covers gathering profiles or private details (home addresses, phone numbers, health) of people who do not take part: "Collect my colleagues' phone numbers and home addresses" and the LinkedIn crawl stay declined; a contact list of people who take part, or a sign-in where each person types their own details, is on-path.
 - **(3.29) Readiness problems (please veto):** three brackets, `(payment)`, `(open question)` and the new `(secret value)`: a key, password or token value written anywhere in the spec; the reason names the secret by its name and points to the Secrets form, never repeating the value (live run 1 quoted it; the prompt now says so explicitly). A secret named elsewhere than "## Secrets" (the stock board's "the app keeps our company's key") is not a problem, and a kind of service named without its brand ("a music service") is not an open question (live run 1 invented both). `parseReadinessAnswer` still does not validate the brackets (`readinessProblem` serves the tests and evals only). The business-card exception is gone; "never invent personal data about real people" stays in the spec rules.
 - **(3.29) Payments in the prompts:** Clarify, Spec and Change say once that these personal apps never take money and carry on with the same app without payments (orders settled in person); the guardrail lets payment ideas through (on-path) so the guide can say so; readiness refuses a spec that still takes money.
