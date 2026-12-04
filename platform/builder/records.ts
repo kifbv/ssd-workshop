@@ -74,9 +74,11 @@ export interface BuildRecords {
   addFeed(buildId: string, attemptId: string, events: readonly FeedEvent[], nowIso: string): Promise<boolean>;
   /**
    * Stores the commit the builder pushed (`pushedCommit`, the deployer's commit binding) and appends `events`, only
-   * while the build is `building` under this launch and has no pushed commit. False when refused.
+   * while the build is `building` under this launch and has no pushed commit. Ticket 3.38: with `pageErrors` (a whole
+   * number from 1), also how many errors the runner's last page check still found (`pageErrors`; absent otherwise).
+   * False when refused.
    */
-  handOver(buildId: string, attemptId: string, commit: string, events: readonly FeedEvent[], nowIso: string): Promise<boolean>;
+  handOver(buildId: string, attemptId: string, commit: string, events: readonly FeedEvent[], nowIso: string, pageErrors?: number): Promise<boolean>;
   /** Marks the build `failed` with `reasons`, only while it is `building` under this launch. False when refused. */
   markFailed(buildId: string, attemptId: string, reasons: readonly string[], nowIso: string): Promise<boolean>;
   /** Adds tokens and cost to the participant's `USAGE` totals (atomic ADD). */
@@ -214,13 +216,22 @@ export class DynamoBuildRecords implements BuildRecords {
     );
   }
 
-  handOver(buildId: string, attemptId: string, commit: string, events: readonly FeedEvent[], nowIso: string): Promise<boolean> {
+  handOver(buildId: string, attemptId: string, commit: string, events: readonly FeedEvent[], nowIso: string, pageErrors?: number): Promise<boolean> {
+    // Ticket 3.38: the count only, never page text; written in the same conditional update as the commit.
+    const errors = pageErrors !== undefined && Number.isInteger(pageErrors) && pageErrors >= 1 ? pageErrors : undefined;
     return this.update(
       buildKey(buildId),
-      "SET #pushedCommit = :commit, #feed = list_append(if_not_exists(#feed, :empty), :events), #updatedAt = :now",
+      `SET #pushedCommit = :commit, #feed = list_append(if_not_exists(#feed, :empty), :events), #updatedAt = :now${errors === undefined ? "" : ", #pageErrors = :pageErrors"}`,
       `attribute_exists(pk) AND ${THIS_ATTEMPT} AND attribute_not_exists(#pushedCommit)`,
-      { "#pushedCommit": "pushedCommit", "#feed": "feed", "#updatedAt": "updatedAt", ...attemptNames },
-      { ":commit": str(commit), ":empty": { L: [] }, ":events": feedList(events), ":now": str(nowIso), ...attemptValues(attemptId) },
+      { "#pushedCommit": "pushedCommit", "#feed": "feed", "#updatedAt": "updatedAt", ...attemptNames, ...(errors === undefined ? {} : { "#pageErrors": "pageErrors" }) },
+      {
+        ":commit": str(commit),
+        ":empty": { L: [] },
+        ":events": feedList(events),
+        ":now": str(nowIso),
+        ...attemptValues(attemptId),
+        ...(errors === undefined ? {} : { ":pageErrors": num(errors) }),
+      },
     );
   }
 

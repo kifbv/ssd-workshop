@@ -27,6 +27,7 @@ import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { downloadArchive } from "../api/deploy/github.js";
 import { DEPLOY_QUEUE_URL, MODELS, REGION, TABLE_NAME } from "../api/settings.js";
 import { errorName } from "../api/sign-in/code-request.js";
+import { finalPageCheck } from "./page-check.js";
 import { SqsDeployQueue } from "./queue.js";
 import { builderAgent, proxyAgent } from "./production.js";
 import { DynamoBuildRecords } from "./records.js";
@@ -63,6 +64,9 @@ async function main(): Promise<number> {
     model: MODELS.build,
     now: () => new Date(),
     log: (entry) => console.log(JSON.stringify(entry)),
+    // Ticket 3.38: the runner's own check of the finished app (the agent's Bedrock proxy is closed by then, and the fence
+    // refuses loopback anyway). It never logs; the runner logs its counts.
+    pageCheck: (workspace) => finalPageCheck(workspace),
   };
   const outcome = await runBuild(job, deps);
   return outcome === "failed" ? 1 : 0;

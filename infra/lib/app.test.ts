@@ -2335,6 +2335,14 @@ describe("budget attributes (ticket 3.3)", () => {
     }
     // The builder task reads nothing outside BUILD#* (no spec version, no message text): its statements are checked whole below.
   });
+
+  it("WHEN the synthesized stacks are inspected THEN only the builder task may write a build's pageErrors (ticket 3.38)", () => {
+    const writers = participantWriters("BUILD#2026-11-24T10-00-00-000Z-0101010101010101");
+    for (const w of writers) expect(w.attributes, w.role).not.toContain("*");
+    expect([...new Set(writers.filter((w) => w.attributes.includes("pageErrors")).map((w) => w.role))]).toEqual([BUILDER_TASK_ROLE_NAME]);
+    expect([...BUILDER_BUILD_UPDATE_ATTRIBUTES]).toContain("pageErrors");
+    expect([...BUILDER_BUILD_READ_ATTRIBUTES]).not.toContain("pageErrors");
+  });
 });
 
 describe("api stack: data API for apps (ticket 2.4)", () => {

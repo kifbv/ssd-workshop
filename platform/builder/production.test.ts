@@ -31,4 +31,9 @@ describe("the builder task's agent (platform/builder/main.ts)", () => {
     expect(main).toMatch(/agent: builderAgent\(process\.env, /);
     expect(main).not.toMatch(/ClaudeAgent|webProxyEnvironment/);
   });
+
+  it("ticket 3.38: main.ts gives the runner its final page check, with no web proxy", () => {
+    const main = readFileSync(fileURLToPath(new URL("./main.ts", import.meta.url)), "utf8");
+    expect(main).toMatch(/pageCheck: \(workspace\) => finalPageCheck\(workspace\)/);
+  });
 });

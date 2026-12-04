@@ -700,6 +700,22 @@ aws logs filter-log-events --log-group-name /ecs/ssd-workshop-builder --filter-p
 `pageChecks` 0 means the builder never called `check_page`; `pageChecksStopped` above 0 on every build means Chromium
 does not start or runs past 30 s in the task (memory, CPU): look at the task's stopped reason in ECS.
 
+## Check after the final check deploy (ticket 3.38)
+
+No infrastructure change but one attribute: the builder task role may now write `pageErrors` on a build (the IAM
+attribute list). After the deploy, build or change a test app, then read its `final-check` line:
+
+```sh
+aws logs filter-log-events --log-group-name /ecs/ssd-workshop-builder --filter-pattern '{ $.phase = "final-check" }' \
+  --max-items 5 --query 'events[].message' --output text
+# expect: "finalCheckErrors":[0] and "fixTurn":"none" on a clean app; [n, m] and "fixTurn":"ran" after a fix turn;
+# "finalChecksStopped":0; counts only, no page text or address
+```
+
+If a build kept errors (`finalCheckErrors` ending above 0), step 4 of that participant shows "The app was published, but
+it still shows an error. Ask for a change and describe what you see." A `fixTurn` of `skipped` means the agent left less
+than 3 minutes of its 20; `AccessDeniedException` on the hand-over would mean the role's attribute list was not deployed.
+
 ## Check after the libraries and looks deploy (ticket 3.30)
 
 CloudFront gets a new apps headers policy, `ssd-workshop-apps-v4` (v3 stays, retained: Franck may delete it after the

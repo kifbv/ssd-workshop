@@ -193,6 +193,8 @@
         </ol>
         <p id="build-now" class="notice" role="status" aria-live="polite"></p>
         <ul id="build-reasons" class="reasons" aria-label="What went wrong" hidden></ul>
+        <!-- Ticket 3.38: the published app still shows an error (the builder's last page check). -->
+        <p id="build-page-errors" class="notice page-errors" role="status" hidden></p>
 
         <aside id="build-behind" class="behind" aria-labelledby="build-behind-heading">
           <h3 id="build-behind-heading">Behind the scenes</h3>
@@ -219,6 +221,8 @@
       <section id="screen-live" class="card" data-screen aria-labelledby="live-heading" hidden>
         <h2 id="live-heading" tabindex="-1">Step 4: Live</h2>
         <p class="live-title"><strong>Your app is live</strong></p>
+        <!-- Ticket 3.38: the published app still shows an error (the builder's last page check): ask for a change. -->
+        <p id="live-page-errors" class="notice page-errors" role="status" hidden></p>
         <div id="live-failed" class="notice live-failed" role="status" hidden>
           <p id="live-failed-text"></p>
           <ul id="live-failed-reasons" class="reasons" aria-label="What went wrong"></ul>

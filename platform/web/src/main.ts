@@ -48,6 +48,7 @@ import {
   feedLines,
   isRunning,
   nowText,
+  showsPageErrorsNote,
   showsStepFour,
   stageStates,
   type Build,
@@ -686,6 +687,7 @@ function renderBuild(build: Build): void {
   const now = byId("build-now");
   now.textContent = nowText(build);
   now.dataset["tone"] = failed ? "error" : "info";
+  showPageErrorsNote("build-page-errors", build);
   const reasons = byId("build-reasons");
   const shownReasons = failed ? (build.failureReasons ?? []) : [];
   reasons.hidden = shownReasons.length === 0;
@@ -725,6 +727,17 @@ function renderBuild(build: Build): void {
       return li;
     }),
   );
+}
+
+/**
+ * Ticket 3.38: the note that the published app still shows an error (step 3's and step 4's own line), from the API's
+ * count only; the text is fixed (textContent).
+ */
+function showPageErrorsNote(id: string, build: Build): void {
+  const note = byId(id);
+  const shown = showsPageErrorsNote(build);
+  note.hidden = !shown;
+  note.textContent = shown ? PHASE_3_TEXTS.pageErrorsNote : "";
 }
 
 /** Step 3's first-build "Behind the scenes" text, as index.html has it (a change build shows another). */
@@ -807,6 +820,7 @@ function showLive(build: Build, linkRound: number): void {
     repository.textContent = build.repositoryUrl;
   }
   byId("live-repository").hidden = build.repositoryUrl === undefined;
+  showPageErrorsNote("live-page-errors", build);
   const failed = build.status === "failed";
   byId("live-failed").hidden = !failed;
   byId("live-failed-text").textContent = failed ? changeBuildFailedText(build.changeNumber) : "";

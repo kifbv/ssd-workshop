@@ -404,6 +404,8 @@ export interface StoredBuild {
   kind: "first" | "change";
   /** Ticket 3.6, change builds: which change it is. */
   changeNumber?: number;
+  /** Ticket 3.38: how many errors the builder's last page check still found (a whole number from 1; absent: none or not checked). */
+  pageErrors?: number;
 }
 
 /**

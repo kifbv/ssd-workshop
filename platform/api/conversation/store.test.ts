@@ -678,7 +678,7 @@ describe("DynamoConversationStore", () => {
       ],
     });
     const input = (sent[0] as GetItemCommand).input;
-    expect(input.ProjectionExpression).toBe("#type, #buildId, #participantId, #status, #failureReasons, #nickname, #feed, #queueKey, #kind, #changeNumber");
+    expect(input.ProjectionExpression).toBe("#type, #buildId, #participantId, #status, #failureReasons, #nickname, #feed, #queueKey, #kind, #changeNumber, #pageErrors");
     expect(Object.keys(input.ExpressionAttributeNames ?? {}).sort()).toEqual([
       "#buildId",
       "#changeNumber",
@@ -686,11 +686,22 @@ describe("DynamoConversationStore", () => {
       "#feed",
       "#kind",
       "#nickname",
+      "#pageErrors",
       "#participantId",
       "#queueKey",
       "#status",
       "#type",
     ]);
+  });
+
+  it("ticket 3.38: reads a build's pageErrors as a whole number from 1, anything else as none", async () => {
+    const item = (pageErrors?: { N?: string; S?: string }) => ({
+      Item: { type: { S: "build" }, buildId: { S: "b-1" }, participantId: { S: "p-1" }, status: { S: "live" }, ...(pageErrors === undefined ? {} : { pageErrors }) },
+    });
+    const { client } = stubClient([item({ N: "2" }), item({ N: "0" }), item({ N: "1.5" }), item({ S: "3" }), item()]);
+    const store = new DynamoConversationStore(client, TABLE);
+    expect((await store.getBuild("b-1"))?.pageErrors).toBe(2);
+    for (let i = 0; i < 4; i += 1) expect(await store.getBuild("b-1")).not.toHaveProperty("pageErrors");
   });
 
   it("ticket 3.4: reads a queued build's place and counts the entries ahead of it with a COUNT-only Query of BUILD_QUEUE (QUEUE_COUNT_ATTRIBUTES)", async () => {

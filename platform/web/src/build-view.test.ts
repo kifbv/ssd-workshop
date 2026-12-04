@@ -1,6 +1,7 @@
 // Ticket 2.10: the step 3 page's rules (build-view.ts).
 import { describe, expect, it } from "vitest";
 import {
+  showsPageErrorsNote,
   behindPart,
   BUILD_TEXTS,
   buildResult,
@@ -83,6 +84,20 @@ describe("parseBuild and buildResult", () => {
     expect(buildResult({ status: 429, body: {} })).toEqual({ kind: "show", message: MESSAGES.retry, tone: "info" });
     expect(buildResult({ status: 0, body: null })).toEqual({ kind: "show", message: MESSAGES.offline, tone: "error" });
     expect(buildResult({ status: 500, body: {} })).toEqual({ kind: "show", message: MESSAGES.failed, tone: "error" });
+  });
+});
+
+describe("ticket 3.38: pageErrors", () => {
+  const base = { buildId: "b-1", feed: [] };
+  it("keeps a whole number from 1 only, and shows the note only for a live build", () => {
+    expect(parseBuild({ ...base, status: "live", pageErrors: 2 })?.pageErrors).toBe(2);
+    for (const pageErrors of [0, -1, 1.5, "2", true, null]) expect(parseBuild({ ...base, status: "live", pageErrors }), String(pageErrors)).not.toHaveProperty("pageErrors");
+    const live = parseBuild({ ...base, status: "live", pageErrors: 1 });
+    const deploying = parseBuild({ ...base, status: "deploying", pageErrors: 1 });
+    expect(live !== undefined && showsPageErrorsNote(live)).toBe(true);
+    expect(deploying !== undefined && showsPageErrorsNote(deploying)).toBe(false);
+    const clean = parseBuild({ ...base, status: "live" });
+    expect(clean !== undefined && showsPageErrorsNote(clean)).toBe(false);
   });
 });
 

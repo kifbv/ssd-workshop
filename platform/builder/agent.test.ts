@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, describe, expect, it } from "vitest";
-import { AGENT_SETTINGS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, SERVER_GUIDANCE, DATA_GUIDANCE, FIX_GUIDANCE, PAGE_CHECK_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
+import { AGENT_SETTINGS, MAX_FIX_TURNS, agentEnvironment, agentOptions, buildPrompt, changePrompt, fetchSucceeded, scriptSyntaxProblem, VIEW_ONLY_GUIDANCE, MEDIA_GUIDANCE, AI_GUIDANCE, LOOK_GUIDANCE, SERVER_GUIDANCE, DATA_GUIDANCE, FIX_GUIDANCE, PAGE_CHECK_GUIDANCE, MAX_WEB_FETCHES, missCode, preToolUse, TokenTracker, webProxyEnvironment, writtenPath } from "./agent.js";
 import type { WebFetchMiss } from "./agent.js";
 
 const ws = mkdtempSync(join(tmpdir(), "ssd-agent-test-"));
@@ -47,6 +47,8 @@ describe("the agent's settings (criterion 2)", () => {
     expect(options.thinking).toEqual({ type: "disabled" });
     // Ticket 3.30: 200 turns (was 120) for bigger apps; still bounded by the time limit and the dollar budget.
     expect(options.maxTurns).toBe(200);
+    // Ticket 3.38: the fix turn's run asks for fewer turns.
+    expect(agentOptions({ ...run, maxTurns: MAX_FIX_TURNS }, new AbortController(), { PATH: "/bin" }).maxTurns).toBe(40);
     expect(options.persistSession).toBe(false);
     expect(options.cwd).toBe(ws);
     expect(options.model).toBe(MODEL);

@@ -718,7 +718,7 @@ export class DynamoConversationStore implements ConversationStore {
         TableName: this.tableName,
         Key: keyOf(buildKey(buildId)),
         ConsistentRead: true,
-        ProjectionExpression: "#type, #buildId, #participantId, #status, #failureReasons, #nickname, #feed, #queueKey, #kind, #changeNumber",
+        ProjectionExpression: "#type, #buildId, #participantId, #status, #failureReasons, #nickname, #feed, #queueKey, #kind, #changeNumber, #pageErrors",
         ExpressionAttributeNames: {
           "#type": "type",
           "#buildId": "buildId",
@@ -730,6 +730,7 @@ export class DynamoConversationStore implements ConversationStore {
           "#queueKey": "queueKey",
           "#kind": "kind",
           "#changeNumber": "changeNumber",
+          "#pageErrors": "pageErrors",
         },
       }),
     );
@@ -741,6 +742,8 @@ export class DynamoConversationStore implements ConversationStore {
     const nickname = item["nickname"]?.S;
     const queueKey = item["queueKey"]?.S;
     const changeNumber = Number(item["changeNumber"]?.N);
+    // Ticket 3.38: a count only (a whole number from 1); anything else reads as none.
+    const pageErrors = Number(item["pageErrors"]?.N);
     // Ticket 3.6: a build without a kind (every build from before 3.6) is a first build.
     const kind = item["kind"]?.S === "change" ? "change" : "first";
     return {
@@ -753,6 +756,7 @@ export class DynamoConversationStore implements ConversationStore {
       feed: readFeed(item["feed"]?.L),
       ...(reasons === undefined ? {} : { failureReasons: reasons }),
       ...(queueKey === undefined ? {} : { queueKey }),
+      ...(Number.isInteger(pageErrors) && pageErrors >= 1 ? { pageErrors } : {}),
     };
   }
 

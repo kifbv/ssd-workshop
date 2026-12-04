@@ -14,6 +14,7 @@ import { selfSignedCertificate } from "../api/build/test-certificate.js";
 import {
   checkPage,
   CLOSE_WAIT_MS,
+  finalPageCheck,
   DEAD_PROXY,
   errorCount,
   launchOptions,
@@ -332,6 +333,34 @@ describe("check_page in Chromium (ticket 3.37)", () => {
     expect(logs).toEqual([{ outcome: "done", errors: 1 }]);
   }, 30_000);
 
+  it("ticket 3.38 try 2: idle() waits for a check in progress and its browser's close, then resolves at once", async () => {
+    let closed = false;
+    const checks = new PageChecks(app({}), () => undefined, {
+      fence: PUBLIC_DNS,
+      timeoutMs: 400,
+      closeWaitMs: 5_000,
+      launch: async (options) => {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        const browser = await chromium.launch(options);
+        const close = browser.close.bind(browser);
+        browser.close = async () => {
+          await close();
+          closed = true;
+        };
+        return browser;
+      },
+    });
+    await expect(checks.idle()).resolves.toBeUndefined();
+    const call = checks.call({});
+    let idle = false;
+    void checks.idle().then(() => (idle = true));
+    // The check answers at 400 ms (out of time) while its launch is still going: not idle until that browser is closed.
+    await call;
+    expect(idle).toBe(false);
+    await checks.idle();
+    expect(closed).toBe(true);
+  }, 30_000);
+
   it("refuses an input it does not understand without starting a check", async () => {
     const logs: PageCheckLog[] = [];
     const checks = new PageChecks(app({}), (entry) => logs.push(entry));
@@ -340,6 +369,26 @@ describe("check_page in Chromium (ticket 3.37)", () => {
     }
     expect(logs).toEqual([]);
   });
+});
+
+describe("the runner's final check (ticket 3.38)", () => {
+  it("opens the app with no actions and answers the error count and the error list only, nothing for a clean page", async () => {
+    const broken = await finalPageCheck(app({ "app.js": 'console.error("drawing failed");\nthrow new Error("chart is undefined");' }), { fence: PUBLIC_DNS });
+    expect(broken?.errors).toBe(2);
+    expect(broken?.list).toContain("Uncaught errors (1):");
+    expect(broken?.list).toContain("Error: chart is undefined (app.js:2)");
+    expect(broken?.list).toContain("Console errors (1):");
+    // Only the lists that hold something: no "none" lines, no screenshot, no action, no intro.
+    expect(broken?.list).not.toContain("none");
+    expect(broken?.list).not.toContain("Screenshot");
+    expect(broken?.list).not.toContain("Actions");
+    expect(await finalPageCheck(app({ "app.js": '"use strict";' }), { fence: PUBLIC_DNS })).toEqual({ errors: 0, list: "" });
+  }, 60_000);
+
+  it("answers undefined when the browser does not start or the time runs out, and never throws", async () => {
+    expect(await finalPageCheck(app({}), { fence: PUBLIC_DNS, launch: () => Promise.reject(new Error("no chromium")) })).toBeUndefined();
+    expect(await finalPageCheck(app({}), { fence: PUBLIC_DNS, timeoutMs: 200, closeWaitMs: 100, launch: () => new Promise<Browser>(() => undefined) })).toBeUndefined();
+  }, 30_000);
 });
 
 describe("the in-process MCP server (ticket 3.37)", () => {
