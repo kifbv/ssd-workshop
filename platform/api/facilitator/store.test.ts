@@ -11,7 +11,6 @@ import {
   RETRY_REQUEST_ATTRIBUTES,
   BUILD_RETRIES_PARTITION,
 } from "../../../infra/lib/config.js";
-import { declineReply } from "../flags/flags.js";
 import { BUILD_RETRIES_PK } from "../keys.js";
 import { BY_TYPE_INDEX_NAME } from "../settings.js";
 import { DynamoFacilitatorStore, ROSTER_PROJECTIONS, type FacilitatorSender } from "./store.js";
@@ -140,12 +139,8 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
     expect(sent).toHaveLength(8);
   });
 
-  it("writes Pause, Add budget, Retry and both flag decisions with only the role's attribute names and limited return values", async () => {
-    const message = { status: { S: "flagged" }, text: { S: "hi" }, author: { S: "participant" }, step: { S: "clarify" }, suggestion: { S: "" } };
+  it("writes Pause, Add budget and Retry with only the role's attribute names and limited return values (ticket 3.40: no flag decisions)", async () => {
     const { client, sent } = stub((input) => {
-      const key = input["Key"] as Record<string, { S: string }> | undefined;
-      if (key?.["sk"]?.S === "CONVERSATION") return { Item: { state: { S: "waiting" }, pendingId: { S: "m-1" } } };
-      if (key?.["sk"]?.S === "MSG#m-1") return { Item: message };
       if ((input["UpdateExpression"] as string | undefined)?.startsWith("ADD")) return { Attributes: { extraBudget: { N: "6" } } };
       return {};
     });
@@ -153,8 +148,6 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
     expect(await store.setPaused("p-1", true)).toBe(true);
     expect(await store.addBudget("p-1", 2)).toBe(6);
     await store.requestRetry(BUILD, "p-1", "2026-11-26T10:00:00.000Z");
-    expect(await store.approve("p-1", "m-1", "hi", 1, "2026-11-26T10:00:00.000Z")).toBe(true);
-    expect(await store.finish("p-1", "m-1", { kind: "declined", reply: declineReply("") }, "flagged", "2026-11-26T10:00:00.000Z")).toBe(true);
     const writes: Named[] = [];
     for (const { name, input } of sent) {
       if (name === "TransactWriteItemsCommand") {
@@ -164,7 +157,8 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
         }
       } else if (name === "UpdateItemCommand" || name === "PutItemCommand") writes.push(input as Named);
     }
-    expect(writes.length).toBeGreaterThanOrEqual(7);
+    expect(writes).toHaveLength(4);
+    expect(sent.some((c) => c.name === "TransactWriteItemsCommand")).toBe(false);
     for (const write of writes) {
       placeholdersMatch(write);
       const pk = (write.Key ?? write.Item)?.["pk"] as { S: string };

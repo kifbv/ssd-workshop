@@ -209,15 +209,19 @@ describe("criterion 4: GET /api/conversation shows the conversation so far", () 
     expect(s.logs.at(-1)).toEqual({ event: "conversation", route: "history", outcome: "ok" });
   });
 
-  it("names the message in flight while it is pending or flagged, so the page polls it or shows the facilitator notice", async () => {
+  it("names the message in flight while it is pending, so the page polls it; ticket 3.40: a flagged one is shown but never in flight", async () => {
     const s = setup();
     expect(json(await s.call(historyOf()))).toEqual({ step: "clarify", state: "open", messages: [], budgetLeft: 10 });
     const id = json(await s.call(send("a quiz about our office plants")))["id"] as string;
     expect(json(await s.call(historyOf()))).toMatchObject({ state: "open", pendingId: id, messages: [{ id, status: "pending" }] });
-    // A message flagged before ticket 3.39 (old data) still shows as before.
+    // A message flagged before ticket 3.39 (old data) still shows as flagged, with no reply; since ticket 3.40 the
+    // conversation reads as open with nothing in flight, so the page lets the participant write again.
     s.queue.sent.length = 0;
     s.table.seedFlagged("me-1", id, { reason: "unsure", suggestion: "" });
-    expect(json(await s.call(historyOf()))).toMatchObject({ state: "waiting", pendingId: id, messages: [{ id, status: "flagged" }] });
+    const body = json(await s.call(historyOf()));
+    expect(body).toMatchObject({ state: "open", messages: [{ id, status: "flagged" }] });
+    expect(body["pendingId"]).toBeUndefined();
+    expect(body["messages"]).toHaveLength(1);
   });
 
   it("shows a declined message with its one-sentence reply, and a stale pending one as failed with the neutral reply", async () => {
@@ -225,7 +229,7 @@ describe("criterion 4: GET /api/conversation shows the conversation so far", () 
     // A message declined before ticket 3.39 (old data) still shows as before.
     const declined = json(await s.call(send("mine bitcoin")))["id"] as string;
     s.queue.sent.length = 0;
-    await s.table.seedDeclined("me-1", declined, "Sorry, that's outside what we can build in this workshop, but how about a habit tracker instead?", s.now().toISOString());
+    s.table.seedDeclined("me-1", declined, "Sorry, that's outside what we can build in this workshop, but how about a habit tracker instead?", s.now().toISOString());
     s.advance(5);
     const stale = json(await s.call(send("a recipe list")))["id"] as string;
     s.queue.sent.length = 0;
@@ -317,7 +321,7 @@ describe("criterion 5: Write my spec moves the participant to step 2", () => {
     // Only a declined exchange (stored before ticket 3.39) is not an answered one.
     const declined = json(await s.call(send("mine bitcoin")))["id"] as string;
     s.queue.sent.length = 0;
-    await s.table.seedDeclined("me-1", declined, "Sorry.", s.now().toISOString());
+    s.table.seedDeclined("me-1", declined, "Sorry.", s.now().toISOString());
     s.advance(5);
     expect(json(await s.call(writeSpec()))["reason"]).toBe("too-early");
 
@@ -325,9 +329,10 @@ describe("criterion 5: Write my spec moves the participant to step 2", () => {
     const inFlight = json(await s.call(send("just me")))["id"] as string;
     expect(json(await s.call(writeSpec()))).toEqual({ reason: "busy", message: MESSAGES.busy });
     s.queue.sent.length = 0;
+    // Ticket 3.40: a message flagged before ticket 3.39 no longer holds the participant back.
     s.table.seedFlagged("me-1", inFlight, { reason: "unsure", suggestion: "" });
-    expect(json(await s.call(writeSpec()))).toEqual({ reason: "waiting", message: MESSAGES.waiting });
-    expect(s.table.profiles.get("me-1")?.step).toBe("clarify");
+    expect((await s.call(writeSpec())).statusCode).toBe(200);
+    expect(s.table.profiles.get("me-1")?.step).toBe("spec");
   });
 
   it("lets the participant move on when the only message in flight went stale", async () => {

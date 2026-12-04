@@ -95,8 +95,8 @@ describe("DynamoConversationStore", () => {
       TableName: TABLE,
       Key: { pk: { S: "PARTICIPANT#p-1" }, sk: { S: "CONVERSATION" } },
       ConditionExpression:
-        "attribute_not_exists(#approvedSpecVersion) AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
-      ExpressionAttributeValues: { ":open": { S: "open" }, ":pendingId": { S: ID }, ":staleBefore": { N: "800" } },
+        "attribute_not_exists(#approvedSpecVersion) AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
+      ExpressionAttributeValues: { ":waiting": { S: "waiting" }, ":pendingId": { S: ID }, ":staleBefore": { N: "800" } },
     });
     // Ticket 3.10: the conversation carries the dashboard index's key; the message does not (it is never listed).
     expect(items[0]?.Update?.ExpressionAttributeValues?.[":listType"]).toEqual({ S: "conversation" });
@@ -109,10 +109,13 @@ describe("DynamoConversationStore", () => {
     for (const name of namesUsed(sent[0])) expect(CONVERSATION_UPDATE_ATTRIBUTES, name).toContain(name);
   });
 
-  it("tells busy from waiting when the conversation has a message in flight", async () => {
-    const waiting = stubClient([cancelled(["ConditionalCheckFailed", "None"]), { Item: { state: { S: "waiting" }, pendingId: { S: ID } } }]);
+  it("ticket 3.40: reads a conversation stored waiting (an old flag) as open with nothing in flight", async () => {
+    const { client } = stubClient([{ Item: { state: { S: "waiting" }, pendingId: { S: ID }, pendingSince: { N: "5" }, latestSpecVersion: { N: "1" } } }]);
+    await expect(new DynamoConversationStore(client, TABLE).getConversation("p-1")).resolves.toEqual({ state: "open", latestSpecVersion: 1 });
+  });
+
+  it("ticket 3.40: answers busy when the conversation has a message in flight (no `waiting` answer any more)", async () => {
     const msg = { id: ID, step: "clarify" as const, text: "x", createdAt: "x", nowSeconds: 1 };
-    await expect(new DynamoConversationStore(waiting.client, TABLE).createMessage("p-1", msg)).resolves.toBe("waiting");
     const busy = stubClient([cancelled(["ConditionalCheckFailed", "None"]), { Item: { state: { S: "open" }, pendingId: { S: ID } } }]);
     await expect(new DynamoConversationStore(busy.client, TABLE).createMessage("p-1", msg)).resolves.toBe("busy");
     const down = stubClient([Object.assign(new Error("x"), { name: "InternalServerError" })]);
@@ -122,6 +125,7 @@ describe("DynamoConversationStore", () => {
   it("reads the caller's own message by key with a consistent read, refusing malformed items", async () => {
     const item = { author: { S: "participant" }, step: { S: "clarify" }, text: { S: "hi" }, status: { S: "flagged" }, pendingSince: { N: "5" } };
     const { client, sent } = stubClient([
+      // Old data a facilitator decision or the guardrail left (ticket 3.40: read by nothing, so not returned).
       { Item: { ...item, approvedTextHash: { S: "ab12" }, suggestion: { S: "a quiz" }, verdictReason: { S: "medical advice" } } },
       { Item: { ...item, author: { S: "assistant" } } },
       { Item: { ...item, status: { S: "odd" } } },
@@ -134,9 +138,6 @@ describe("DynamoConversationStore", () => {
       text: "hi",
       status: "flagged",
       pendingSince: 5,
-      approvedTextHash: "ab12",
-      suggestion: "a quiz",
-      verdictReason: "medical advice",
     });
     for (let i = 0; i < 3; i++) await expect(store.getMessage("p-1", ID)).resolves.toBeUndefined();
     expect(sent[0]?.input).toEqual({ TableName: TABLE, Key: { pk: { S: "PARTICIPANT#p-1" }, sk: { S: `MSG#${ID}` } }, ConsistentRead: true });
@@ -181,10 +182,10 @@ describe("DynamoConversationStore", () => {
 
   it("finishes an answered message in one transaction: status, reply with prompt and costs, free conversation, usage ADD", async () => {
     const { client, sent } = stubClient([{}]);
-    await expect(new DynamoConversationStore(client, TABLE).finish("p-1", ID, DONE, "pending", NOW_ISO)).resolves.toBe(true);
+    await expect(new DynamoConversationStore(client, TABLE).finish("p-1", ID, DONE, NOW_ISO)).resolves.toBe(true);
     const items = (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems.map((i) => i.Update);
     expect(items).toHaveLength(4);
-    expect(items[0]).toMatchObject({ ConditionExpression: "#status = :from", ExpressionAttributeValues: { ":from": { S: "pending" }, ":status": { S: "done" } } });
+    expect(items[0]).toMatchObject({ ConditionExpression: "#status = :pending", ExpressionAttributeValues: { ":pending": { S: "pending" }, ":status": { S: "done" } } });
     expect(items[1]).toMatchObject({
       Key: { sk: { S: `MSG#${ID}-r` } },
       ConditionExpression: "attribute_not_exists(#pk)",
@@ -248,10 +249,10 @@ describe("DynamoConversationStore", () => {
   it("ends a message over budget (ticket 3.3) as failed with the budget text as a reply of kind budget, inside the worker's list", async () => {
     const { client, sent } = stubClient([{}]);
     const store = new DynamoConversationStore(client, TABLE);
-    await store.finish("p-1", ID, { kind: "over-budget", reply: BUDGET_REPLY }, "pending", NOW_ISO);
+    await store.finish("p-1", ID, { kind: "over-budget", reply: BUDGET_REPLY }, NOW_ISO);
     const items = (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems.map((i) => i.Update);
     expect(items.map((i) => i?.Key?.["sk"]?.S)).toEqual([`MSG#${ID}`, `MSG#${ID}-r`, "CONVERSATION"]);
-    expect(items[0]?.ExpressionAttributeValues).toMatchObject({ ":status": { S: "failed" }, ":from": { S: "pending" } });
+    expect(items[0]?.ExpressionAttributeValues).toMatchObject({ ":status": { S: "failed" }, ":pending": { S: "pending" } });
     expect(items[1]?.ExpressionAttributeValues).toMatchObject({ ":text": { S: BUDGET_REPLY }, ":kind": { S: "budget" } });
     expect(items[1]?.ExpressionAttributeValues?.[":costUsd"]).toBeUndefined();
     for (const name of namesUsed(sent[0])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
@@ -313,7 +314,7 @@ describe("DynamoConversationStore", () => {
 
   it("ends a message the queue refused with the conversation function's attributes only (no usage)", async () => {
     const { client, sent } = stubClient([{}]);
-    await new DynamoConversationStore(client, TABLE).finish("p-1", ID, { kind: "failed", reply: FAILURE_REPLY }, "pending", NOW_ISO);
+    await new DynamoConversationStore(client, TABLE).finish("p-1", ID, { kind: "failed", reply: FAILURE_REPLY }, NOW_ISO);
     expect((sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems).toHaveLength(3);
     for (const name of namesUsed(sent[0])) expect(CONVERSATION_UPDATE_ATTRIBUTES, name).toContain(name);
   });
@@ -321,8 +322,8 @@ describe("DynamoConversationStore", () => {
   it("stores offersSpec on an answer that offered the spec, inside the worker's attribute list (ticket 1.8)", async () => {
     const { client, sent } = stubClient([{}, {}]);
     const store = new DynamoConversationStore(client, TABLE);
-    await store.finish("p-1", ID, { ...DONE, offersSpec: true }, "pending", NOW_ISO);
-    await store.finish("p-1", ID, DONE, "pending", NOW_ISO);
+    await store.finish("p-1", ID, { ...DONE, offersSpec: true }, NOW_ISO);
+    await store.finish("p-1", ID, DONE, NOW_ISO);
     const reply = (n: number) => (sent[n]?.input as { TransactItems: TransactWriteItem[] }).TransactItems[1]?.Update;
     expect(reply(0)?.ExpressionAttributeValues?.[":offersSpec"]).toEqual({ BOOL: true });
     expect(reply(1)?.ExpressionAttributeNames).not.toHaveProperty("#offersSpec");
@@ -365,9 +366,7 @@ describe("DynamoConversationStore", () => {
       {},
       cancelled(["ConditionalCheckFailed", "None"]),
       cancelled(["None", "ConditionalCheckFailed"]),
-      { Item: { state: { S: "waiting" }, pendingId: { S: ID } } },
       cancelled(["None", "ConditionalCheckFailed"]),
-      { Item: { state: { S: "open" }, pendingId: { S: ID } } },
       new Error("down"),
     ]);
     const store = new DynamoConversationStore(client, TABLE);
@@ -381,12 +380,14 @@ describe("DynamoConversationStore", () => {
     });
     expect(items[1]).toMatchObject({
       Key: { pk: { S: "PARTICIPANT#p-1" }, sk: { S: "CONVERSATION" } },
-      ConditionExpression: "attribute_exists(#pk) AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
-      ExpressionAttributeValues: { ":updatedAt": { S: NOW_ISO }, ":open": { S: "open" }, ":staleBefore": { N: "800" } },
+      ConditionExpression: "attribute_exists(#pk) AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
+      ExpressionAttributeValues: { ":updatedAt": { S: NOW_ISO }, ":waiting": { S: "waiting" }, ":staleBefore": { N: "800" } },
     });
     for (const name of namesUsed(sent[0])) expect(CONVERSATION_UPDATE_ATTRIBUTES, name).toContain(name);
     await expect(store.moveToSpec("p-1", 2000, NOW_ISO)).resolves.toBe("wrong-step");
-    await expect(store.moveToSpec("p-1", 2000, NOW_ISO)).resolves.toBe("waiting");
+    // Ticket 3.40: a failed condition on the conversation is busy (`waiting` no longer has an answer of its own, so
+    // nothing is read to tell them apart).
+    await expect(store.moveToSpec("p-1", 2000, NOW_ISO)).resolves.toBe("busy");
     await expect(store.moveToSpec("p-1", 2000, NOW_ISO)).resolves.toBe("busy");
     await expect(store.moveToSpec("p-1", 2000, NOW_ISO)).rejects.toThrow("down");
   });
@@ -394,7 +395,7 @@ describe("DynamoConversationStore", () => {
   it("stores a new spec version with its answer, the reply's specVersion and the conversation's latestSpecVersion, inside the worker's list (ticket 1.9)", async () => {
     const { client, sent } = stubClient([{}]);
     const spec: Finish = { ...DONE, spec: { version: 3, text: "# Run log" } } as Finish;
-    await new DynamoConversationStore(client, TABLE).finish("p-1", ID, spec, "pending", NOW_ISO);
+    await new DynamoConversationStore(client, TABLE).finish("p-1", ID, spec, NOW_ISO);
     const items = (sent[0]?.input as { TransactItems: TransactWriteItem[] }).TransactItems;
     const specItem = items.find((i) => i.Update?.Key?.["sk"]?.S === "SPEC#0003")?.Update;
     expect(specItem).toMatchObject({
@@ -461,7 +462,7 @@ describe("DynamoConversationStore", () => {
       UpdateExpression:
         "SET #approvedSpecVersion = :approvedSpecVersion, #state = :state, #pendingId = :pendingId, #pendingSince = :pendingSince, #updatedAt = :updatedAt",
       ConditionExpression:
-        "#latestSpecVersion = :version AND attribute_not_exists(#approvedSpecVersion) AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+        "#latestSpecVersion = :version AND attribute_not_exists(#approvedSpecVersion) AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
       ExpressionAttributeValues: { ":version": { N: "2" }, ":pendingId": { S: ID }, ":staleBefore": { N: String(5000 - STALE_PENDING_SECONDS) } },
     });
     expect(items[2]?.Update).toMatchObject({ UpdateExpression: "SET #approvedAt = :approvedAt", ConditionExpression: "attribute_exists(#pk)" });
@@ -476,7 +477,7 @@ describe("DynamoConversationStore", () => {
       [["ConditionalCheckFailed", "None", "None", "None"], undefined, "wrong-step"],
       [["None", "ConditionalCheckFailed", "None", "None"], conv({}), "no-spec"],
       [["None", "ConditionalCheckFailed", "None", "None"], conv({ latestSpecVersion: { N: "3" } }), "stale"],
-      [["None", "ConditionalCheckFailed", "None", "None"], conv({ latestSpecVersion: { N: "2" }, state: { S: "waiting" } }), "waiting"],
+      [["None", "ConditionalCheckFailed", "None", "None"], conv({ latestSpecVersion: { N: "2" }, state: { S: "waiting" } }), "busy"],
       [["None", "ConditionalCheckFailed", "None", "None"], conv({ latestSpecVersion: { N: "2" }, pendingId: { S: ID } }), "busy"],
     ];
     for (const [codes, read, expected] of cases) {
@@ -495,7 +496,7 @@ describe("DynamoConversationStore", () => {
     expect(items.map((i) => i.Update?.Key?.["sk"]?.S)).toEqual(["CONVERSATION", `MSG#${ID}`]);
     expect(items[0]?.Update).toMatchObject({
       ConditionExpression:
-        "#approvedSpecVersion = :version AND attribute_not_exists(#buildId) AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+        "#approvedSpecVersion = :version AND attribute_not_exists(#buildId) AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
       ExpressionAttributeValues: { ":version": { N: "2" }, ":pendingId": { S: ID } },
     });
     for (const name of namesUsed(sent[0])) expect(CONVERSATION_UPDATE_ATTRIBUTES, name).toContain(name);
@@ -731,8 +732,8 @@ describe("DynamoConversationStore", () => {
   it("answers false on a lost race and throws anything else", async () => {
     const { client } = stubClient([cancelled(["ConditionalCheckFailed", "None", "None", "None"]), new Error("down")]);
     const store = new DynamoConversationStore(client, TABLE);
-    await expect(store.finish("p-1", ID, DONE, "pending", NOW_ISO)).resolves.toBe(false);
-    await expect(store.finish("p-1", ID, DONE, "pending", NOW_ISO)).rejects.toThrow("down");
+    await expect(store.finish("p-1", ID, DONE, NOW_ISO)).resolves.toBe(false);
+    await expect(store.finish("p-1", ID, DONE, NOW_ISO)).rejects.toThrow("down");
   });
 });
 
@@ -848,7 +849,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     const store = new DynamoConversationStore(client, TABLE);
     await expect(store.createMessage("p-1", message, "b-0")).resolves.toBe("created");
     expect(items(sent[0])[0]?.Update).toMatchObject({
-      ConditionExpression: "#buildId = :afterBuild AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+      ConditionExpression: "#buildId = :afterBuild AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
       ExpressionAttributeValues: { ":afterBuild": { S: "b-0" } },
     });
     expect(items(sent[0])[1]?.Update?.ExpressionAttributeValues?.[":request"]).toBeUndefined();
@@ -860,7 +861,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
   it("stores a change answer's version with its list and makes it the proposal, inside the worker's list", async () => {
     const { client, sent } = stubClient([{}]);
     const finish: Finish = { ...DONE, spec: { version: 2, text: "# A", whatChanges: ["Adds a chart"] } };
-    await new DynamoConversationStore(client, TABLE).finish("p-1", ID, finish, "pending", NOW_ISO);
+    await new DynamoConversationStore(client, TABLE).finish("p-1", ID, finish, NOW_ISO);
     const spec = items(sent[0]).find((i) => i.Update?.Key?.["sk"]?.S === "SPEC#0002")?.Update;
     expect(spec?.ExpressionAttributeValues?.[":whatChanges"]).toEqual({ L: [{ S: "Adds a chart" }] });
     const conversation = items(sent[0]).find((i) => i.Update?.Key?.["sk"]?.S === "CONVERSATION")?.Update;
@@ -868,12 +869,12 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     for (const name of namesUsed(sent[0])) expect(AI_WORKER_UPDATE_ATTRIBUTES, name).toContain(name);
     // A step 2 version (no list) is not a proposal.
     const plain = stubClient([{}]);
-    await new DynamoConversationStore(plain.client, TABLE).finish("p-1", ID, { ...DONE, spec: { version: 2, text: "# A" } }, "pending", NOW_ISO);
+    await new DynamoConversationStore(plain.client, TABLE).finish("p-1", ID, { ...DONE, spec: { version: 2, text: "# A" } }, NOW_ISO);
     expect(JSON.stringify(items(plain.sent[0]))).not.toContain("proposedSpecVersion");
     expect(JSON.stringify(items(plain.sent[0]))).not.toContain("whatChanges");
     // The limit reply (no AI call).
     const limit = stubClient([{}]);
-    await new DynamoConversationStore(limit.client, TABLE).finish("p-1", ID, { kind: "over-limit", reply: "You've used your 5 changes." }, "pending", NOW_ISO);
+    await new DynamoConversationStore(limit.client, TABLE).finish("p-1", ID, { kind: "over-limit", reply: "You've used your 5 changes." }, NOW_ISO);
     expect(items(limit.sent[0])[1]?.Update?.ExpressionAttributeValues).toMatchObject({ ":kind": { S: "limit" } });
     expect(items(limit.sent[0])[0]?.Update?.ExpressionAttributeValues).toMatchObject({ ":status": { S: "failed" } });
   });
@@ -886,7 +887,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     expect(list.map((i) => i.Update?.Key?.["sk"]?.S)).toEqual(["CONVERSATION", "SPEC#0002", `MSG#${ID}`]);
     expect(list[0]?.Update).toMatchObject({
       ConditionExpression:
-        "#proposedSpecVersion = :version AND #buildId = :buildId AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+        "#proposedSpecVersion = :version AND #buildId = :buildId AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
       ExpressionAttributeValues: { ":version": { N: "2" }, ":buildId": { S: "b-0" }, ":pendingId": { S: ID } },
     });
     expect(list[1]?.Update).toMatchObject({ UpdateExpression: "SET #approvedAt = :approvedAt", ConditionExpression: "attribute_exists(#pk)" });
@@ -898,7 +899,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
       [conv({ proposedSpecVersion: { N: "3" } }), "stale"],
       [conv({ proposedSpecVersion: { N: "2" }, buildId: { S: "b-9" } }), "stale"],
       [conv({ proposedSpecVersion: { N: "2" }, pendingId: { S: "x" } }), "busy"],
-      [conv({ proposedSpecVersion: { N: "2" }, state: { S: "waiting" } }), "waiting"],
+      [conv({ proposedSpecVersion: { N: "2" }, state: { S: "waiting" } }), "busy"],
     ] as const) {
       const stub = stubClient([cancelled(["ConditionalCheckFailed", "None", "None"]), read]);
       await expect(new DynamoConversationStore(stub.client, TABLE).requestChangeBuild("p-1", 2, "b-0", message), expected).resolves.toBe(expected);
@@ -913,7 +914,7 @@ describe("change requests in the conversation store (ticket 3.6)", () => {
     expect(items(sent[0])[0]?.Update).toMatchObject({
       Key: { sk: { S: "CONVERSATION" } },
       UpdateExpression: "SET #updatedAt = :updatedAt REMOVE #proposedSpecVersion",
-      ConditionExpression: "#proposedSpecVersion = :version AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+      ConditionExpression: "#proposedSpecVersion = :version AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
     });
     for (const name of namesUsed(sent[0])) expect(CONVERSATION_UPDATE_ATTRIBUTES, name).toContain(name);
     await expect(store.discardChange("p-1", 2, 5000, NOW_ISO)).resolves.toBe("busy");

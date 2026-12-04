@@ -34,7 +34,7 @@ import { appAddress, appRepositoryUrl, QUEUE_SEEN_MS } from "../settings.js";
 import { requireSession, signInRequiredResponse, type ParticipantRecord, type SessionReader } from "../session/session.js";
 import { editUrl, ensureEditLink, renewEditLink, type EditLink, type EditLinkStore } from "../app-token/token.js";
 import { errorName } from "../sign-in/code-request.js";
-import type { ConversationState, MessageStatus, Step } from "../types.js";
+import type { MessageStatus, Step } from "../types.js";
 import { budgetOf } from "../workshop/budget.js";
 import { APP_EDIT_LINK_TEXTS, changesUsedText, PHASE_3_TEXTS, SECRET_TEXTS } from "../workshop/texts.js";
 import { secretValueIn } from "../secrets/detect.js";
@@ -108,7 +108,6 @@ export const EDIT_BODY_LIMITS = { maxBodyBytes: 98_304, maxRawBodyBytes: 131_072
 export const MESSAGES = {
   invalid: `Send a JSON body with a text of 1 to ${MAX_MESSAGE_CHARS} characters.`,
   busy: "Please wait for the answer to your last message.",
-  waiting: "Your last message is waiting for your facilitator. You can write again once they have looked at it.",
   "no-nickname": "Please pick a nickname first.",
   "invalid-step": 'Send a JSON body with the step "spec".',
   "too-early": "Tell the AI about your idea and answer its questions first; then it can write your spec.",
@@ -151,7 +150,6 @@ export type ConversationOutcome =
   | "invalid-request"
   | "unsupported-media-type"
   | "busy"
-  | "waiting"
   | "no-nickname"
   | "too-early"
   | "wrong-step"
@@ -281,7 +279,7 @@ async function createAndQueue(
   deps: ConversationDeps,
   afterBuild?: string,
   request?: { request: "rebuild-from-repo" } | { request: "edit-spec"; editedSpec: string },
-): Promise<{ result: "created"; id: string } | { result: "busy" | "waiting" | "approved" }> {
+): Promise<{ result: "created"; id: string } | { result: "busy" | "approved" }> {
   const now = deps.now();
   const id = newMessageId(now, deps.randomBytes);
   const nowSeconds = Math.floor(now.getTime() / 1000);
@@ -295,7 +293,7 @@ async function createAndQueue(
     await deps.queue.send({ participantId, messageId: id });
   } catch (error) {
     // Nothing will answer it: end it as failed at once, so the participant can send again.
-    await deps.store.finish(participantId, id, { kind: "failed", reply: FAILURE_REPLY }, "pending", now.toISOString());
+    await deps.store.finish(participantId, id, { kind: "failed", reply: FAILURE_REPLY }, now.toISOString());
     throw error;
   }
   return { result: "created", id };
@@ -366,9 +364,10 @@ export interface HistoryMessage {
 
 export interface History {
   step: Step;
-  state: ConversationState;
+  /** Always `open` since ticket 3.40 (no message waits for a facilitator). */
+  state: "open";
   messages: HistoryMessage[];
-  /** The message in flight (pending or flagged), which the page polls; absent when none. */
+  /** The message in flight (pending), which the page polls; absent when none. */
   pendingId?: string;
   /** The newest spec version, and the approved one (ticket 1.9). */
   latestSpecVersion?: number;
@@ -380,7 +379,8 @@ export interface History {
 /**
  * The conversation as the page shows it: the listed items, oldest first, a stale pending message
  * shown as failed, and the neutral failure reply after a failed message that has none. `pendingId`
- * only while that message is really pending (not stale) or flagged.
+ * only while that message is really pending (not stale). Ticket 3.40: a `flagged` message (stored before 3.39) is shown
+ * as it is, with no reply, and is never in flight.
  */
 export function shapeHistory(step: Step, items: readonly ListedItem[], conversation: StoredConversation | undefined, nowSeconds: number): History {
   const messages: HistoryMessage[] = [];
@@ -403,11 +403,11 @@ export function shapeHistory(step: Step, items: readonly ListedItem[], conversat
     const status: MessageStatus = isStale(item, nowSeconds) ? "failed" : item.status;
     messages.push({ id: item.id, author: "participant", text: item.text, step: item.step, status });
     if (status === "failed" && !replied.has(item.id)) messages.push({ id: `${item.id}-r`, author: "assistant", text: FAILURE_REPLY, step: item.step });
-    if ((status === "pending" || status === "flagged") && item.id === conversation?.pendingId) pendingId = item.id;
+    if (status === "pending" && item.id === conversation?.pendingId) pendingId = item.id;
   }
   return {
     step,
-    state: conversation?.state ?? "open",
+    state: "open",
     messages,
     ...(pendingId === undefined ? {} : { pendingId }),
     ...(conversation?.latestSpecVersion === undefined ? {} : { latestSpecVersion: conversation.latestSpecVersion }),

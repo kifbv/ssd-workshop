@@ -436,7 +436,7 @@ describe("criterion 4: Approve spec", () => {
     expect(s.table.specs.get("me-1")).toHaveLength(2);
   });
 
-  it("refuses an older version (stale), no spec yet, a message in flight (busy) or waiting for a facilitator", async () => {
+  it("refuses an older version (stale), no spec yet or a message in flight (busy); an old flagged message does not hold it back", async () => {
     const s = await setup();
     expect(json(await s.call(approve(1)))).toEqual({ reason: "no-spec", message: MESSAGES["no-spec"] });
     await s.call(writeSpec());
@@ -447,11 +447,11 @@ describe("criterion 4: Approve spec", () => {
     expect(json(await s.call(approve(1)))).toEqual({ reason: "stale", message: MESSAGES.stale });
     const question = json(await s.call(send("What is a screen?")))["id"] as string;
     expect(json(await s.call(approve(2)))).toEqual({ reason: "busy", message: MESSAGES.busy });
-    // A message flagged before ticket 3.39 (old data).
+    // Ticket 3.40: a message flagged before ticket 3.39 (old data) no longer holds the approval back.
     s.queue.sent.length = 0;
     s.table.seedFlagged("me-1", question, { reason: "unsure", suggestion: "" });
-    expect(json(await s.call(approve(2)))).toEqual({ reason: "waiting", message: MESSAGES.waiting });
-    expect(s.table.profiles.get("me-1")?.step).toBe("spec");
+    expect((await s.call(approve(2))).statusCode).toBe(200);
+    expect(s.table.profiles.get("me-1")?.step).toBe("approved");
   });
 
   it("lets a stale pending message go, so its late answer can no longer change the approved spec", async () => {
@@ -466,7 +466,6 @@ describe("criterion 4: Approve spec", () => {
       "me-1",
       job.messageId,
       { kind: "done", reply: "Added.", answer: { prompt: "x", modelId: MODEL_ID, promptVersion: "spec-v1", historyCount: 0, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } }, spec: { version: 2, text: SPEC_V2 } },
-      "pending",
       "x",
     );
     expect(late).toBe(false);

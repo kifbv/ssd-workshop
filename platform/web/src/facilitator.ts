@@ -1,12 +1,11 @@
 // The facilitator dashboard (ticket 3.11), at /facilitator/: the list of participants every 5 seconds while the tab is
-// visible, flagged messages first with Approve and Reject, then one card per participant with Retry, Pause or Resume,
-// Add $2 and View conversation. The rules for each answer are in ./dashboard-view.ts; this file only wires them to the
-// page. Every text is set with `textContent` (the pages' CSP has no inline script or style).
+// visible, one card per participant with Retry, Pause or Resume, Add $2 and View conversation (ticket 3.40 removed the
+// flagged messages and their Approve and Reject). The rules for each answer are in ./dashboard-view.ts; this file only
+// wires them to the page. Every text is set with `textContent` (the pages' CSP has no inline script or style).
 //
 // Personal data: the API sends no participant id and no email address; nothing here stores or logs what it reads.
 import {
   DASHBOARD_POLL_INTERVAL_MS,
-  DECIDED_FLAG_HIDE_MS,
   EVERYONE,
   actionPath,
   actionResult,
@@ -56,12 +55,10 @@ import {
   type CapField,
 } from "./admin-view.js";
 import type { ApiAnswer } from "./flow.js";
-import { ADMIN_TEXTS, DASHBOARD_TEXTS, capErrorText, otherGroupFlagsText } from "../../api/workshop/texts.js";
+import { ADMIN_TEXTS, DASHBOARD_TEXTS, capErrorText } from "../../api/workshop/texts.js";
 
 /** Button labels (the web code's own; messages for people come from platform/api/workshop/texts.ts). */
 const LABELS = {
-  approve: "Approve",
-  reject: "Reject",
   retry: "Retry",
   pause: "Pause",
   resume: "Resume",
@@ -141,8 +138,6 @@ async function whileBusy<T>(button: HTMLButtonElement, work: () => Promise<T>): 
 
 let list: ParticipantList | undefined;
 let filter: string | undefined;
-/** Flags decided on this page, hidden until a list read after the hiding time no longer needs it: "nickname\0text" -> until. */
-const decided = new Map<string, number>();
 
 // ---- Polling: every 5 s while the tab is visible; a hidden tab stops it, showing the tab reads at once. ----
 
@@ -195,7 +190,6 @@ function showDenied(message: string): void {
   byId("dashboard-loading").hidden = true;
   byId("dashboard").hidden = true;
   byId("rows").replaceChildren();
-  byId("flag-list").replaceChildren();
   hideAdmin("denied");
   byId("dashboard-denied-text").textContent = message;
   byId("dashboard-denied").hidden = false;
@@ -311,7 +305,6 @@ function render(): void {
   const chosen = filter ?? EVERYONE;
   const rows = shownRows(current.participants, chosen);
   byId("dashboard-count").textContent = LABELS.count(rows.length, current.participants.length);
-  renderFlags(current.participants, rows);
   renderRows(rows);
   renderAppCosts(current.appCosts);
   renderEmailStops(current.emailStops ?? []);
@@ -408,92 +401,6 @@ function renderRows(rows: readonly Row[]): void {
   const empty = byId("rows-empty");
   empty.textContent = DASHBOARD_TEXTS.noParticipants;
   empty.hidden = rows.length > 0;
-}
-
-// ---- Flags ----
-
-const flagKey = (nickname: string, text: string): string => `${nickname.toLowerCase()}\u0000${text}`;
-
-function isHidden(nickname: string, text: string): boolean {
-  const until = decided.get(flagKey(nickname, text));
-  if (until === undefined) return false;
-  if (Date.now() < until) return true;
-  decided.delete(flagKey(nickname, text));
-  return false;
-}
-
-const flagItems = new Map<string, HTMLLIElement>();
-
-function renderFlags(all: readonly Row[], shown: readonly Row[]): void {
-  const open = (rows: readonly Row[]) =>
-    rows.flatMap((row) => (row.nickname === null ? [] : row.flags.filter((f) => !isHidden(row.nickname ?? "", f.text)).map((flag) => ({ row, flag, nickname: row.nickname ?? "" }))));
-  const flags = open(shown);
-  const elsewhere = open(all).length - flags.length;
-  const listElement = byId<HTMLUListElement>("flag-list");
-  const seen = new Set<string>();
-  const items: HTMLLIElement[] = [];
-  for (const { row, flag, nickname } of flags) {
-    const key = flagKey(nickname, flag.text);
-    seen.add(key);
-    let item = flagItems.get(key);
-    if (!item) {
-      item = makeFlag(row, nickname, flag.text, flag.reason);
-      flagItems.set(key, item);
-    }
-    items.push(item);
-  }
-  for (const [key, item] of flagItems) {
-    if (!seen.has(key)) {
-      item.remove();
-      flagItems.delete(key);
-    }
-  }
-  items.forEach((item, index) => {
-    if (listElement.children[index] !== item) listElement.insertBefore(item, listElement.children[index] ?? null);
-  });
-  byId("flags").hidden = flags.length === 0;
-  const other = byId("flags-elsewhere");
-  other.textContent = elsewhere > 0 ? otherGroupFlagsText(elsewhere) : "";
-  other.hidden = elsewhere <= 0;
-}
-
-function makeFlag(row: Row, nickname: string, text: string, reason: string): HTMLLIElement {
-  const item = element("li", "flag");
-  item.setAttribute("role", "alert");
-  const head = element("p", "flag-head");
-  head.append(element("strong", undefined, nickname), row.group === null ? "" : ` · Group ${row.group}`);
-  const quote = element("blockquote", "flag-text", text);
-  const why = element("p", "help", reason === "" ? "" : `Safety check: ${reason}`);
-  why.hidden = reason === "";
-  const buttons = element("div", "flag-buttons");
-  const approve = button(LABELS.approve, "primary");
-  const reject = button(LABELS.reject, "secondary");
-  buttons.append(approve, reject);
-  item.append(head, quote, why, buttons);
-  const decide = (which: "approve" | "reject", pressed: HTMLButtonElement): void => {
-    const other = which === "approve" ? reject : approve;
-    other.disabled = true;
-    void whileBusy(pressed, async () => {
-      const result = actionResult(await call("POST", actionPath(nickname, `flag/${which}`)), which);
-      if (result.kind === "signed-out") return goToSignIn();
-      if (result.kind === "error") {
-        say("message-flags", result.message, "error");
-        return;
-      }
-      // Decided (now or meanwhile), or the participant is gone: the alert goes, and stays gone for a while even if a
-      // list read from just before the decision still holds it.
-      say("message-flags", result.message, result.kind === "done" ? result.tone : "error");
-      decided.set(flagKey(nickname, text), Date.now() + DECIDED_FLAG_HIDE_MS);
-      item.remove();
-      flagItems.delete(flagKey(nickname, text));
-      if (byId("flag-list").children.length === 0) byId("flags").hidden = true;
-    }).finally(() => {
-      other.disabled = false;
-    });
-  };
-  approve.addEventListener("click", () => decide("approve", approve));
-  reject.addEventListener("click", () => decide("reject", reject));
-  return item;
 }
 
 // ---- Row actions ----

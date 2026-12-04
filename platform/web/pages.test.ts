@@ -404,10 +404,12 @@ const ME = { id: "p-1", nickname: "ada-l", role: "participant", group: "g1" };
 
 /**
  * A stand-in for the conversation routes: one participant at `step`, the conversation in `messages`;
- * a sent message stays pending until `answer()` (or `flag()`) is called. Polls are counted per id.
+ * a sent message stays pending until `answer()` (or `flag()`) is called. Polls are counted per id. Ticket 3.40: `flag()`
+ * stores the message as the guardrail flagged it before ticket 3.39, as the API reads it since: status `flagged`, no
+ * reply, nothing in flight and the conversation open.
  */
 function fakeConversation(start: MockMessage[] = [], step = "clarify") {
-  const state = { step, messages: [...start], pendingId: undefined as string | undefined, waiting: false, polls: 0, nextId: 1, budgetLeft: undefined as number | undefined, paused: false, pausedUnknown: false, pausedBy: undefined as "facilitator" | undefined };
+  const state = { step, messages: [...start], pendingId: undefined as string | undefined, polls: 0, nextId: 1, budgetLeft: undefined as number | undefined, paused: false, pausedUnknown: false, pausedBy: undefined as "facilitator" | undefined };
   /** Ticket 3.5: the Stop's flags as the API sends them; `pausedUnknown` stands for a failed settings read; 3.10's `pausedBy`. */
   const pausedBody = () =>
     state.pausedUnknown ? { pausedUnknown: true } : state.paused ? { paused: true, ...(state.pausedBy === undefined ? {} : { pausedBy: state.pausedBy }) } : {};
@@ -417,12 +419,11 @@ function fakeConversation(start: MockMessage[] = [], step = "clarify") {
     if (message) message.status = status;
     state.messages.push({ id: `${id}-r`, author: "assistant", text: reply, ...(offersSpec ? { offersSpec } : {}) });
     state.pendingId = undefined;
-    state.waiting = false;
   };
   const flag = () => {
     const message = state.messages.find((m) => m.id === state.pendingId);
     if (message) message.status = "flagged";
-    state.waiting = true;
+    state.pendingId = undefined;
   };
   const handlers: Record<string, Handler> = {
     "GET /api/me": () => ({ status: 200, body: { ...ME, step: state.step } }),
@@ -430,7 +431,7 @@ function fakeConversation(start: MockMessage[] = [], step = "clarify") {
       status: 200,
       body: {
         step: state.step,
-        state: state.waiting ? "waiting" : "open",
+        state: "open",
         messages: state.messages,
         ...(state.pendingId ? { pendingId: state.pendingId } : {}),
         ...(state.budgetLeft === undefined ? {} : { budgetLeft: state.budgetLeft }),
@@ -624,36 +625,6 @@ describe("step 1: Clarify (ticket 1.8)", () => {
     await expect.poll(bubbles, { timeout: 6000 }).toEqual(["A plant watering reminder.", QUESTIONS]);
   }, 30_000);
 
-  it("ticket 3.5 criterion 4: WHEN a flagged message waits for a facilitator while Stop is on THEN the paused line stays across 10 s polls; WHEN Resume THEN it goes, at 375 px", async () => {
-    const api = fakeConversation();
-    api.state.paused = true;
-    await mockApi(api.handlers);
-    await page.clock.install();
-    await page.goto(origin);
-    await expect.poll(() => screen("step").isVisible()).toBe(true);
-    await pauseClock();
-    const banner = page.locator("#workshop-paused");
-    await expect.poll(() => banner.isVisible()).toBe(true);
-    await page.getByRole("textbox", { name: "Your message" }).fill("An app that tells me which medicine to take.");
-    await page.getByRole("button", { name: "Send" }).click();
-    await expect.poll(() => page.locator("#typing").isVisible()).toBe(true);
-    api.flag();
-    await pollAfter(2000);
-    expect(await page.locator("#waiting-notice").isVisible()).toBe(true);
-    expect(await banner.isVisible()).toBe(true);
-    for (let n = 0; n < 3; n++) {
-      const polls = api.state.polls;
-      await pollAfter(10_000);
-      expect(api.state.polls).toBe(polls + 1);
-      expect(await banner.isVisible()).toBe(true);
-    }
-    await expectNoSideScroll();
-    api.state.paused = false;
-    await pollAfter(10_000);
-    expect(await banner.isVisible()).toBe(false);
-    expect(await page.locator("#waiting-notice").isVisible()).toBe(true);
-  }, 30_000);
-
   it("ticket 3.5: WHEN the server could not read the settings (pausedUnknown) THEN the poll and the conversation keep the paused line as shown; WHEN a read works THEN it follows it", async () => {
     const api = fakeConversation();
     api.state.paused = true;
@@ -667,28 +638,23 @@ describe("step 1: Clarify (ticket 1.8)", () => {
     await page.getByRole("textbox", { name: "Your message" }).fill("A plant watering reminder.");
     await page.getByRole("button", { name: "Send" }).click();
     await expect.poll(() => page.locator("#typing").isVisible()).toBe(true);
-    // The settings read fails: pending polls and the flagged ones keep the line.
+    // The settings read fails: pending polls keep the line (ticket 3.40: no flagged message waits any more).
     api.state.pausedUnknown = true;
     await pollAfter(2000);
     await pollAfter(2000);
     expect(await banner.isVisible()).toBe(true);
-    api.flag();
-    await pollAfter(2000);
-    await pollAfter(10_000);
-    expect(await page.locator("#waiting-notice").isVisible()).toBe(true);
-    expect(await banner.isVisible()).toBe(true);
     // The read works again and still says paused: the line stays.
     api.state.pausedUnknown = false;
-    await pollAfter(10_000);
+    await pollAfter(2000);
     expect(await banner.isVisible()).toBe(true);
     // The read works again and says running: the line goes.
     api.state.paused = false;
-    await pollAfter(10_000);
+    await pollAfter(2000);
     expect(await banner.isVisible()).toBe(false);
     // pausedUnknown never shows the line by itself.
     api.state.paused = true;
     api.state.pausedUnknown = true;
-    await pollAfter(10_000);
+    await pollAfter(2000);
     expect(await banner.isVisible()).toBe(false);
   }, 30_000);
 
@@ -717,7 +683,7 @@ describe("step 1: Clarify (ticket 1.8)", () => {
     await expectNoSideScroll();
   }, 30_000);
 
-  it("shows 'waiting for your facilitator' for a flagged message, also after a reload, and blocks sending meanwhile", async () => {
+  it("ticket 3.40: WHEN a message was flagged before ticket 3.39 THEN the chat shows it with no waiting state or facilitator text, and the participant can write again, also after a reload", async () => {
     const api = fakeConversation();
     await mockApi(api.handlers);
     await page.clock.install();
@@ -727,26 +693,34 @@ describe("step 1: Clarify (ticket 1.8)", () => {
     await page.getByRole("textbox", { name: "Your message" }).fill("An app that tells me which medicine to take.");
     await page.getByRole("button", { name: "Send" }).click();
     await expect.poll(() => page.locator("#typing").isVisible()).toBe(true);
+    // The poll finds it flagged (old data): the page stops waiting and reads the conversation again.
     api.flag();
-    await page.clock.runFor(2000);
-    await expect.poll(() => page.locator("#waiting-notice").isVisible()).toBe(true);
-    expect(await page.locator("#typing").isVisible()).toBe(false);
-    expect(await page.locator("#waiting-notice").textContent()).toBe(
-      "Your message is waiting for your facilitator. You can write again once they have looked at it.",
-    );
-    expect(await page.locator("#behind-flow").getAttribute("data-stage")).toBe("facilitator");
-    expect(await page.locator("#chat-send").isDisabled()).toBe(true);
-    // While the facilitator decides, the page checks every 10 seconds instead of every 2.
+    await pollAfter(2000);
+    await expect.poll(() => page.locator("#typing").isVisible()).toBe(false);
+    const noFacilitator = async (): Promise<void> => {
+      expect(await page.locator("#chat-send").isDisabled()).toBe(false);
+      expect(await page.locator("#behind-flow").getAttribute("data-stage")).not.toBe("facilitator");
+      expect(await page.locator("#waiting-notice").count()).toBe(0);
+      expect(((await page.locator("body").textContent()) ?? "").toLowerCase()).not.toContain("waiting for your facilitator");
+      expect(await page.locator("#chat .bubble").first().getAttribute("data-status")).toBe("flagged");
+    };
+    await noFacilitator();
+    // No more polls of the flagged message.
     const polls = api.state.polls;
-    await page.clock.runFor(9000);
+    await page.clock.runFor(10_000);
     await settle();
     expect(api.state.polls).toBe(polls);
-    await page.clock.runFor(1000);
-    await expect.poll(() => api.state.polls).toBe(polls + 1);
 
     await page.reload();
-    await expect.poll(() => page.locator("#waiting-notice").isVisible()).toBe(true);
-    expect(await page.locator("#chat-send").isDisabled()).toBe(true);
+    await expect.poll(() => screen("step").isVisible()).toBe(true);
+    await noFacilitator();
+    // The participant writes again and gets an answer.
+    await page.getByRole("textbox", { name: "Your message" }).fill("Then a reminder list I fill in myself.");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => page.locator("#typing").isVisible()).toBe(true);
+    api.answer(QUESTIONS);
+    await pollAfter(2000);
+    await expect.poll(bubbles).toEqual(["An app that tells me which medicine to take.", "Then a reminder list I fill in myself.", QUESTIONS]);
     await expectNoSideScroll();
   }, 30_000);
 
@@ -2249,7 +2223,7 @@ describe("step 4: change requests (ticket 3.8)", () => {
     expect(await page.locator("#build-change").textContent()).toBe(changeBuildingText(1));
   }, 30_000);
 
-  it("WHEN the guardrail declines or flags a change THEN step 4 answers as step 1 does, and the count does not change", async () => {
+  it("WHEN a change was declined or flagged before ticket 3.39 THEN step 4 shows it as step 1 does, and the count does not change", async () => {
     const api = fakeStepFour(1);
     await mockApi(api.handlers);
     await openStepFour();
@@ -2265,16 +2239,16 @@ describe("step 4: change requests (ticket 3.8)", () => {
     expect(await page.locator("#proposal").isVisible()).toBe(false);
     expect(await page.locator("#changes-left").textContent()).toBe("Changes left: 4 of 5");
 
-    // Flagged: the message waits for a facilitator; Send stays off meanwhile (10 s polls).
+    // Flagged (old data): since ticket 3.40 it waits for no one; Send is back at once.
     await page.getByRole("textbox", { name: "Describe a change" }).fill("Add the names of my colleagues");
     await page.getByRole("button", { name: "Send" }).click();
     await expect.poll(() => api.convo.state.pendingId).toBe("m2");
     await settle();
     api.convo.flag();
     await pollAfter(2000);
-    await expect.poll(() => page.locator("#live-waiting-notice").isVisible()).toBe(true);
-    expect(await page.locator("#live-typing").isVisible()).toBe(false);
-    expect(await page.locator("#live-chat-send").isDisabled()).toBe(true);
+    await expect.poll(() => page.locator("#live-typing").isVisible()).toBe(false);
+    expect(await page.locator("#live-waiting-notice").count()).toBe(0);
+    expect(await page.locator("#live-chat-send").isDisabled()).toBe(false);
     expect(await page.locator("#changes-left").textContent()).toBe("Changes left: 4 of 5");
     await expectNoSideScroll();
   }, 30_000);

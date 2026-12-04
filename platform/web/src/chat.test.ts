@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_TEXTS,
   POLL_INTERVAL_MS,
   budgetLeftText,
   canWriteSpec,
@@ -22,7 +25,7 @@ const asked: ChatMessage[] = [
 
 describe("AI budget left (ticket 3.3)", () => {
   it("reads budgetLeft only as a number of dollars from 0, and shows it to the cent", () => {
-    const base = { step: "clarify", state: "open", messages: [] };
+    const base = { step: "clarify", messages: [] };
     expect(parseConversation({ ...base, budgetLeft: 3.2 })?.budgetLeft).toBe(3.2);
     expect(parseConversation({ ...base, budgetLeft: 0 })?.budgetLeft).toBe(0);
     for (const bad of [-1, "3", null, Number.NaN, Number.POSITIVE_INFINITY]) expect(parseConversation({ ...base, budgetLeft: bad })).toEqual(base);
@@ -34,22 +37,18 @@ describe("AI budget left (ticket 3.3)", () => {
 
 describe("the workshop paused by the global Stop (ticket 3.5)", () => {
   it("reads paused only as true, on the conversation and on a pending poll", () => {
-    const base = { step: "clarify", state: "open", messages: [] };
+    const base = { step: "clarify", messages: [] };
     expect(parseConversation({ ...base, paused: true })).toEqual({ ...base, paused: true });
     for (const bad of [false, "true", 1, null]) expect(parseConversation({ ...base, paused: bad })).toEqual(base);
     expect(pollResult({ status: 200, body: { id: "m", status: "pending", paused: true } })).toEqual({ kind: "pending", paused: true });
     expect(pollResult({ status: 200, body: { id: "m", status: "pending", paused: "yes" } })).toEqual({ kind: "pending" });
   });
 
-  it("keeps paused on every poll status (flagged and answered too), and reads pausedUnknown only as true", () => {
-    expect(pollResult({ status: 200, body: { id: "m", status: "flagged", paused: true } })).toEqual({ kind: "flagged", paused: true });
-    expect(pollResult({ status: 200, body: { id: "m", status: "flagged" } })).toEqual({ kind: "flagged" });
+  it("keeps paused on every poll status (answered too), and reads pausedUnknown only as true", () => {
     expect(pollResult({ status: 200, body: { id: "m", status: "done", reply: "Hi", paused: true } })).toEqual({ kind: "answered", status: "done", reply: "Hi", paused: true });
-    for (const status of ["pending", "flagged"]) {
-      expect(pollResult({ status: 200, body: { id: "m", status, pausedUnknown: true } })).toEqual({ kind: status, pausedUnknown: true });
-      expect(pollResult({ status: 200, body: { id: "m", status, pausedUnknown: "true" } })).toEqual({ kind: status });
-    }
-    const base = { step: "clarify", state: "open", messages: [] };
+    expect(pollResult({ status: 200, body: { id: "m", status: "pending", pausedUnknown: true } })).toEqual({ kind: "pending", pausedUnknown: true });
+    expect(pollResult({ status: 200, body: { id: "m", status: "pending", pausedUnknown: "true" } })).toEqual({ kind: "pending" });
+    const base = { step: "clarify", messages: [] };
     expect(parseConversation({ ...base, pausedUnknown: true })).toEqual({ ...base, pausedUnknown: true });
     for (const bad of [false, "true", 1]) expect(parseConversation({ ...base, pausedUnknown: bad })).toEqual(base);
   });
@@ -57,7 +56,7 @@ describe("the workshop paused by the global Stop (ticket 3.5)", () => {
   it("ticket 3.10: reads pausedBy: facilitator on a poll and a conversation, only with paused", () => {
     expect(pollResult({ status: 200, body: { id: "m", status: "pending", paused: true, pausedBy: "facilitator" } })).toEqual({ kind: "pending", paused: true, pausedBy: "facilitator" });
     expect(pollResult({ status: 200, body: { id: "m", status: "pending", pausedBy: "facilitator" } })).toEqual({ kind: "pending" });
-    const base = { step: "clarify", state: "open", messages: [] };
+    const base = { step: "clarify", messages: [] };
     expect(parseConversation({ ...base, paused: true, pausedBy: "facilitator" })).toEqual({ ...base, paused: true, pausedBy: "facilitator" });
     expect(parseConversation({ ...base, paused: true, pausedBy: "someone" })).toEqual({ ...base, paused: true });
   });
@@ -75,10 +74,30 @@ describe("the workshop paused by the global Stop (ticket 3.5)", () => {
 });
 
 describe("conversation (GET /api/conversation)", () => {
-  it("reads the conversation, its state and the message in flight", () => {
-    const body = { step: "clarify", state: "waiting", messages: [...asked, { id: "m2", author: "participant", text: "x", status: "flagged" }], pendingId: "m2" };
-    expect(conversationResult({ status: 200, body })).toEqual({ kind: "conversation", conversation: body });
-    expect(parseConversation({ step: "clarify", state: "open", messages: [] })).toEqual({ step: "clarify", state: "open", messages: [] });
+  it("reads the conversation and the message in flight", () => {
+    const body = { step: "clarify", messages: [...asked, { id: "m2", author: "participant", text: "x", status: "pending" }], pendingId: "m2" };
+    expect(conversationResult({ status: 200, body: { ...body, state: "open" } })).toEqual({ kind: "conversation", conversation: body });
+    expect(parseConversation({ step: "clarify", state: "open", messages: [] })).toEqual({ step: "clarify", messages: [] });
+  });
+
+  it("ticket 3.40: WHEN the chat renders THEN no state or text says waiting for your facilitator", () => {
+    // An older answer's `waiting` state is ignored (nothing waits for a facilitator); a flagged message stored before
+    // ticket 3.39 is shown as it is, with no reply.
+    const old = { step: "clarify", state: "waiting", messages: [...asked, { id: "m2", author: "participant", text: "x", status: "flagged" }] };
+    expect(parseConversation(old)).toEqual({ step: "clarify", messages: old.messages });
+    expect(parseConversation(old)).not.toHaveProperty("state");
+    // Polling a flagged message stops (as a lost one: the page reads the conversation again).
+    expect(pollResult({ status: 200, body: { id: "m2", status: "flagged", paused: true } })).toEqual({ kind: "lost" });
+    expect(sendResult({ status: 409, body: { reason: "waiting", message: "m" } })).toEqual({ kind: "show", message: MESSAGES.failed, tone: "error" });
+    // No stage, text or element of the chat speaks of a facilitator's decision.
+    expect([stageOf(false, []), stageOf(true, asked), stageOf(false, asked)]).toEqual(["idle", "working", "reply"]);
+    expect(Object.keys(CHAT_TEXTS)).not.toContain("waiting");
+    const page = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url)), "utf8");
+    const code = readFileSync(fileURLToPath(new URL("./chat.ts", import.meta.url)), "utf8") + readFileSync(fileURLToPath(new URL("./main.ts", import.meta.url)), "utf8");
+    for (const text of [page, code, JSON.stringify(CHAT_TEXTS), JSON.stringify(MESSAGES)]) {
+      expect(text.toLowerCase()).not.toContain("waiting for your facilitator");
+      expect(text).not.toContain("waiting-notice");
+    }
   });
 
   it("keeps offersSpec only when true and drops unknown fields", () => {
@@ -87,7 +106,7 @@ describe("conversation (GET /api/conversation)", () => {
   });
 
   it("refuses a malformed conversation, is signed out on 401 and reports failures", () => {
-    for (const body of [null, {}, { step: "clarify", state: "odd", messages: [] }, { step: "clarify", state: "open", messages: [{ id: 1 }] }]) {
+    for (const body of [null, {}, { step: 1, messages: [] }, { step: "clarify", messages: "none" }, { step: "clarify", state: "open", messages: [{ id: 1 }] }]) {
       expect(conversationResult({ status: 200, body }), JSON.stringify(body)).toEqual({ kind: "show", message: MESSAGES.failed, tone: "error" });
     }
     expect(conversationResult({ status: 401, body: null })).toEqual({ kind: "signed-out" });
@@ -96,10 +115,10 @@ describe("conversation (GET /api/conversation)", () => {
 });
 
 describe("sending (POST /api/conversation/messages)", () => {
-  it("gets the id on 202 and tells busy, waiting and no-nickname apart", () => {
+  it("gets the id on 202 and tells busy and no-nickname apart", () => {
     expect(sendResult({ status: 202, body: { id: "m9" } })).toEqual({ kind: "sent", id: "m9" });
     expect(sendResult({ status: 202, body: {} })).toMatchObject({ kind: "show" });
-    for (const reason of ["busy", "waiting", "no-nickname"] as const) expect(sendResult({ status: 409, body: { reason, message: "m" } })).toEqual({ kind: reason });
+    for (const reason of ["busy", "no-nickname"] as const) expect(sendResult({ status: 409, body: { reason, message: "m" } })).toEqual({ kind: reason });
     expect(sendResult({ status: 400, body: { message: "Send a JSON body with a text of 1 to 2000 characters." } })).toMatchObject({
       message: "Send a JSON body with a text of 1 to 2000 characters.",
     });
@@ -115,7 +134,6 @@ describe("polling (GET /api/conversation/messages/{id})", () => {
 
   it("keeps polling while pending or on a passing failure, and stops on a reply, a 404 or a 401", () => {
     expect(pollResult({ status: 200, body: { id: "m", status: "pending" } })).toEqual({ kind: "pending" });
-    expect(pollResult({ status: 200, body: { id: "m", status: "flagged" } })).toEqual({ kind: "flagged" });
     for (const status of ["done", "declined", "failed"]) {
       expect(pollResult({ status: 200, body: { id: "m", status, reply: "r" } })).toEqual({ kind: "answered", status, reply: "r" });
     }
@@ -150,10 +168,9 @@ describe("Write my spec", () => {
 });
 
 describe("behind the scenes", () => {
-  it("highlights the AI's work while waiting, the facilitator for a flag, and the reply once there", () => {
-    expect(stageOf("none", [])).toBe("idle");
-    expect(stageOf("pending", asked)).toBe("working");
-    expect(stageOf("flagged", asked)).toBe("facilitator");
-    expect(stageOf("none", asked)).toBe("reply");
+  it("highlights the AI's work while waiting and the reply once there", () => {
+    expect(stageOf(false, [])).toBe("idle");
+    expect(stageOf(true, asked)).toBe("working");
+    expect(stageOf(false, asked)).toBe("reply");
   });
 });

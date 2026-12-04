@@ -11,7 +11,7 @@ import { extname, join, normalize } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PAGES_CONTENT_SECURITY_POLICY } from "../../infra/lib/config.js";
-import { ADMIN_TEXTS, DASHBOARD_TEXTS, PHASE_3_TEXTS, capErrorText, otherGroupFlagsText } from "../api/workshop/texts.js";
+import { ADMIN_TEXTS, DASHBOARD_TEXTS, PHASE_3_TEXTS, capErrorText } from "../api/workshop/texts.js";
 import { buildWeb } from "./build.js";
 
 const PHONE = { width: 375, height: 667 };
@@ -122,7 +122,6 @@ interface TestRow {
   changeRequestsUsed: number;
   changeRequestsPerPerson: number;
   paused: boolean;
-  flags: { text: string; reason: string }[];
 }
 
 const participant = (nickname: string | null, group: string, over: Partial<TestRow> = {}): TestRow => ({
@@ -138,17 +137,16 @@ const participant = (nickname: string | null, group: string, over: Partial<TestR
   changeRequestsUsed: 0,
   changeRequestsPerPerson: 5,
   paused: false,
-  flags: [],
   ...over,
 });
 
-/** A room: a failed build, one stuck in Build for 17 min, a normal one, a flag, and someone in another group. */
+/** A room: a failed build, one stuck in Build for 17 min, a normal one, one at step 1, and someone in another group. */
 function room(): TestRow[] {
   return [
     participant("ada", "g1", { step: "building", minutesInStep: 22, build: { status: "failed", kind: "first", stuck: false, retryRequested: false }, spentUsd: 1.1 }),
     participant("bo", "g1", { step: "building", minutesInStep: 18, build: { status: "building", kind: "first", stuck: true, minutesBuilding: 17, retryRequested: false } }),
     participant("cy", "g1", { step: "building", minutesInStep: 6, build: { status: "building", kind: "first", stuck: false, minutesBuilding: 5, retryRequested: false } }),
-    participant("dee", "g1", { flags: [{ text: "Can my app show my colleague's salary list from the HR export?", reason: "It mentions confidential personal data." }] }),
+    participant("dee", "g1"),
     participant("eli", "g2", { step: "building", build: { status: "live", kind: "change", changeNumber: 2, stuck: false, retryRequested: false }, changeRequestsUsed: 2 }),
     participant(null, "g1", { step: "nickname", minutesInStep: 1 }),
   ];
@@ -178,8 +176,6 @@ function fakeFacilitatorApi(rows: TestRow[] = room(), viewer = { role: "facilita
   for (const r of rows) {
     if (r.nickname === null) continue;
     const base = `${LIST}/${r.nickname}`;
-    handlers[`POST ${base}/flag/approve`] = (call) => decide(call, "Approved: the message goes to the AI now; the answer appears on the participant's page.");
-    handlers[`POST ${base}/flag/reject`] = (call) => decide(call, "Rejected: the participant got a polite decline and can write again.");
     handlers[`POST ${base}/retry`] = (call) => {
       const row = find(call);
       if (row?.build?.status !== "failed" && row?.build?.stuck !== true) return { status: 409, body: { message: "Only a failed build, or one building for over 25 minutes, can be retried." } };
@@ -213,12 +209,6 @@ function fakeFacilitatorApi(rows: TestRow[] = room(), viewer = { role: "facilita
         ],
       },
     });
-  }
-  function decide(call: Call, message: string): Reply {
-    const row = find(call);
-    if (!row || row.flags.length === 0) return { status: 409, body: { message: "No message is waiting for a decision." } };
-    row.flags = [];
-    return { status: 200, body: { message } };
   }
   return { state, handlers };
 }
@@ -286,66 +276,43 @@ describe("facilitator dashboard (ticket 3.11)", () => {
     await expectNoSideScroll();
   });
 
-  it("criterion 2: WHEN a flag is open THEN it appears above the rows with Approve and Reject, and pressing one calls the route and removes the alert", async () => {
+  it("ticket 3.40 criterion 2: WHEN a facilitator opens the dashboard THEN there is no held-messages section, and every other section is unchanged", async () => {
     const api = fakeFacilitatorApi();
-    const second = api.state.rows.find((r) => r.nickname === "cy");
-    if (second) second.flags = [{ text: "Make it send emails to everyone", reason: "Unusual request." }];
+    // An older API's row may still carry a flag: nothing of it shows.
+    const dee = api.state.rows.find((r) => r.nickname === "dee");
+    if (dee) Object.assign(dee, { flags: [{ text: "Can my app show my colleague's salary list?", reason: "Personal data." }] });
     const calls = await mockApi(api.handlers);
     await openDashboard();
     await expectDashboard();
+    await expect.poll(() => page.locator("#rows > li").count()).toBe(5);
 
-    const alerts = page.locator("#flag-list > li");
-    await expect.poll(() => alerts.count()).toBe(2);
-    expect(await page.locator("#flags").isVisible()).toBe(true);
-    // Above the rows.
-    const flagsBox = await page.locator("#flags").boundingBox();
-    const rowsBox = await page.locator("#rows").boundingBox();
-    expect((flagsBox?.y ?? 0) + (flagsBox?.height ?? 0)).toBeLessThanOrEqual(rowsBox?.y ?? 0);
-    const dee = alerts.filter({ hasText: "dee" });
-    expect(await dee.locator(".flag-text").textContent()).toBe("Can my app show my colleague's salary list from the HR export?");
-    expect(await dee.getByText("Safety check: It mentions confidential personal data.").isVisible()).toBe(true);
-    expect(await dee.getByRole("button", { name: "Approve" }).isVisible()).toBe(true);
-    expect(await dee.getByRole("button", { name: "Reject" }).isVisible()).toBe(true);
-
-    // Approve: the route is called (JSON content type) and the alert goes at once.
-    await dee.getByRole("button", { name: "Approve" }).click();
-    await expect.poll(() => alerts.count()).toBe(1);
-    expect(calls.filter((c) => c.method === "POST").map((c) => `${c.path} ${String(c.contentType)}`)).toEqual([`${LIST}/dee/flag/approve application/json`]);
-    expect(await page.locator("#message-flags").textContent()).toBe("Approved: the message goes to the AI now; the answer appears on the participant's page.");
-
-    // Reject the other one: its route, and the flags section goes with the last alert.
-    await alerts.filter({ hasText: "cy" }).getByRole("button", { name: "Reject" }).click();
-    await expect.poll(() => alerts.count()).toBe(0);
-    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([`${LIST}/dee/flag/approve`, `${LIST}/cy/flag/reject`]);
-    expect(await page.locator("#flags").isVisible()).toBe(false);
-    expect(await page.locator("#message-flags").textContent()).toBe("Rejected: the participant got a polite decline and can write again.");
-
-    // The next list reads no flag: nothing comes back.
+    // No held-messages section: no alert list, no Approve or Reject, no text about flagged messages.
+    for (const id of ["#flags", "#flag-list", "#flags-elsewhere", "#message-flags", ".flag", ".flag-text"]) expect(await page.locator(id).count(), id).toBe(0);
+    expect(await page.getByRole("button", { name: "Approve" }).count()).toBe(0);
+    expect(await page.getByRole("button", { name: "Reject" }).count()).toBe(0);
+    const text = (await page.locator("body").textContent()) ?? "";
+    expect(text).not.toMatch(/flagged|salary list|Safety check/i);
+    // Every other section, in the same order as before ticket 3.40.
+    const sections = await page.locator("#dashboard > section, #dashboard > ul, #dashboard > div, #dashboard > p, #dashboard > h2, #dashboard > h3").evaluateAll((els) => els.map((el) => el.id || el.className));
+    expect(sections).toEqual([
+      "dashboard-heading",
+      "dashboard-stopped",
+      "admin",
+      "dashboard-filter",
+      "message-dashboard",
+      "app-costs",
+      "email-stops",
+      "rows-heading",
+      "rows",
+      "rows-empty",
+    ]);
+    expect(await page.locator("#dashboard-count").textContent()).toBe("Showing 5 of 6 participants");
+    expect(await card("dee").getByRole("button", { name: "Pause" }).isVisible()).toBe(true);
+    expect(await card("dee").getByRole("button", { name: "View conversation" }).isVisible()).toBe(true);
+    // Only the list is read: no flag route is ever called.
     await listAfter(5000);
-    expect(await alerts.count()).toBe(0);
+    expect(calls.some((c) => c.path.includes("/flag/"))).toBe(false);
     await expectNoSideScroll();
-  });
-
-  it("removes an alert another facilitator decided meanwhile (409) and says so; keeps it when the workshop cannot be reached", async () => {
-    const api = fakeFacilitatorApi();
-    let reachable = false;
-    api.handlers[`POST ${LIST}/dee/flag/reject`] = () => ({ status: 409, body: { message: "This message was decided meanwhile; nothing changed." } });
-    await mockApi(api.handlers);
-    // Registered last, so asked first: no answer at all until `reachable`, then the mock above.
-    await page.route(`**${LIST}/dee/flag/reject`, async (route) => (reachable ? route.fallback() : route.abort()));
-    await openDashboard();
-    await expectDashboard();
-    const alert = page.locator("#flag-list > li").filter({ hasText: "dee" });
-    await alert.getByRole("button", { name: "Reject" }).click();
-    await expect.poll(() => page.locator("#message-flags").textContent()).toBe(DASHBOARD_TEXTS.actionOffline);
-    expect(await alert.count()).toBe(1);
-    reachable = true;
-    await alert.getByRole("button", { name: "Reject" }).click();
-    await expect.poll(() => alert.count()).toBe(0);
-    expect(await page.locator("#message-flags").textContent()).toBe("This message was decided meanwhile; nothing changed.");
-    expect(await page.locator("#message-flags").getAttribute("data-tone")).toBe("error");
-    // The aborted request is logged by Chromium; it is the one expected console error here.
-    violations = violations.filter((v) => v !== "Failed to load resource: net::ERR_FAILED");
   });
 
   it("criterion 3: WHEN a participant opens /facilitator/ THEN they see \"This page is for facilitators.\" and no data", async () => {
@@ -356,7 +323,6 @@ describe("facilitator dashboard (ticket 3.11)", () => {
     expect(PHASE_3_TEXTS.facilitatorsOnly).toBe("This page is for facilitators.");
     expect(await page.locator("#dashboard").isVisible()).toBe(false);
     expect(await page.locator("#rows > li").count()).toBe(0);
-    expect(await page.locator("#flag-list > li").count()).toBe(0);
     expect(await page.locator("#dashboard-loading").isVisible()).toBe(false);
     // It asks nothing more.
     await page.clock.runFor(30_000);
@@ -379,7 +345,6 @@ describe("facilitator dashboard (ticket 3.11)", () => {
     const api = fakeFacilitatorApi([
       ...room(),
       participant("a-very-long-nickname", "group-with-a-long-name", {
-        flags: [{ text: "x".repeat(400), reason: "y".repeat(300) }],
         build: { status: "failed", kind: "change", changeNumber: 4, stuck: false, retryRequested: true },
       }),
     ]);
@@ -392,7 +357,7 @@ describe("facilitator dashboard (ticket 3.11)", () => {
     await expect.poll(() => card("ada").locator(".message").textContent()).toBe("Added $2 of AI budget. Budget now $7.00.");
     await expect.poll(() => card("a-very-long-nickname").locator(".conversation-log").isVisible()).toBe(true);
     await expectNoSideScroll();
-    for (const id of ["#flags", "#rows", ".dashboard-filter"]) {
+    for (const id of ["#rows", ".dashboard-filter"]) {
       const box = await page.locator(id).boundingBox();
       expect((box?.x ?? 0) + (box?.width ?? 0), id).toBeLessThanOrEqual(PHONE.width);
     }
@@ -511,10 +476,8 @@ describe("facilitator dashboard (ticket 3.11)", () => {
     expect(await anonymous.locator(".participant-actions").isVisible()).toBe(false);
   });
 
-  it("starts the group filter on the facilitator's own group, says where other flags are, and shows everyone on request", async () => {
+  it("starts the group filter on the facilitator's own group and shows everyone on request", async () => {
     const api = fakeFacilitatorApi();
-    const eli = api.state.rows.find((r) => r.nickname === "eli");
-    if (eli) eli.flags = [{ text: "Another flagged message", reason: "Unusual." }];
     await mockApi(api.handlers);
     await openDashboard();
     await expectDashboard();
@@ -522,13 +485,9 @@ describe("facilitator dashboard (ticket 3.11)", () => {
     expect(await page.locator("#group-filter option").allTextContents()).toEqual(["g1 (your group)", "g2", "Everyone"]);
     expect(await page.locator("#rows .participant-name").allTextContents()).toEqual(["ada", "bo", "cy", "dee", DASHBOARD_TEXTS.noNickname]);
     expect(await page.locator("#dashboard-count").textContent()).toBe("Showing 5 of 6 participants");
-    expect(await page.locator("#flags-elsewhere").textContent()).toBe(otherGroupFlagsText(1));
-    expect(await page.locator("#flag-list > li").count()).toBe(1);
 
     await page.locator("#group-filter").selectOption({ label: "Everyone" });
     expect(await page.locator("#rows .participant-name").allTextContents()).toEqual(["ada", "bo", "cy", "dee", "eli", DASHBOARD_TEXTS.noNickname]);
-    expect(await page.locator("#flag-list > li").count()).toBe(2);
-    expect(await page.locator("#flags-elsewhere").isVisible()).toBe(false);
     expect(await card("eli").locator(".participant-group").textContent()).toBe("Group g2");
     // The choice stays across polls.
     await listAfter(5_000);
@@ -616,7 +575,7 @@ describe("dashboard link on the workshop page (ticket 3.11)", () => {
 });
 
 describe("dashboard screenshots (ticket 3.11)", () => {
-  it.skipIf(SHOTS === undefined || SHOTS === "")("takes the 375 px and 1280 px screenshots: a flag alert, a highlighted row and a normal row", async () => {
+  it.skipIf(SHOTS === undefined || SHOTS === "")("takes the 375 px and 1280 px screenshots: a highlighted row and a normal row", async () => {
     const target = SHOTS as string;
     mkdirSync(target, { recursive: true });
     for (const [viewport, name] of [[PHONE, "dashboard-375.png"], [LAPTOP, "dashboard-1280.png"]] as const) {

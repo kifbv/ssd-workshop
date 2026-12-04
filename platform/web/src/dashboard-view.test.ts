@@ -38,7 +38,6 @@ const row = (over: Partial<Row> = {}): Row => ({
   changeRequestsUsed: 1,
   changeRequestsPerPerson: 5,
   paused: false,
-  flags: [],
   ...over,
 });
 const building = (over: Partial<NonNullable<Row["build"]>> = {}): NonNullable<Row["build"]> => ({ status: "building", kind: "first", stuck: false, retryRequested: false, ...over });
@@ -60,7 +59,8 @@ describe("facilitator dashboard rules (ticket 3.11)", () => {
     expect(parseList({ ...body, viewer: null })).toBeUndefined();
     expect(parseList({ ...body, participants: [{ ...row(), spentUsd: "1" }] })).toBeUndefined();
     expect(parseList({ ...body, participants: [{ ...row(), build: { status: "odd" } }] })).toBeUndefined();
-    expect(parseList({ ...body, participants: [{ ...row(), flags: [{ text: 1 }] }] })).toBeUndefined();
+    // Ticket 3.40: no flags on a row; a `flags` field from an older API is ignored.
+    expect(parseList({ ...body, participants: [{ ...row(), flags: [{ text: 1 }] }] })?.participants[0]).not.toHaveProperty("flags");
   });
 
   it("a participant's 404 means the page is for facilitators; 401 is signed out; anything else retries", () => {
@@ -117,9 +117,7 @@ describe("facilitator dashboard rules (ticket 3.11)", () => {
       extraBudgetUsd: 2,
     });
     expect(actionResult({ status: 200, body: { message: "Paused.", paused: true } }, "pause")).toMatchObject({ paused: true });
-    expect(actionResult({ status: 409, body: { message: "Only a failed build..." } }, "retry")).toMatchObject({ kind: "done", tone: "error", settled: false });
-    expect(actionResult({ status: 409, body: { message: "Decided meanwhile." } }, "approve")).toMatchObject({ kind: "done", tone: "error", settled: true });
-    expect(actionResult({ status: 500, body: { message: "Approved, but..." } }, "approve")).toMatchObject({ kind: "done", tone: "error", settled: true });
+    expect(actionResult({ status: 409, body: { message: "Only a failed build..." } }, "retry")).toEqual({ kind: "done", message: "Only a failed build...", tone: "error" });
     expect(actionResult({ status: 500, body: { message: "Something went wrong." } }, "retry")).toEqual({ kind: "error", message: DASHBOARD_TEXTS.actionFailed });
     expect(actionResult({ status: 404, body: {} }, "pause")).toEqual({ kind: "gone", message: DASHBOARD_TEXTS.gone });
     expect(actionResult({ status: 401, body: {} }, "pause")).toEqual({ kind: "signed-out" });
@@ -137,7 +135,7 @@ describe("facilitator dashboard rules (ticket 3.11)", () => {
   });
 
   it("names a participant by nickname in the route, encoded", () => {
-    expect(actionPath("ada-1", "flag/approve")).toBe("/api/facilitator/participants/ada-1/flag/approve");
+    expect(actionPath("ada-1", "pause")).toBe("/api/facilitator/participants/ada-1/pause");
     expect(actionPath("a/b", "pause")).toBe("/api/facilitator/participants/a%2Fb/pause");
   });
 });

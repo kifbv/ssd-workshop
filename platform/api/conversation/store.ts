@@ -31,7 +31,7 @@ import {
   type ItemKey,
 } from "../keys.js";
 import { isStep } from "../session/session.js";
-import type { BuildStatus, ConversationState, MessageStatus, TokenUsage } from "../types.js";
+import type { BuildStatus, MessageStatus, TokenUsage } from "../types.js";
 import type { BudgetFacts } from "../workshop/budget.js";
 import { limitsFromItem, NO_CHANGE_LIMIT, type WorkshopSettings } from "../workshop/settings.js";
 import { readSettings } from "../workshop/store.js";
@@ -225,7 +225,7 @@ export function readFeed(list: readonly AttributeValue[] | undefined): BuildFeed
   return events;
 }
 
-const REPLY_KINDS = { done: "answer", declined: "decline", failed: "failure", "over-budget": "budget", "over-limit": "limit" } as const;
+const REPLY_KINDS = { done: "answer", failed: "failure", "over-budget": "budget", "over-limit": "limit" } as const;
 
 /** Ticket 3.6: the reply kind of a change-build request's outcome. */
 const CHANGE_REPLY_KINDS = { ready: "answer", "not-ready": "answer", failed: "failure", "over-budget": "budget", "over-limit": "limit" } as const;
@@ -239,7 +239,7 @@ export class DynamoConversationStore implements ConversationStore {
   async createMessage(participantId: string, message: NewMessage, afterBuild?: string): Promise<CreateResult> {
     // Ticket 3.6: a change request is taken only while the conversation's build is still the one the route saw (live,
     // or a change build that failed); before it (steps 1 and 2), only while no spec is approved.
-    const freeOf = "(attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))";
+    const freeOf = "(attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)";
     const guard =
       afterBuild === undefined
         ? { expression: `attribute_not_exists(#approvedSpecVersion) AND ${freeOf}`, names: { "#approvedSpecVersion": "approvedSpecVersion" }, values: {} }
@@ -260,12 +260,13 @@ export class DynamoConversationStore implements ConversationStore {
                 updatedAt: str(message.createdAt),
               },
               {
-                // No message in flight, or only a stale pending one (a flagged one never goes stale), and
+                // No message in flight, or only a stale pending one, or (ticket 3.40) a flagged one left `waiting` by a
+                // facilitator hold before they were removed (it reads as open, and this send makes it `open`), and
                 // no approved spec (ticket 1.9: changes are closed once it is approved), or (ticket 3.6) still the build
                 // the change request was sent after.
                 expression: guard.expression,
                 names: guard.names,
-                values: { ...guard.values, ":open": str("open"), ":staleBefore": num(message.nowSeconds - STALE_PENDING_SECONDS) },
+                values: { ...guard.values, ":waiting": str("waiting"), ":staleBefore": num(message.nowSeconds - STALE_PENDING_SECONDS) },
               },
             ),
             setItem(
@@ -294,7 +295,7 @@ export class DynamoConversationStore implements ConversationStore {
       if (!conditionFailed(error)) throw error;
       const conversation = await this.getConversation(participantId);
       if (afterBuild === undefined && conversation?.approvedSpecVersion !== undefined) return "approved";
-      return conversation?.state === "waiting" ? "waiting" : "busy";
+      return "busy";
     }
   }
 
@@ -310,9 +311,6 @@ export class DynamoConversationStore implements ConversationStore {
     if (item?.["author"]?.S !== "participant" || !isStep(step) || !isStatus(status) || text === undefined || !Number.isFinite(pendingSince)) {
       return undefined;
     }
-    const suggestion = item["suggestion"]?.S;
-    const verdictReason = item["verdictReason"]?.S;
-    const approvedTextHash = item["approvedTextHash"]?.S;
     const request = item["request"]?.S;
     const repository = request === "rebuild-from-repo" ? repositoryReadOf(item) : undefined;
     // Ticket 3.15: Rebuild with my edits' request carries the edited spec (written by its route only).
@@ -323,9 +321,6 @@ export class DynamoConversationStore implements ConversationStore {
       text,
       status,
       pendingSince,
-      ...(approvedTextHash === undefined ? {} : { approvedTextHash }),
-      ...(suggestion === undefined ? {} : { suggestion }),
-      ...(verdictReason === undefined ? {} : { verdictReason }),
       ...(isPlatformRequest(request) ? { request } : {}),
       ...(repository === undefined ? {} : { repository }),
       ...(editedSpec === undefined ? {} : { editedSpec }),
@@ -351,7 +346,9 @@ export class DynamoConversationStore implements ConversationStore {
     );
     const state = output.Item?.["state"]?.S;
     if (state !== "open" && state !== "waiting") return undefined;
-    const pendingId = output.Item?.["pendingId"]?.S;
+    // Ticket 3.40: a conversation left `waiting` by a flag (before the facilitator holds were removed) reads as open with
+    // nothing in flight: its flagged message waits for no one, and the next send, move or approval may go ahead.
+    const pendingId = state === "waiting" ? undefined : output.Item?.["pendingId"]?.S;
     const latestSpecVersion = versionOf(output.Item?.["latestSpecVersion"]);
     const approvedSpecVersion = versionOf(output.Item?.["approvedSpecVersion"]);
     const buildId = output.Item?.["buildId"]?.S;
@@ -359,7 +356,7 @@ export class DynamoConversationStore implements ConversationStore {
     const suggestions = stringList(output.Item?.["suggestions"]);
     const suggestionsRequestedAt = output.Item?.["suggestionsRequestedAt"]?.S;
     return {
-      state: state as ConversationState,
+      state: "open",
       ...(pendingId === undefined ? {} : { pendingId }),
       ...(latestSpecVersion === undefined ? {} : { latestSpecVersion }),
       ...(approvedSpecVersion === undefined ? {} : { approvedSpecVersion }),
@@ -464,10 +461,10 @@ export class DynamoConversationStore implements ConversationStore {
               values: { ":clarify": str("clarify") },
             }),
             setItem(this.tableName, conversationKey(participantId), { updatedAt: str(nowIso) }, {
-              // The conversation exists and has no message in flight (or only a stale pending one).
-              expression: "attribute_exists(#pk) AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+              // The conversation exists and has no message in flight (or only a stale pending one, or an old flagged one).
+              expression: "attribute_exists(#pk) AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
               names: { "#pk": "pk", "#pendingId": "pendingId", "#state": "state", "#pendingSince": "pendingSince" },
-              values: { ":open": str("open"), ":staleBefore": num(nowSeconds - STALE_PENDING_SECONDS) },
+              values: { ":waiting": str("waiting"), ":staleBefore": num(nowSeconds - STALE_PENDING_SECONDS) },
             }),
           ],
         }),
@@ -477,8 +474,7 @@ export class DynamoConversationStore implements ConversationStore {
       if (!conditionFailed(error)) throw error;
       const reasons = (error as { CancellationReasons?: { Code?: string }[] }).CancellationReasons ?? [];
       if (reasons[0]?.Code === "ConditionalCheckFailed") return "wrong-step";
-      const conversation = await this.getConversation(participantId);
-      return conversation?.state === "waiting" ? "waiting" : "busy";
+      return "busy";
     }
   }
 
@@ -546,9 +542,9 @@ export class DynamoConversationStore implements ConversationStore {
               {
                 // This version is the newest, none was approved, and nothing is in flight.
                 expression:
-                  "#latestSpecVersion = :version AND attribute_not_exists(#approvedSpecVersion) AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+                  "#latestSpecVersion = :version AND attribute_not_exists(#approvedSpecVersion) AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
                 names: { "#latestSpecVersion": "latestSpecVersion" },
-                values: { ":version": num(version), ":open": str("open"), ":staleBefore": num(nowSeconds - STALE_PENDING_SECONDS) },
+                values: { ":version": num(version), ":waiting": str("waiting"), ":staleBefore": num(nowSeconds - STALE_PENDING_SECONDS) },
               },
             ),
             setItem(this.tableName, specKey(participantId, version), { approvedAt: str(nowIso) }, {
@@ -567,7 +563,6 @@ export class DynamoConversationStore implements ConversationStore {
       const conversation = await this.getConversation(participantId);
       if (conversation?.latestSpecVersion === undefined) return "no-spec";
       if (conversation.latestSpecVersion !== version) return "stale";
-      if (conversation.state === "waiting") return "waiting";
       return "busy";
     }
   }
@@ -584,9 +579,9 @@ export class DynamoConversationStore implements ConversationStore {
               {
                 // Still this approval, no build yet, and nothing in flight (or only a stale pending message).
                 expression:
-                  "#approvedSpecVersion = :version AND attribute_not_exists(#buildId) AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+                  "#approvedSpecVersion = :version AND attribute_not_exists(#buildId) AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
                 names: { "#approvedSpecVersion": "approvedSpecVersion", "#buildId": "buildId" },
-                values: { ":version": num(version), ":open": str("open"), ":staleBefore": num(message.nowSeconds - STALE_PENDING_SECONDS) },
+                values: { ":version": num(version), ":waiting": str("waiting"), ":staleBefore": num(message.nowSeconds - STALE_PENDING_SECONDS) },
               },
             ),
             this.newMessageItem(participantId, message),
@@ -765,14 +760,14 @@ export class DynamoConversationStore implements ConversationStore {
     return countQueuedAhead(this.client, this.tableName, queueKey, sinceIso);
   }
 
-  async finish(participantId: string, messageId: string, outcome: Finish, from: "pending" | "flagged", nowIso: string): Promise<boolean> {
+  async finish(participantId: string, messageId: string, outcome: Finish, nowIso: string): Promise<boolean> {
     const spec = outcome.kind === "done" ? outcome.spec : undefined;
     const items: TransactWriteItem[] = [
       setItem(
         this.tableName,
         messageKey(participantId, messageId),
         { status: str(finishStatus(outcome.kind)) },
-        { expression: "#status = :from", values: { ":from": str(from) } },
+        { expression: "#status = :pending", values: { ":pending": str("pending") } },
       ),
     ];
     const inFlight = { expression: "#pendingId = :messageId", names: { "#pendingId": "pendingId" }, values: { ":messageId": str(messageId) } };
@@ -936,12 +931,12 @@ export class DynamoConversationStore implements ConversationStore {
               {
                 // Still this proposal after this build, and nothing in flight (or only a stale pending message).
                 expression:
-                  "#proposedSpecVersion = :version AND #buildId = :buildId AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+                  "#proposedSpecVersion = :version AND #buildId = :buildId AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
                 names: { "#proposedSpecVersion": "proposedSpecVersion", "#buildId": "buildId" },
                 values: {
                   ":version": num(version),
                   ":buildId": str(buildId),
-                  ":open": str("open"),
+                  ":waiting": str("waiting"),
                   ":staleBefore": num(message.nowSeconds - STALE_PENDING_SECONDS),
                 },
               },
@@ -960,7 +955,7 @@ export class DynamoConversationStore implements ConversationStore {
       if (!conditionFailed(error)) throw error;
       const conversation = await this.getConversation(participantId);
       if (conversation?.proposedSpecVersion !== version || conversation.buildId !== buildId) return "stale";
-      return conversation.state === "waiting" ? "waiting" : "busy";
+      return "busy";
     }
   }
 
@@ -974,9 +969,9 @@ export class DynamoConversationStore implements ConversationStore {
               conversationKey(participantId),
               { updatedAt: str(nowIso) },
               {
-                expression: "#proposedSpecVersion = :version AND (attribute_not_exists(#pendingId) OR (#state = :open AND #pendingSince < :staleBefore))",
+                expression: "#proposedSpecVersion = :version AND (attribute_not_exists(#pendingId) OR #state = :waiting OR #pendingSince < :staleBefore)",
                 names: { "#proposedSpecVersion": "proposedSpecVersion", "#pendingId": "pendingId", "#state": "state", "#pendingSince": "pendingSince" },
-                values: { ":version": num(version), ":open": str("open"), ":staleBefore": num(nowSeconds - STALE_PENDING_SECONDS) },
+                values: { ":version": num(version), ":waiting": str("waiting"), ":staleBefore": num(nowSeconds - STALE_PENDING_SECONDS) },
               },
               { remove: ["proposedSpecVersion"] },
             ),
@@ -988,7 +983,7 @@ export class DynamoConversationStore implements ConversationStore {
       if (!conditionFailed(error)) throw error;
       const conversation = await this.getConversation(participantId);
       if (conversation?.proposedSpecVersion !== version) return "stale";
-      return conversation.state === "waiting" ? "waiting" : "busy";
+      return "busy";
     }
   }
 

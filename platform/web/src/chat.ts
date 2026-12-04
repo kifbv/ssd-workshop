@@ -4,8 +4,6 @@ import { MESSAGES, messageOf, type ApiAnswer, type Show, type Tone } from "./flo
 
 /** The page asks for the reply to the message in flight this often. */
 export const POLL_INTERVAL_MS = 2000;
-/** While a message waits for the facilitator, the page checks less often for their decision. */
-export const WAITING_POLL_INTERVAL_MS = 10_000;
 /** Ticket 3.5: every signed-in screen asks `GET /api/status` this often (while the tab is visible). */
 export const STATUS_POLL_INTERVAL_MS = 30_000;
 
@@ -13,7 +11,7 @@ export interface ChatMessage {
   id: string;
   author: "participant" | "assistant";
   text: string;
-  /** Participant messages: pending, done, declined, flagged or failed. */
+  /** Participant messages: pending, done or failed; declined and flagged only on messages stored before ticket 3.39. */
   status?: string;
   /** Replies: the AI offered to write the spec. */
   offersSpec?: boolean;
@@ -26,7 +24,6 @@ export interface ChatMessage {
 /** `GET /api/conversation`. */
 export interface Conversation {
   step: string;
-  state: "open" | "waiting";
   messages: ChatMessage[];
   pendingId?: string;
   /** The newest and the approved spec versions (ticket 1.9). */
@@ -69,7 +66,6 @@ export function pausedFlags(b: Record<string, unknown> | undefined): PausedFlags
 }
 
 export const CHAT_TEXTS = {
-  waiting: "Your message is waiting for your facilitator. You can write again once they have looked at it.",
   empty: "Please write a message first.",
   /** Shown above Write my spec once an exchange was answered and before the AI offers. */
   specAnytime: "Ready when you are: keep answering, or ask for your spec now.",
@@ -111,13 +107,13 @@ function parseMessage(value: unknown): ChatMessage | undefined {
 export function parseConversation(body: unknown): Conversation | undefined {
   const b = record(body);
   if (b === undefined) return undefined;
-  const { step, state, messages, pendingId, latestSpecVersion, approvedSpecVersion, budgetLeft, changeRequestsUsed, changeRequestsPerPerson, suggestions, proposedSpecVersion } = b;
-  if (typeof step !== "string" || (state !== "open" && state !== "waiting") || !Array.isArray(messages)) return undefined;
+  // Ticket 3.40: the conversation's `state` is always open (nothing waits for a facilitator), so the page ignores it.
+  const { step, messages, pendingId, latestSpecVersion, approvedSpecVersion, budgetLeft, changeRequestsUsed, changeRequestsPerPerson, suggestions, proposedSpecVersion } = b;
+  if (typeof step !== "string" || !Array.isArray(messages)) return undefined;
   const parsed = messages.map(parseMessage);
   if (parsed.some((m) => m === undefined)) return undefined;
   return {
     step,
-    state,
     messages: parsed as ChatMessage[],
     ...(typeof pendingId === "string" ? { pendingId } : {}),
     ...(isVersion(latestSpecVersion) ? { latestSpecVersion } : {}),
@@ -157,7 +153,6 @@ export function sendResult(
 ):
   | { kind: "sent"; id: string }
   | { kind: "busy" }
-  | { kind: "waiting" }
   | { kind: "no-nickname" }
   | { kind: "approved" }
   | { kind: "change-refused"; reason: ChangeRefusal; message: string }
@@ -174,7 +169,6 @@ export function sendResult(
     const reason = reasonOf(answer.body);
     // Busy: a message is in flight that this page does not know (another tab): reload the conversation.
     if (reason === "busy") return { kind: "busy" };
-    if (reason === "waiting") return { kind: "waiting" };
     if (reason === "no-nickname") return { kind: "no-nickname" };
     // Ticket 1.9: the spec was approved (in another tab): the page shows the approved state.
     if (reason === "approved") return { kind: "approved" };
@@ -190,12 +184,15 @@ export function sendResult(
 export type ChangeRefusal = "no-changes-left" | "build-running" | "not-live";
 export const isChangeRefusal = (reason: unknown): reason is ChangeRefusal => reason === "no-changes-left" || reason === "build-running" || reason === "not-live";
 
-/** `GET /api/conversation/messages/{id}`. A passing failure (network, 429, 5xx) keeps polling. */
+/**
+ * `GET /api/conversation/messages/{id}`. A passing failure (network, 429, 5xx) keeps polling. Ticket 3.40: a `flagged`
+ * message (stored before ticket 3.39) waits for no one, so polling it stops like a lost one and the page reads the
+ * conversation again.
+ */
 export function pollResult(
   answer: ApiAnswer,
 ):
   | ({ kind: "pending" } & PausedFlags)
-  | ({ kind: "flagged" } & PausedFlags)
   | ({ kind: "answered"; status: string; reply: string } & PausedFlags)
   | { kind: "signed-out" }
   | { kind: "lost" }
@@ -204,11 +201,10 @@ export function pollResult(
     const b = record(answer.body);
     const status = b?.["status"];
     const reply = b?.["reply"];
-    // Ticket 3.5: every status carries the global Stop's flags (a held message stays pending; a flagged one waits for a
-    // facilitator while the workshop may be paused).
+    // Ticket 3.5: every status carries the global Stop's flags (a held message stays pending).
     const flags = pausedFlags(b);
     if (status === "pending") return { kind: "pending", ...flags };
-    if (status === "flagged") return { kind: "flagged", ...flags };
+    if (status === "flagged") return { kind: "lost" };
     if ((status === "done" || status === "declined" || status === "failed") && typeof reply === "string") return { kind: "answered", status, reply, ...flags };
     return { kind: "retry" };
   }
@@ -249,11 +245,10 @@ export function specOffered(messages: readonly ChatMessage[]): boolean {
   return last?.author === "assistant" && last.offersSpec === true;
 }
 
-/** What the behind-the-scenes box highlights. */
-export type Stage = "idle" | "working" | "facilitator" | "reply";
+/** What the behind-the-scenes box highlights (ticket 3.40: no facilitator stage any more). */
+export type Stage = "idle" | "working" | "reply";
 
-export function stageOf(waiting: "none" | "pending" | "flagged", messages: readonly ChatMessage[]): Stage {
-  if (waiting === "pending") return "working";
-  if (waiting === "flagged") return "facilitator";
+export function stageOf(pending: boolean, messages: readonly ChatMessage[]): Stage {
+  if (pending) return "working";
   return messages.at(-1)?.author === "assistant" ? "reply" : "idle";
 }

@@ -25,7 +25,6 @@ import {
   CHAT_TEXTS,
   POLL_INTERVAL_MS,
   STATUS_POLL_INTERVAL_MS,
-  WAITING_POLL_INTERVAL_MS,
   budgetLeftText,
   canWriteSpec,
   conversationResult,
@@ -250,7 +249,6 @@ interface View {
   screen: "step" | "spec" | "live";
   chat: string;
   typing: string;
-  waitingNotice: string;
   send: string;
   flow: string;
   form: string;
@@ -260,12 +258,11 @@ interface View {
 }
 
 const VIEWS: Record<"step" | "spec" | "live", View> = {
-  step: { screen: "step", chat: "chat", typing: "typing", waitingNotice: "waiting-notice", send: "chat-send", flow: "behind-flow", form: "chat-form", input: "chat-input", budget: "chat-budget" },
+  step: { screen: "step", chat: "chat", typing: "typing", send: "chat-send", flow: "behind-flow", form: "chat-form", input: "chat-input", budget: "chat-budget" },
   spec: {
     screen: "spec",
     chat: "spec-chat",
     typing: "spec-typing",
-    waitingNotice: "spec-waiting-notice",
     send: "spec-chat-send",
     flow: "spec-behind-flow",
     form: "spec-chat-form",
@@ -277,7 +274,6 @@ const VIEWS: Record<"step" | "spec" | "live", View> = {
     screen: "live",
     chat: "live-chat",
     typing: "live-typing",
-    waitingNotice: "live-waiting-notice",
     send: "live-chat-send",
     flow: "live-diagram",
     form: "live-chat-form",
@@ -303,8 +299,8 @@ function openView(screen: "step" | "spec"): void {
 
 /** The conversation as shown, oldest first. */
 let messages: ChatMessage[] = [];
-/** The message in flight and how the page waits for it. */
-let waiting: { id: string; mode: "pending" | "flagged" } | null = null;
+/** The message in flight, whose reply the page waits for (ticket 3.40: never a facilitator's decision any more). */
+let waiting: { id: string } | null = null;
 let pollTimer: number | undefined;
 /** Bumped whenever polling starts or stops, so an answer to an older poll is ignored. */
 let pollRound = 0;
@@ -346,9 +342,8 @@ function render(): void {
       return item;
     }),
   );
-  byId(view.typing).hidden = waiting?.mode !== "pending";
-  byId(view.waitingNotice).hidden = waiting?.mode !== "flagged";
-  byId(view.flow).dataset["stage"] = stageOf(waiting?.mode ?? "none", messages);
+  byId(view.typing).hidden = waiting === null;
+  byId(view.flow).dataset["stage"] = stageOf(waiting !== null, messages);
   byId<HTMLButtonElement>(view.send).disabled = waiting !== null;
   const budget = byId(view.budget);
   budget.hidden = budgetLeft === undefined;
@@ -388,14 +383,14 @@ function renderStepTwo(): void {
   byId<HTMLButtonElement>("approve-spec-button").disabled = waiting !== null || shownSpec?.version !== specInfo.latest;
 }
 
-/** Waits for the reply to message `id`: a poll every 2 seconds (10 while a facilitator decides). */
-function startPolling(id: string, mode: "pending" | "flagged"): void {
+/** Waits for the reply to message `id`: a poll every 2 seconds. */
+function startPolling(id: string): void {
   stopPolling();
-  waiting = { id, mode };
+  waiting = { id };
   const round = pollRound;
   const schedule = (): void => {
     if (waiting === null) return;
-    pollTimer = window.setTimeout(() => void pollOnce(id, round, schedule), waiting.mode === "flagged" ? WAITING_POLL_INTERVAL_MS : POLL_INTERVAL_MS);
+    pollTimer = window.setTimeout(() => void pollOnce(id, round, schedule), POLL_INTERVAL_MS);
   };
   render();
   schedule();
@@ -405,9 +400,8 @@ async function pollOnce(id: string, round: number, schedule: () => void): Promis
   pollTimer = undefined;
   const result = pollResult(await call("GET", `/api/conversation/messages/${encodeURIComponent(id)}`));
   if (round !== pollRound || waiting === null) return;
-  if (result.kind === "pending" || result.kind === "flagged" || result.kind === "answered") setPausedFrom(result);
-  if (result.kind === "pending" || result.kind === "flagged") {
-    waiting.mode = result.kind;
+  if (result.kind === "pending" || result.kind === "answered") setPausedFrom(result);
+  if (result.kind === "pending") {
     setStatus(id, result.kind);
   } else if (result.kind === "answered") {
     setStatus(id, result.status);
@@ -484,7 +478,7 @@ async function loadConversation(): Promise<void> {
   budgetLeft = conversation.budgetLeft;
   stopPolling();
   const pending = conversation.pendingId;
-  if (pending !== undefined) startPolling(pending, conversation.state === "waiting" ? "flagged" : "pending");
+  if (pending !== undefined) startPolling(pending);
   else render();
   if (view.screen === "spec") await loadSpec();
 }
@@ -865,7 +859,7 @@ async function fillStepFour(conversation: Conversation): Promise<void> {
   renderSuggestions(conversation.suggestions ?? []);
   stopPolling();
   const pending = conversation.pendingId;
-  if (pending !== undefined) startPolling(pending, conversation.state === "waiting" ? "flagged" : "pending");
+  if (pending !== undefined) startPolling(pending);
   else render();
   await loadProposal();
   rereadForSuggestions();
@@ -1152,8 +1146,8 @@ function sendMessage(): void {
       input.value = "";
       localVersion++;
       messages.push({ id: result.id, author: "participant", text, status: "pending", step: screen === "spec" ? "spec" : screen === "live" ? "building" : "clarify" });
-      startPolling(result.id, "pending");
-    } else if (result.kind === "busy" || result.kind === "waiting" || result.kind === "approved") {
+      startPolling(result.id);
+    } else if (result.kind === "busy" || result.kind === "approved") {
       await loadConversation();
     } else if (result.kind === "change-refused") {
       // Ticket 3.8: all changes used (the page shows it), or a build running or no live app (the build is read again).

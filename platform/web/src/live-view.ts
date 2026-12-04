@@ -65,7 +65,7 @@ export function proposalResult(answer: ApiAnswer): { kind: "proposal"; proposal:
 
 /**
  * `POST /api/conversation/change/build` (202 with the request's id) and `POST /api/conversation/change/discard` (200):
- * done; `gone` (404: not the open proposal any more); refused (409: busy, waiting, all used, a build running, not live);
+ * done; `gone` (404: not the open proposal any more); refused (409: busy, all used, a build running, not live);
  * signed out; or a message.
  */
 export function changeActionResult(
@@ -152,7 +152,7 @@ export function liveSpecResult(answer: ApiAnswer): { kind: "spec"; version: numb
 
 /**
  * Ticket 3.15: `POST /api/conversation/change/edit`: sent (202, the request's id, polled like any message); `gone` (404:
- * the live spec is no longer the one the editor opened); refused (409: busy, waiting, all used, a build running, not
+ * the live spec is no longer the one the editor opened); refused (409: busy, all used, a build running, not
  * live); `invalid` (400: too long, empty: the API's words, shown by the editor); signed out; or a message.
  */
 export function editResult(

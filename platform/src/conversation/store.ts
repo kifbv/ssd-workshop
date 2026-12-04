@@ -15,11 +15,11 @@ import { conditionFailed } from "../../api/conversation/store.js";
 
 /** What the command needs to know before it resets anything. */
 export interface ResetState {
-  /** The message the AI is answering (or the facilitator is deciding on), if any. */
+  /** The message the AI is answering (or, before ticket 3.40, a flagged one a facilitator was to decide on), if any. */
   pendingId?: string;
   /** Epoch seconds: when `pendingId` became pending. */
   pendingSince?: number;
-  /** "waiting" while a flagged message waits for a facilitator. */
+  /** "waiting" on a conversation a flag left before ticket 3.40 (no facilitator decides it any more; it reads as open). */
   state?: string;
   /** ISO 8601: the conversation item's last change; every message sent or answered changes it. */
   updatedAt?: string;

@@ -56,7 +56,8 @@ describe("conversation and AI worker logs (ticket 1.7)", () => {
       await worker({ Records: [{ body: JSON.stringify(job) }] }, { getRemainingTimeInMillis: () => 300_000 });
     };
 
-    // Answered, a failure, a message flagged before ticket 3.39 (old data); a refused send; a poll of another id; a malformed body.
+    // Answered, a failure, a message flagged before ticket 3.39 (old data) and the send after it (accepted since ticket
+    // 3.40); a refused send; a poll of another id; a malformed body.
     const first = JSON.parse((await api(send(SECRET_TEXT))).body ?? "{}") as { id: string };
     model.push({ text: SECRET_REPLY, inputTokens: 5, outputTokens: 5 });
     await runQueued();
@@ -70,6 +71,7 @@ describe("conversation and AI worker logs (ticket 1.7)", () => {
     const flagged = JSON.parse((await api(send(SECRET_TEXT))).body ?? "{}") as { id: string };
     queue.sent.length = 0;
     table.seedFlagged("p-secret-id", flagged.id, { reason: SECRET_TEXT, suggestion: SUGGESTION });
+    clock = new Date(NOW.getTime() + 4000);
     await api(send(SECRET_TEXT));
     await api({ ...send("x"), body: `{"text": "${SECRET_TEXT}", oops}` });
     // A job whose table read throws an error carrying the text: logged by name only, rethrown bare.
@@ -102,11 +104,10 @@ describe("conversation and AI worker logs (ticket 1.7)", () => {
       '"event":"conversation","route":"send","outcome":"accepted"',
       '"event":"conversation","route":"poll","outcome":"ok"',
       '"outcome":"busy"',
-      '"outcome":"waiting"',
       '"outcome":"invalid-request"',
       '"outcome":"not-found"',
       '"event":"conversation","route":"history","outcome":"ok"',
-      '"event":"conversation","route":"step","outcome":"waiting"',
+      '"event":"conversation","route":"step","outcome":"busy"',
       '"event":"conversation","route":"step","outcome":"invalid-request"',
       '"event":"conversation","route":"spec","outcome":"not-found"',
       '"event":"conversation","route":"approve","outcome":"invalid-request"',

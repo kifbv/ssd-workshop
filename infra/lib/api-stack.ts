@@ -225,8 +225,6 @@ export const FACILITATOR_ROUTES = [
   { path: "/api/facilitator/participants/{nickname}/pause", method: HttpMethod.POST },
   { path: "/api/facilitator/participants/{nickname}/resume", method: HttpMethod.POST },
   { path: "/api/facilitator/participants/{nickname}/budget", method: HttpMethod.POST },
-  { path: "/api/facilitator/participants/{nickname}/flag/approve", method: HttpMethod.POST },
-  { path: "/api/facilitator/participants/{nickname}/flag/reject", method: HttpMethod.POST },
   // Ticket 3.34: "Turn sending back on" for an app whose emails bounced or were reported as spam.
   { path: "/api/facilitator/apps/{nickname}/email-on", method: HttpMethod.POST },
 ] as const;
@@ -771,8 +769,9 @@ export class ApiStack extends Stack {
 
     // Ticket 3.10: the facilitator routes. Reads sessions, profiles, conversations and messages (`PARTICIPANT#*`), a
     // nickname's participant id and a build's status (projected), lists by type through the index (projected, four
-    // types only), puts Retry requests (`BUILD_RETRIES`), and updates in `PARTICIPANT#*` only the names Pause, Add budget,
-    // Retry's note and a flag's decision need. The facilitator check is in the code (the role comes from the allow-list).
+    // types only), puts Retry requests (`BUILD_RETRIES`), and updates in `PARTICIPANT#*` only the names Pause, Add budget
+    // and Retry's note need (ticket 3.40 removed a flag's decision, its names and its AI queue send). The facilitator check
+    // is in the code (the role comes from the allow-list).
     const facilitator = workshopFunction(this, "Facilitator", FACILITATOR_FUNCTION_NAME, "facilitator.ts");
     facilitator.addToRolePolicy(
       new PolicyStatement({
@@ -867,8 +866,6 @@ export class ApiStack extends Stack {
         },
       }),
     );
-    // An approved flag goes to the AI worker, exactly as `npm run flags -- approve` sends it.
-    facilitator.addToRolePolicy(new PolicyStatement({ effect: Effect.ALLOW, actions: ["sqs:SendMessage"], resources: [aiQueue.queueArn] }));
     addSettingsReadRights(facilitator, this.table);
     addSessionCheckRights(facilitator, this.table);
     const facilitatorIntegration = new HttpLambdaIntegration("FacilitatorIntegration", facilitator, { scopePermissionToRoute: false });

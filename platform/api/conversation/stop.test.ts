@@ -139,7 +139,7 @@ describe("ticket 3.5: the AI worker while the global Stop is on", () => {
     s.queue.failure = undefined;
     expect(await s.run(job)).toBe("held");
     // Ended meanwhile (an operator's reset, a redelivered duplicate that was answered): nothing more is sent.
-    await s.table.finish("ada-1", id, { kind: "failed", reply: "x" }, "pending", START.toISOString());
+    await s.table.finish("ada-1", id, { kind: "failed", reply: "x" }, START.toISOString());
     s.queue.later.length = 0;
     expect(await s.run(job)).toBe("skipped");
     expect(s.queue.later).toEqual([]);

@@ -91,7 +91,6 @@
 
         <ol id="chat" class="chat" aria-label="Conversation" aria-live="polite"></ol>
         <p id="typing" class="typing" role="status" hidden><span class="dots" aria-hidden="true"><span></span><span></span><span></span></span> The AI is writing…</p>
-        <p id="waiting-notice" class="notice" role="status" hidden>Your message is waiting for your facilitator. You can write again once they have looked at it.</p>
 
         <form id="chat-form" method="post" novalidate>
           <label for="chat-input">Your message</label>
@@ -162,7 +161,6 @@
 
         <ol id="spec-chat" class="chat" aria-label="Conversation about your spec" aria-live="polite"></ol>
         <p id="spec-typing" class="typing" role="status" hidden><span class="dots" aria-hidden="true"><span></span><span></span><span></span></span> <span id="spec-typing-text">The AI is writing…</span></p>
-        <p id="spec-waiting-notice" class="notice" role="status" hidden>Your message is waiting for your facilitator. You can write again once they have looked at it.</p>
 
         <form id="spec-chat-form" method="post" novalidate>
           <label for="spec-chat-input">Ask a question or ask for a change</label>
@@ -275,7 +273,6 @@
 
         <ol id="live-chat" class="chat" aria-label="Conversation about your changes" aria-live="polite"></ol>
         <p id="live-typing" class="typing" role="status" hidden><span class="dots" aria-hidden="true"><span></span><span></span><span></span></span> <span id="live-typing-text">The AI is writing…</span></p>
-        <p id="live-waiting-notice" class="notice" role="status" hidden>Your message is waiting for your facilitator. You can write again once they have looked at it.</p>
 
         <section id="proposal" class="proposal" aria-labelledby="proposal-heading" tabindex="-1" hidden>
           <h3 id="proposal-heading">Spec update</h3>
@@ -338,7 +335,7 @@
               <pre id="live-diagram-text"></pre>
             </details>
           </figure>
-          <p class="help">Each change goes round this loop. A safety check reads your request first (an unusual one waits until your facilitator has looked at it); then Claude, the AI model on Amazon Bedrock, writes the next version of your spec and a short "What changes" list. Not this one sends you back to the box; when you press Build this change, the readiness check runs and your build joins the queue. The coding agent starts from your app's files on GitHub and changes only what the list says, the builder saves them in one commit, and the deployer checks them and publishes them at the same address and QR code. A change counts once its build is queued; a declined request or Not this one does not count.</p>
+          <p class="help">Each change goes round this loop. A safety check reads your request first; then Claude, the AI model on Amazon Bedrock, writes the next version of your spec and a short "What changes" list. Not this one sends you back to the box; when you press Build this change, the readiness check runs and your build joins the queue. The coding agent starts from your app's files on GitHub and changes only what the list says, the builder saves them in one commit, and the deployer checks them and publishes them at the same address and QR code. A change counts once its build is queued; a declined request or Not this one does not count.</p>
         </aside>
       </section>
     </main>

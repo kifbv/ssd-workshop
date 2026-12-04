@@ -161,7 +161,7 @@ async function run(
   const finish = async (outcome: Finish): Promise<boolean> => {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await deps.store.finish(participantId, messageId, outcome, "pending", deps.now().toISOString());
+        return await deps.store.finish(participantId, messageId, outcome, deps.now().toISOString());
       } catch (error) {
         if (attempt < FINISH_ATTEMPTS) {
           await sleep(FINISH_BACKOFF_MS[attempt - 1] ?? 0);

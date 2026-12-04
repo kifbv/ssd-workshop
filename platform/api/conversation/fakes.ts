@@ -12,7 +12,6 @@ import type { ModelClient, ModelReply, ModelRequest } from "./model.js";
 import {
   finishStatus,
   STALE_PENDING_SECONDS,
-  textHash,
   type AiJob,
   type ApproveResult,
   type ChangeBuildFinish,
@@ -47,6 +46,9 @@ import {
 
 export interface FakeMessage extends StoredMessage {
   createdAt: string;
+  /** Old data on messages flagged before ticket 3.39 (`seedFlagged`): stored, read by nothing since ticket 3.40. */
+  verdictReason?: string;
+  suggestion?: string;
 }
 
 export interface FakeReply {
@@ -177,11 +179,12 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     this.fail("createMessage");
     const conversation = this.conversations.get(participantId);
     if (afterBuild === undefined && conversation?.approvedSpecVersion !== undefined) return "approved";
-    if (afterBuild !== undefined && conversation?.buildId !== afterBuild) return conversation?.state === "waiting" ? "waiting" : "busy";
+    if (afterBuild !== undefined && conversation?.buildId !== afterBuild) return "busy";
     const free =
       conversation?.pendingId === undefined ||
-      (conversation.state === "open" && (conversation.pendingSince ?? 0) < message.nowSeconds - STALE_PENDING_SECONDS);
-    if (!free) return conversation?.state === "waiting" ? "waiting" : "busy";
+      conversation.state === "waiting" ||
+      (conversation.pendingSince ?? 0) < message.nowSeconds - STALE_PENDING_SECONDS;
+    if (!free) return "busy";
     if (this.messagesOf(participantId).has(message.id)) throw new Error("message id taken");
     this.conversations.set(participantId, { ...conversation, state: "open", pendingId: message.id, pendingSince: message.nowSeconds });
     this.storeMessage(participantId, message);
@@ -198,9 +201,6 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
       text: m.text,
       status: m.status,
       pendingSince: m.pendingSince,
-      ...(m.approvedTextHash === undefined ? {} : { approvedTextHash: m.approvedTextHash }),
-      ...(m.suggestion === undefined ? {} : { suggestion: m.suggestion }),
-      ...(m.verdictReason === undefined ? {} : { verdictReason: m.verdictReason }),
       ...(m.request === undefined ? {} : { request: m.request }),
       ...(m.request === "rebuild-from-repo" && m.repository !== undefined ? { repository: { ...m.repository } } : {}),
       ...(m.request === "edit-spec" && m.editedSpec !== undefined ? { editedSpec: m.editedSpec } : {}),
@@ -225,8 +225,9 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     const c = this.conversations.get(participantId);
     return (
       c && {
-        state: c.state,
-        ...(c.pendingId === undefined ? {} : { pendingId: c.pendingId }),
+        // Ticket 3.40: a conversation left `waiting` by an old flag reads as open, nothing in flight (as DynamoConversationStore).
+        state: "open",
+        ...(c.pendingId === undefined || c.state === "waiting" ? {} : { pendingId: c.pendingId }),
         ...(c.latestSpecVersion === undefined ? {} : { latestSpecVersion: c.latestSpecVersion }),
         ...(c.approvedSpecVersion === undefined ? {} : { approvedSpecVersion: c.approvedSpecVersion }),
         ...(c.buildId === undefined ? {} : { buildId: c.buildId }),
@@ -246,11 +247,11 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
       .map((m) => ({ question: m.text, answer: replies.get(m.id)?.text ?? "" }));
   }
 
-  async finish(participantId: string, messageId: string, outcome: Finish, from: "pending" | "flagged", nowIso: string): Promise<boolean> {
+  async finish(participantId: string, messageId: string, outcome: Finish, nowIso: string): Promise<boolean> {
     this.fail("finish");
     const message = this.messages.get(participantId)?.get(messageId);
     const conversation = this.conversations.get(participantId);
-    if (message === undefined || message.status !== from || conversation?.pendingId !== messageId) return false;
+    if (message === undefined || message.status !== "pending" || conversation?.pendingId !== messageId) return false;
     if (this.repliesOf(participantId).has(messageId)) return false;
     const spec = outcome.kind === "done" ? outcome.spec : undefined;
     const specs = this.specs.get(participantId) ?? [];
@@ -266,13 +267,11 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
       kind:
         outcome.kind === "done"
           ? "answer"
-          : outcome.kind === "declined"
-            ? "decline"
-            : outcome.kind === "over-budget"
-              ? "budget"
-              : outcome.kind === "over-limit"
-                ? "limit"
-                : "failure",
+          : outcome.kind === "over-budget"
+            ? "budget"
+            : outcome.kind === "over-limit"
+              ? "limit"
+              : "failure",
       createdAt: nowIso,
       ...(answer === undefined
         ? {}
@@ -302,7 +301,8 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
 
   /**
    * Ticket 3.39: a message the guardrail flagged before that ticket, as it was stored then (status `flagged`, the old
-   * check's reason and suggestion on it, the conversation `waiting`): old data the facilitator and flags paths still read.
+   * check's reason and suggestion on it, the conversation `waiting`): old data the history still shows, and (ticket
+   * 3.40) a conversation that must read as open.
    */
   seedFlagged(participantId: string, messageId: string, old: { reason: string; suggestion: string }): void {
     const message = this.messages.get(participantId)?.get(messageId);
@@ -312,10 +312,17 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     this.conversations.set(participantId, { ...conversation, state: "waiting" });
   }
 
-  /** Ticket 3.39: a message declined before that ticket (as a facilitator's rejection of a flag stores it): old data. */
-  async seedDeclined(participantId: string, messageId: string, reply: string, nowIso: string): Promise<void> {
-    this.seedFlagged(participantId, messageId, { reason: "r", suggestion: "" });
-    if (!(await this.finish(participantId, messageId, { kind: "declined", reply }, "flagged", nowIso))) throw new Error("seedDeclined failed");
+  /**
+   * Ticket 3.39: a message declined before that ticket (by the guardrail, or by a facilitator's rejection of a flag), as
+   * it was stored then: status `declined`, a reply of kind `decline`, the conversation open with nothing in flight.
+   */
+  seedDeclined(participantId: string, messageId: string, reply: string, nowIso: string): void {
+    const message = this.messages.get(participantId)?.get(messageId);
+    const conversation = this.conversations.get(participantId);
+    if (message?.status !== "pending" || conversation?.pendingId !== messageId) throw new Error("seedDeclined needs the message in flight");
+    this.messagesOf(participantId).set(messageId, { ...message, status: "declined" });
+    this.repliesOf(participantId).set(messageId, { text: reply, kind: "decline", createdAt: nowIso });
+    this.conversations.set(participantId, { ...withoutInFlight(conversation), state: "open" });
   }
 
   async listItems(participantId: string, limit: number): Promise<ListedItem[]> {
@@ -344,8 +351,8 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     if (profile?.step !== "clarify") return "wrong-step";
     const c = this.conversations.get(participantId);
     if (c === undefined) return "busy";
-    const free = c.pendingId === undefined || (c.state === "open" && (c.pendingSince ?? 0) < nowSeconds - STALE_PENDING_SECONDS);
-    if (!free) return c.state === "waiting" ? "waiting" : "busy";
+    const free = c.pendingId === undefined || c.state === "waiting" || (c.pendingSince ?? 0) < nowSeconds - STALE_PENDING_SECONDS;
+    if (!free) return "busy";
     this.profiles.set(participantId, { ...profile, step: "spec", stepSince: nowIso });
     return "moved";
   }
@@ -370,8 +377,8 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     if (c?.latestSpecVersion === undefined) return "no-spec";
     if (c.latestSpecVersion !== version) return "stale";
     if (c.approvedSpecVersion !== undefined) return "busy";
-    const free = c.pendingId === undefined || (c.state === "open" && (c.pendingSince ?? 0) < nowSeconds - STALE_PENDING_SECONDS);
-    if (!free) return c.state === "waiting" ? "waiting" : "busy";
+    const free = c.pendingId === undefined || c.state === "waiting" || (c.pendingSince ?? 0) < nowSeconds - STALE_PENDING_SECONDS;
+    if (!free) return "busy";
     const spec = this.specs.get(participantId)?.find((v) => v.version === version);
     if (spec === undefined) return "no-spec";
     if (this.messagesOf(participantId).has(readiness.id)) throw new Error("message id taken");
@@ -386,7 +393,7 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     this.fail("requestReadiness");
     const c = this.conversations.get(participantId);
     if (c?.approvedSpecVersion !== version || c.buildId !== undefined) return "wrong-step";
-    const free = c.pendingId === undefined || (c.state === "open" && (c.pendingSince ?? 0) < message.nowSeconds - STALE_PENDING_SECONDS);
+    const free = c.pendingId === undefined || c.state === "waiting" || (c.pendingSince ?? 0) < message.nowSeconds - STALE_PENDING_SECONDS;
     if (!free) return "busy";
     if (this.messagesOf(participantId).has(message.id)) throw new Error("message id taken");
     this.conversations.set(participantId, { ...c, state: "open", pendingId: message.id, pendingSince: message.nowSeconds });
@@ -526,8 +533,8 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     this.fail("requestChangeBuild");
     const c = this.conversations.get(participantId);
     if (c?.proposedSpecVersion !== version || c.buildId !== buildId) return "stale";
-    const free = c.pendingId === undefined || (c.state === "open" && (c.pendingSince ?? 0) < message.nowSeconds - STALE_PENDING_SECONDS);
-    if (!free) return c.state === "waiting" ? "waiting" : "busy";
+    const free = c.pendingId === undefined || c.state === "waiting" || (c.pendingSince ?? 0) < message.nowSeconds - STALE_PENDING_SECONDS;
+    if (!free) return "busy";
     const spec = this.specs.get(participantId)?.find((v) => v.version === version);
     if (spec === undefined) return "stale";
     if (this.messagesOf(participantId).has(message.id)) throw new Error("message id taken");
@@ -541,8 +548,8 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     this.fail("discardChange");
     const c = this.conversations.get(participantId);
     if (c?.proposedSpecVersion !== version) return "stale";
-    const free = c.pendingId === undefined || (c.state === "open" && (c.pendingSince ?? 0) < nowSeconds - STALE_PENDING_SECONDS);
-    if (!free) return c.state === "waiting" ? "waiting" : "busy";
+    const free = c.pendingId === undefined || c.state === "waiting" || (c.pendingSince ?? 0) < nowSeconds - STALE_PENDING_SECONDS;
+    if (!free) return "busy";
     const rest = { ...c };
     delete rest.proposedSpecVersion;
     this.conversations.set(participantId, rest);
@@ -686,28 +693,12 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     });
   }
 
-  /** Like the flags command's approval: the flagged message goes back to pending, approved for its text. */
-  async approve(participantId: string, messageId: string, text: string, nowSeconds: number): Promise<boolean> {
-    this.fail("finish");
-    const message = this.messages.get(participantId)?.get(messageId);
-    const conversation = this.conversations.get(participantId);
-    if (message?.status !== "flagged" || conversation?.state !== "waiting" || conversation.pendingId !== messageId) return false;
-    this.messagesOf(participantId).set(messageId, { ...message, status: "pending", approvedTextHash: textHash(text), pendingSince: nowSeconds });
-    this.conversations.set(participantId, { ...conversation, state: "open", pendingId: messageId, pendingSince: nowSeconds });
-    return true;
-  }
 
   async findParticipantId(nickname: string): Promise<string | undefined> {
     return this.nicknames.get(nickname.toLowerCase())?.participantId;
   }
 
-  async getNickname(participantId: string): Promise<string | undefined> {
-    return this.profiles.get(participantId)?.nickname;
-  }
 
-  async listWaiting(): Promise<string[]> {
-    return [...this.conversations.entries()].filter(([, c]) => c.state === "waiting").map(([id]) => id);
-  }
 
   /** A participant with a nickname at the given step, signed in with the given session token (and allow-listed). */
   addParticipant(id: string, nickname: string | undefined, token: string, expiresAt: number, step: Step = "clarify"): void {

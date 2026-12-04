@@ -1,7 +1,6 @@
-// The conversation's records and the store interface shared by the API routes, the AI worker and
-// the flags command (ticket 1.7). The DynamoDB adapter is ./store.ts; tests use ./fakes.ts.
-import { createHash } from "node:crypto";
-import type { BuildItem, BuildStatus, ConversationState, MessageStatus, Step, TokenUsage } from "../types.js";
+// The conversation's records and the store interface shared by the API routes and the AI worker (ticket 1.7). The
+// DynamoDB adapter is ./store.ts; tests use ./fakes.ts.
+import type { BuildItem, BuildStatus, MessageStatus, Step, TokenUsage } from "../types.js";
 import type { BudgetFacts } from "../workshop/budget.js";
 import type { WorkshopSettings } from "../workshop/settings.js";
 import type { Exchange } from "./answer.js";
@@ -15,11 +14,6 @@ import type { Exchange } from "./answer.js";
  */
 export const STALE_PENDING_SECONDS = 1200;
 
-/** The SHA-256 (hex) of a message text: what a facilitator's approval is tied to. */
-export function textHash(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex");
-}
-
 /** The neutral reply when the AI call fails. */
 export const FAILURE_REPLY = "Sorry, something went wrong. Please send your message again.";
 
@@ -31,11 +25,6 @@ export interface StoredMessage {
   status: MessageStatus;
   /** Epoch seconds. */
   pendingSince: number;
-  /** The SHA-256 of the text a facilitator approved (see textHash), if any. */
-  approvedTextHash?: string;
-  /** Read from messages flagged before ticket 3.39 (the old check's suggestion and reason, for the facilitator). */
-  suggestion?: string;
-  verdictReason?: string;
   /**
    * Ticket 3.6: set (only by Build this change) on the request that runs the change's readiness check. Ticket 3.9:
    * `rebuild-from-repo`, set only by Rebuild from my repository.
@@ -73,7 +62,8 @@ export type RepositoryRead =
 export const REPOSITORY_READ_KINDS = ["found", "missing", "too-large", "unreadable", "empty", "github-error"] as const;
 
 export interface StoredConversation {
-  state: ConversationState;
+  /** Always `open` since ticket 3.40: a conversation stored `waiting` (an old flag) reads as open with nothing in flight. */
+  state: "open";
   pendingId?: string;
   /** The newest spec version (ticket 1.9). */
   latestSpecVersion?: number;
@@ -117,12 +107,11 @@ export interface AnswerRecord {
 /**
  * How a message ends. `over-budget` (ticket 3.3): the participant's AI budget is used, so the (next) AI call was not made;
  * the message ends `failed` (they can send again once a facilitator added budget) with the budget text as a reply of kind
- * `budget`. Ticket 3.39: no guardrail runs any more, so the worker never ends a message `declined` or `flagged`; only a
- * facilitator's rejection of a message flagged before it still ends `declined`.
+ * `budget`. Ticket 3.39: no guardrail runs any more, so the worker never ends a message `declined` or `flagged`; ticket
+ * 3.40 removed the facilitator's rejection, the last way to end one `declined` (stored ones stay readable).
  */
 export type Finish =
   | { kind: "done"; reply: string; answer: AnswerRecord; offersSpec?: boolean; spec?: NewSpec }
-  | { kind: "declined"; reply: string }
   | { kind: "failed"; reply: string }
   | { kind: "over-budget"; reply: string }
   /** Ticket 3.6: every change request is used; no AI call was made (reply kind `limit`, message `failed`). */
@@ -162,7 +151,7 @@ export interface NewMessage {
 }
 
 /** `approved`: the participant approved their spec, so no message is taken any more (ticket 1.9). */
-export type CreateResult = "created" | "busy" | "waiting" | "approved";
+export type CreateResult = "created" | "busy" | "approved";
 
 /**
  * One item of the conversation as the history route reads it (ticket 1.8), oldest first: a
@@ -175,10 +164,10 @@ export type ListedItem =
 /** Items read for the page's history (ticket 1.8): the last 50 messages and replies. */
 export const HISTORY_PAGE_LIMIT = 50;
 
-export type MoveResult = "moved" | "busy" | "waiting" | "wrong-step";
+export type MoveResult = "moved" | "busy" | "wrong-step";
 
 /** How an approval ends (ticket 1.9). */
-export type ApproveResult = "approved" | "busy" | "waiting" | "wrong-step" | "stale" | "no-spec";
+export type ApproveResult = "approved" | "busy" | "wrong-step" | "stale" | "no-spec";
 
 /**
  * The table, as the conversation needs it. Every write that changes a message's status names the
@@ -194,7 +183,7 @@ export interface PauseState {
 export interface ConversationStore {
   /**
    * Stores a pending message and makes it the conversation's message in flight, only if none is
-   * (a stale pending one does not count); otherwise `busy`, or `waiting` for a facilitator.
+   * (a stale pending one, or a flagged one stored before ticket 3.40, does not count); otherwise `busy`.
    * Ticket 3.6: with `afterBuild` (a change request at step 4) only while the conversation's build is still that one,
    * instead of only while no spec is approved (`busy` when it moved on).
    */
@@ -206,18 +195,17 @@ export interface ConversationStore {
   /** Answered exchanges before the message, oldest first (at most the last 30 items are read). */
   getHistory(participantId: string, beforeMessageId: string): Promise<Exchange[]>;
   /**
-   * Ends a message that is `from` (pending, or flagged for a facilitator's rejection): sets its
-   * status, writes the reply, frees the conversation and adds the tokens and cost to the
-   * participant's usage, all at once. False when the message was no longer `from` or no longer the
-   * conversation's message in flight (nothing written).
+   * Ends a pending message: sets its status, writes the reply, frees the conversation and adds the tokens and cost to
+   * the participant's usage, all at once. False when the message was no longer pending or no longer the conversation's
+   * message in flight (nothing written).
    */
-  finish(participantId: string, messageId: string, outcome: Finish, from: "pending" | "flagged", nowIso: string): Promise<boolean>;
+  finish(participantId: string, messageId: string, outcome: Finish, nowIso: string): Promise<boolean>;
   /** The last `limit` messages and replies, oldest first (ticket 1.8). */
   listItems(participantId: string, limit: number): Promise<ListedItem[]>;
   /**
    * Moves the participant from step 1 (clarify) to step 2 (spec), only while the profile is at
    * clarify and the conversation exists with no message in flight (a stale pending one does not
-   * count), in one transaction (ticket 1.8). Otherwise `busy`, `waiting`, or `wrong-step`.
+   * count), in one transaction (ticket 1.8). Otherwise `busy` or `wrong-step`.
    */
   moveToSpec(participantId: string, nowSeconds: number, nowIso: string): Promise<MoveResult>;
   /** The newest version of the participant's spec (ticket 1.9). */
@@ -228,7 +216,7 @@ export interface ConversationStore {
    * Approves version `version` (ticket 1.9), in one transaction: the profile's step from spec to
    * approved, the conversation's `approvedSpecVersion` (only while that version is the newest, none
    * was approved and no message is in flight; a stale pending one is let go), and `approvedAt` on the
-   * version. Otherwise `wrong-step`, `stale` (a newer version exists), `no-spec`, `busy` or `waiting`.
+   * version. Otherwise `wrong-step`, `stale` (a newer version exists), `no-spec` or `busy`.
    */
   approveSpec(participantId: string, version: number, nowSeconds: number, nowIso: string, readiness: NewMessage): Promise<ApproveResult>;
   /**
@@ -283,8 +271,7 @@ export interface ConversationStore {
    * Ticket 3.6, Build this change: stores the request (`message`, CHANGE_BUILD_REQUEST at step building, marked
    * `change-build`) as the conversation's message in flight and marks the version approved (`approvedAt`), in one
    * transaction, only while `version` is the proposed one, the conversation's build is still `buildId` and nothing is in
-   * flight (a stale pending message is let go). Otherwise `stale` (no longer the proposal or the build moved), `busy` or
-   * `waiting`.
+   * flight (a stale pending message is let go). Otherwise `stale` (no longer the proposal or the build moved) or `busy`.
    */
   requestChangeBuild(participantId: string, version: number, buildId: string, message: NewMessage): Promise<ChangeRequestResult>;
   /**
@@ -322,9 +309,9 @@ export interface ConversationStore {
 }
 
 /** Ticket 3.6: `requestChangeBuild`'s outcomes. */
-export type ChangeRequestResult = "created" | "stale" | "busy" | "waiting";
+export type ChangeRequestResult = "created" | "stale" | "busy";
 /** Ticket 3.6: `discardChange`'s outcomes. */
-export type DiscardResult = "discarded" | "stale" | "busy" | "waiting";
+export type DiscardResult = "discarded" | "stale" | "busy";
 
 /**
  * Ticket 3.6: how a change-build request ends. `ready` queues the change build (and counts the change); the others keep

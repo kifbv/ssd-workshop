@@ -47,7 +47,7 @@ flowchart TB
     apps["S3 apps bucket<br/>sandbox CSP"]:::p2
     api["API Gateway HTTP API"] --> fn["Lambdas: sign-in, participant,<br/>conversation, health"]
     api --> fn2["Lambdas: app data API, build feed"]:::p2
-    api --> fn3["Lambdas: dashboard, flags,<br/>change requests, global stop"]:::later
+    api --> fn3["Lambdas: dashboard,<br/>change requests, global stop"]:::later
     fn & fn2 & fn3 --> ddb[("DynamoDB ssd-workshop-data")]
     fn --> ses["SES sign-in code email"]
     fn --> aiq["SQS ai-messages"] --> worker["Lambda AI worker"]

@@ -57,8 +57,9 @@ export const STEP_NAMES: Record<string, string> = {
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
- * True while the AI is answering (a message pending for at most STALE_PENDING_SECONDS; a flagged message waiting for
- * a facilitator is not being answered): a reset then refuses, as the worker would write into the reset conversation.
+ * True while the AI is answering (a message pending for at most STALE_PENDING_SECONDS; a flagged message a conversation
+ * left `waiting` before ticket 3.40 is not being answered): a reset then refuses, as the worker would write into the
+ * reset conversation.
  */
 export function aiAnswering(state: ResetState, now: Date): boolean {
   const nowSeconds = Math.floor(now.getTime() / 1000);

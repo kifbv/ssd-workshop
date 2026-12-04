@@ -18,7 +18,7 @@ import {
   type TransactWriteItemsCommandOutput,
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
-import { DynamoFlagDecisions } from "../flags/flags.js";
+import { DynamoConversationStore } from "../conversation/store.js";
 import { APP_COST_PREFIX, APP_COST_TOTAL_PK, appEmailStopKey, BUILD_ID_PATTERN, BUILD_RETRIES_PK, buildKey, conversationKey, nicknameKey, participantKey, retryRequestKey, type ItemKey } from "../keys.js";
 import { BY_TYPE_INDEX_KEY, BY_TYPE_INDEX_NAME } from "../settings.js";
 import type { BuildStatus } from "../types.js";
@@ -54,7 +54,7 @@ export const ROSTER_PROJECTIONS = {
   "app-email": ["nickname", "kind", "createdAt"],
 } as const;
 
-export class DynamoFacilitatorStore extends DynamoFlagDecisions implements FacilitatorStore {
+export class DynamoFacilitatorStore extends DynamoConversationStore implements FacilitatorStore {
   constructor(
     private readonly sender: FacilitatorSender,
     private readonly table: string,
