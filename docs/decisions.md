@@ -217,6 +217,10 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
   and new tabs are closed at once (the fence still judges their requests). Usage (try 3): the build's tokens are now
   charged in a `finally`, so a run that throws still charges what it spent; a runner killed outright (out of memory,
   a stopped task) still charges nothing, as before 3.37: recording usage as the agent goes is left open.
+- **Accepted risk (Franck, 2026-12-04 14:48 UTC, decision card over a 4th try):** the 50 MB cap is per answer, with no
+  limit across answers: a page that loads many large answers at once (60 parallel fetches were seen) can run the builder
+  task out of memory and crash its own build, which then charges no usage. A later fix would cap concurrent outside
+  fetches per check (about 6) and keep a check-wide byte budget (about 200 MB).
 - **Limits:** 12 checks per build (a 13th answers "This build has used its 12 page checks; carry on with what you know.",
   `isError`), 30 s per check with the launch included (the browser is closed when time runs out; answer "The page check
   took longer than 30 s and was stopped ..."); a check that cannot start Chromium answers that and counts too. The MCP
