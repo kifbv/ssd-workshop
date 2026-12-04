@@ -497,8 +497,8 @@ drops `xray:PutTraceSegments`; `-deploy-read` denies the deploy role and the Cla
 3. From a session (Claude user): `aws ssm get-parameter --name /ssd-workshop/apps/<nick>/TEST_KEY --region eu-central-1`
    and `aws ssm get-parameters-by-path --path /ssd-workshop/ --recursive --region eu-central-1` both answer
    AccessDenied.
-4. The function's log group `/aws/lambda/ssd-workshop-api-secrets` holds lines with `"outcome":"saved"` and
-   `"name":"TEST_KEY"`, never the value; `aws logs filter-log-events` for the value across `/aws/lambda/ssd-workshop-*`
+4. The function's log group `ssd-workshop-api-secrets` holds lines with `"outcome":"saved"` and
+   `"name":"TEST_KEY"`, never the value; `aws logs filter-log-events` for the value across the `ssd-workshop-*` log groups
    finds nothing.
 5. In the chat, send "my key is " followed by a made-up 32-character mix of letters and digits: the page says it was
    not kept or sent to the AI and empties the box; the conversation shows no new bubble.
@@ -578,9 +578,9 @@ build has a `server/` folder and a secret `TEST_KEY` set on the page, and a seco
    answers 404 "This app has no server code."
 4. Logs: `aws logs filter-log-events --log-group-name ssd-workshop-app-server-<nick> --filter-pattern '"<a few
    characters of TEST_KEY's value>"'` finds nothing (the wrapper writes `[secret TEST_KEY]` instead), and the router's
-   log group `/aws/lambda/ssd-workshop-api-app-servers` holds only method, outcome, status and duration.
+   log group `ssd-workshop-api-app-servers` holds only method, outcome, status and duration.
 5. Schedules (criterion 3): with `server/schedules.json` `[{"name":"tick","every":15}]`, the tick's log group
-   `/aws/lambda/ssd-workshop-app-schedules` shows `"outcome":"ran"` with `"started":1` every quarter hour, and the
+   `ssd-workshop-app-schedules` shows `"outcome":"ran"` with `"started":1` every quarter hour, and the
    app's own log group one run per quarter hour, never two.
 
 Ticket 3.32 try 2 (as Franck unless said otherwise):
@@ -600,7 +600,7 @@ Ticket 3.32 try 2 (as Franck unless said otherwise):
    only." (401), and the probe of step 2 still gets `AccessDeniedException` on `<other>`'s `TEST_KEY`.
 9. Logs closed to sessions: from a session (Claude user), `aws logs filter-log-events --log-group-name
    ssd-workshop-app-server-<nick> --region eu-central-1` answers AccessDenied, while the same on
-   `/aws/lambda/ssd-workshop-api-app-servers` works. A `handle` that throws `new Error("<made-up value>")` gives the
+   `ssd-workshop-api-app-servers` works. A `handle` that throws `new Error("<made-up value>")` gives the
    page 500 "The app's server code failed." and the app's log only "The app's server code failed: Error".
 10. Cleanup: `npm run participant -- reset <nick>` prints "Deleted its server code (function, registry item, role,
     log group)." and then `aws lambda get-function --function-name ssd-workshop-app-server-<nick>`, `aws iam get-role
@@ -1530,7 +1530,7 @@ build, and counts one change.
 3. Optional: commit a `SPEC.md` over 20 KB (paste a long text): the press answers that the spec is too large, at once,
    and the count stays. Put the file back afterwards. Likewise a `SPEC.md` without its Mermaid diagram (try 2): the
    press answers that it does not have the shape of a spec, without an AI call, and the count stays.
-4. In CloudWatch Logs, `/aws/lambda/ssd-workshop-builds-launcher` shows one `"event":"spec-read"` line per press with
+4. In CloudWatch Logs, the log group `ssd-workshop-builds-launcher` shows one `"event":"spec-read"` line per press with
    `"outcome":"read"` and the read's kind, and no repository name, token or address.
 
 ## Check after the Edit my spec deploy (ticket 3.15)
@@ -1559,7 +1559,7 @@ spec costs one guardrail call, one readiness call and one change build, and coun
 4. Add one small feature line under `## Screens` and press: within about a minute step 3 shows "Change n: ..." and the
    feed; once live, step 4 shows the count one lower, and the repository has one new "Change n: ..." commit whose
    `SPEC.md` has the added line.
-5. In CloudWatch Logs, `/aws/lambda/ssd-workshop-api-conversation` shows `"route":"change-edit"` lines with outcomes only,
+5. In CloudWatch Logs, the log group `ssd-workshop-api-conversation` shows `"route":"change-edit"` lines with outcomes only,
    and neither that log nor the AI worker's holds the spec's text, the nickname or an address.
 
 ## Check after the facilitator API deploy (ticket 3.10)

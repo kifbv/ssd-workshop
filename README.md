@@ -4,6 +4,7 @@ Platform for an interactive AI workshop: participants take a small app idea from
 
 - Specification (signed off 2026-11-22): [AI Workshop Platform: Spec](https://claude.ai/artifact/6mNkKPKQysWNoj7eL6Gyus)
 - Documentation, decisions and phase briefs: [docs/README.md](docs/README.md)
+- Operator commands cheatsheet: [docs/operator-commands.md](docs/operator-commands.md)
 - How we work with Claude: [CLAUDE.md](CLAUDE.md)
 
 ## Layout
