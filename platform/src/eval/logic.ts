@@ -28,7 +28,10 @@ Suites:
   spec         every example in platform/api/eval/spec.json through the real step 2 answer call:
                a new spec has the sections and a Mermaid diagram that parses and draws (Mermaid in
                Chromium, the page's own diagram.js), a question leaves the spec unchanged, and a
-               change request gives a new version
+               change request gives a new version; ticket 3.35: no spec or change list promises work before
+               the app runs, works figures out from raw data, points to an unnamed source or orders the builder,
+               data ideas name a source loaded while the app runs or say "approximate", and a bug report's change
+               list has a "Fix:" line
   readiness    every approved spec in platform/api/eval/readiness.json, then platform/api/eval/build.json's
                photo and voice specs (ticket 3.20), through the real readiness check: the workshop's four
                example specs, specs reading a free keyless service and apps keeping photos or voice messages
@@ -441,6 +444,13 @@ export interface SpecExample {
   avoids?: string[];
   /** Ticket 3.29: for each group, the words around the spec name one of its words (e.g. the Secrets form). */
   answerMentions?: string[][];
+  /**
+   * Ticket 3.35, new-spec: the spec labels its figures approximate or names one of these public sources in a sentence that
+   * says it is loaded while the app runs (dataSourceProblem).
+   */
+  dataSources?: string[];
+  /** Ticket 3.35, change step: the request reports a bug, so the What changes list has a line starting "Fix:"; without it, none. */
+  fix?: boolean;
 }
 
 const isWordGroups = (v: unknown): v is string[][] => Array.isArray(v) && v.every((group) => isStringList(group) && group.length > 0);
@@ -457,7 +467,10 @@ export function parseSpecExamples(json: string): SpecExample[] | { error: string
   if (!Array.isArray(examples) || examples.length === 0) return { error: "the examples file has no examples list" };
   const result: SpecExample[] = [];
   for (const [i, e] of examples.entries()) {
-    const { name, check, history = [], text, currentSpec, keywords = [], step, sections = {}, avoids = [], answerMentions = [] } = (e ?? {}) as Record<string, unknown>;
+    const { name, check, history = [], text, currentSpec, keywords = [], step, sections = {}, avoids = [], answerMentions = [], dataSources, fix } = (e ?? {}) as Record<
+      string,
+      unknown
+    >;
     const sectionsOk = sections !== null && typeof sections === "object" && !Array.isArray(sections) && Object.values(sections).every(isWordGroups);
     const historyOk =
       Array.isArray(history) &&
@@ -480,10 +493,12 @@ export function parseSpecExamples(json: string): SpecExample[] | { error: string
       (step === "change" && currentSpec === undefined) ||
       !sectionsOk ||
       !isStringList(avoids) ||
-      !isWordGroups(answerMentions);
+      !isWordGroups(answerMentions) ||
+      (dataSources !== undefined && (!isStringList(dataSources) || dataSources.length === 0)) ||
+      (fix !== undefined && typeof fix !== "boolean");
     if (bad) {
       return {
-        error: `example ${i + 1} needs a name, a check (new-spec or keeps-spec), a text, a history of question/answer pairs, keywords, a valid currentSpec (required for keeps-spec and the change step), a step of spec or change, sections as word groups, avoids as words and answerMentions as word groups`,
+        error: `example ${i + 1} needs a name, a check (new-spec or keeps-spec), a text, a history of question/answer pairs, keywords, a valid currentSpec (required for keeps-spec and the change step), a step of spec or change, sections as word groups, avoids as words, answerMentions as word groups, dataSources as a non-empty word list and fix as true or false`,
       };
     }
     const groups = sections as Record<string, string[][]>;
@@ -498,9 +513,116 @@ export function parseSpecExamples(json: string): SpecExample[] | { error: string
       ...(Object.keys(groups).length > 0 ? { sections: groups } : {}),
       ...(avoids.length > 0 ? { avoids } : {}),
       ...(answerMentions.length > 0 ? { answerMentions } : {}),
+      ...(dataSources === undefined ? {} : { dataSources: dataSources as string[] }),
+      ...(fix === true ? { fix: true } : {}),
     });
   }
   return result;
+}
+
+/**
+ * Ticket 3.35: a spec or a What changes list as sentences (a line, or the part of it up to a full stop, a question mark or an
+ * exclamation mark followed by a space), trimmed, empty ones left out.
+ */
+function sentences(text: string): string[] {
+  return text
+    .split("\n")
+    .flatMap((line) => line.split(/(?<=[.!?])\s+/))
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence !== "");
+}
+
+/** Words for whoever builds the app (francky's change 2: "The builder must verify ..."). */
+const BUILDER = /\b(builders?|developers?|programmers?|coding AI)\b/i;
+/**
+ * A duty to verify, test or check (must, should, ensure, make sure ... verify, test that, check whether, be tested, is checked).
+ * Ticket 3.35 try 2: "check that" and "is checked" too ("- Fix: ensure the tooltip is checked after zoom").
+ */
+const VERIFY_DUTY =
+  /\b(must|should|shall|needs? to|has to|have to|make sure|ensure|remember to|is required to)\b.*?\b(verif(y|ies|ied|ying)|(test|check)(ed)? (that|whether|if)|(be|is|are|gets?) (tested|checked|verified)|double[- ]check\w*)\b/i;
+/** The same duty laid on the app itself is behaviour visitors see ("the app must check that every answer is filled in"). */
+const APP_DUTY = /\b(the (app|page|form|game|quiz|site|globe|map)|it)\s+(also\s+)?(must|should|shall|needs? to|has to)\s+(also\s+)?(check|test|verif)/i;
+/**
+ * A sentence (or a list line, after "Fix:") that starts with an order to check: verify, double-check, check that, make sure,
+ * ensure, test the / that / each ..., confirm the / that ... Try 3: "Test" and "Confirm" only before what is tested
+ * ("Test the tooltip"), so "Test mode lets you practice", "Test yourself" and a label ("- Test results: ...") pass; a
+ * label such as "- Make sure: ..." is a label too. Duties on the app ("The app makes sure ...") are not sentence-initial.
+ */
+const VERIFY_ORDER =
+  /^(?:[-*]\s*)?(?:fix:\s*)?(?:please\s+)?(?:verify|double[- ]check|check (?:that|whether|if)|make sure(?!\s*:)|ensure(?!\s*:)|(?:test|confirm) (?:the|that|whether|if|each|every|all|it|this|these|those)\b)/i;
+
+/**
+ * Ticket 3.35: the sentences of a spec or a What changes list that address whoever builds the app (the builder, a developer)
+ * or order a check (verify, test, check that, be tested, double-check) instead of describing what visitors see.
+ */
+export function builderInstructions(text: string): string[] {
+  return sentences(text).filter((s) => BUILDER.test(s) || (VERIFY_DUTY.test(s) && !APP_DUTY.test(s)) || VERIFY_ORDER.test(s));
+}
+
+/** Figures or shapes worked out before the app runs (francky's "pre-calculated when the app is built"). */
+const BUILD_TIME =
+  /\b(when the app is (built|made|created|deployed|published)|(at|during) (the )?build\b|build[- ]time|pre-?(calculated|computed|processed|generated|rendered)|(calculated|computed|worked out|processed|generated|prepared) (in advance|beforehand|ahead of time|before the app))/i;
+
+/** Ticket 3.35: the sentences that promise figures or shapes worked out before the app runs (the builder runs no code). */
+export function buildTimePromises(text: string): string[] {
+  return sentences(text).filter((s) => BUILD_TIME.test(s));
+}
+
+/** Words that say a source is read while the app runs. */
+const LOADED_WHILE_RUNNING = /\b(load(s|ed|ing)?|fetch(es|ed|ing)?|live|while the app runs|when the (app|page) (opens|starts))\b/i;
+
+/** Words that say figures or shapes are worked out from something (try 2: "drawn from NASA elevation data"). */
+const DERIVED = /\b(drawn|based|built|derived|worked out|calculated|computed|estimated|made|extracted|taken|(pre-?)?processed) (from|on|out of|using)\b/i;
+/** Raw data the builder cannot process: elevation maps, satellite pictures, census files, francky's SRTM and GPW. */
+const RAW_DATA = /\b(elevation|satellite|census|SRTM|GPW|raw (data|datasets?|data sets?|files?)|datasets?|data sets?|(public|scientific|climate|population|NASA) data)\b/i;
+/** Raw data no named public file can stand for, even one loaded while the app runs. */
+const RAW_ONLY = /\b(elevation|satellite|SRTM|GPW|raw)\b|\bpre-?(processed|calculated|computed)\b/i;
+/** Census figures, which a named publisher loaded while the app runs stands for (try 3: "census figures from the World Bank"). */
+const CENSUS = /\bcensus\b/i;
+/** A named publisher: "from / by / of" and a capitalised name ("from the World Bank", "by Eurostat"). No `i` flag. */
+const NAMED_PUBLISHER = /\b(?:from|by|of)\s+(?:the\s+)?[A-Z][\w'-]*/;
+
+/**
+ * Ticket 3.35 try 2: the sentences that say figures or shapes are drawn from, based on or worked out from raw data (francky's
+ * "simple coastal flood shapes ..., drawn from NASA elevation data and labelled approximate"). Each sentence is judged on its
+ * own: an "approximate" elsewhere, or in the same sentence, excuses nothing. A sentence that names data the page loads while
+ * it runs ("based on the World Bank's population data, loaded when the page opens") is fine, unless the data is raw
+ * (elevation, satellite, SRTM, GPW) or processed beforehand. Try 3: census figures are fine when a named publisher's data
+ * is loaded while the app runs ("based on census figures from the World Bank, loaded when the page opens").
+ */
+export function rawDataPromises(text: string): string[] {
+  return sentences(text).filter(
+    (s) =>
+      DERIVED.test(s) &&
+      RAW_DATA.test(s) &&
+      (RAW_ONLY.test(s) || !LOADED_WHILE_RUNNING.test(s) || (CENSUS.test(s) && !NAMED_PUBLISHER.test(s))),
+  );
+}
+
+/**
+ * A source with no name, right after a source word: "loaded from a public climate and sea-level dataset", "from a free
+ * public map file", "using some open data source". Try 3: a description after a name ("from Open-Meteo, a free weather
+ * service that needs no key") has no source word before it, so it passes.
+ */
+const UNNAMED_SOURCE =
+  /\b(?:from|using|uses?|in|based on|via)\s+(?:an?|some|the)\s+(?:(?:free|open|public|online|published|official|reliable|well-known|known|existing|ready-made)\s+)+(?:[\w-]+\s+){0,3}?(?:datasets?|data ?sets?|data files?|files?|map files?|sources?|services?|databases?)\b/gi;
+/** The name that follows an unnamed phrase ("from a free weather service, Open-Meteo", "... called Open Library"). */
+const NAME_FOLLOWS = /^\s*(?:,|\(|called|named|such as|like)\s*[A-Z]/;
+
+/** Ticket 3.35 try 2: the sentences that point to a source without naming it (the rule: "never an invented or unnamed source"). */
+export function unnamedSources(text: string): string[] {
+  return sentences(text).filter((s) => [...s.matchAll(UNNAMED_SOURCE)].some((m) => !NAME_FOLLOWS.test(s.slice(m.index + m[0].length))));
+}
+
+/**
+ * Ticket 3.35: undefined when the spec labels its figures approximate (Franck's answer 4: hand-written figures only when
+ * labelled "approximate") or names one of `sources` in a sentence that says it is loaded while the app runs; else what is
+ * missing.
+ */
+export function dataSourceProblem(spec: string, sources: readonly string[]): string | undefined {
+  if (/\bapproximat/i.test(spec)) return undefined;
+  const loaded = sentences(spec).some((s) => LOADED_WHILE_RUNNING.test(s) && sources.some((source) => startsWord(s, source)));
+  return loaded ? undefined : `names no source (${sources.join(", ")}) loaded while the app runs, and labels no figure approximate`;
 }
 
 /** What the eval learns about one raw step 2 answer. */
@@ -546,6 +668,25 @@ export function scoreSpec(example: SpecExample, facts: SpecAnswerFacts): Clarify
       for (const group of groups) if (!group.some((k) => startsWord(body, k))) problems.push(`"## ${heading}" never names (${group.join(", ")})`);
     }
     if (changes !== undefined && (changes.malformed || (changes.lines ?? []).length === 0)) problems.push("no What changes list");
+    // Ticket 3.35: specs promise only what can be built and describe what visitors see, at both steps.
+    const listed = (changes?.lines ?? []).map((line) => `- ${line}`).join("\n");
+    const promised = buildTimePromises(`${spec}\n${listed}`);
+    if (promised.length > 0) problems.push(`the spec promises work before the app runs (${promised.join(" | ")})`);
+    const raw = rawDataPromises(`${spec}\n${listed}`);
+    if (raw.length > 0) problems.push(`the spec works figures or shapes out from raw data (${raw.join(" | ")})`);
+    const unnamed = unnamedSources(`${spec}\n${listed}`);
+    if (unnamed.length > 0) problems.push(`the spec names no source (${unnamed.join(" | ")})`);
+    if (example.dataSources !== undefined) {
+      const missing = dataSourceProblem(spec, example.dataSources);
+      if (missing !== undefined) problems.push(`the spec ${missing}`);
+    }
+    const told = builderInstructions(`${spec}\n${listed}`);
+    if (told.length > 0) problems.push(`the spec or the list gives instructions to the builder (${told.join(" | ")})`);
+    if (changes?.lines !== undefined && changes.lines.length > 0) {
+      const fixes = changes.lines.filter((line) => /^fix\s*:/i.test(line));
+      if (example.fix === true && fixes.length === 0) problems.push('no list line marked "Fix:"');
+      if (example.fix !== true && fixes.length > 0) problems.push('a list line marked "Fix:" for a change that is not a bug report');
+    }
   }
   if (problems.length > 0) return { pass: false, detail: problems.join("; ") };
   if (example.check === "keeps-spec") return { pass: true, detail: "answered, spec unchanged" };

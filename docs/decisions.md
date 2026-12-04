@@ -31,6 +31,67 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 - **Estimates in apps (Q4, spec delta ADDED):** when no public source exists, an app may show a short hand-written
   list of figures labelled "approximate" in the app and in README.md; figures are never presented as measured.
 
+### 3.35 Specs promise only what can be built
+
+- **Data rule (spec-v6, change-v6, shared `SPEC_FORMAT_AND_RULES`):** real-world figures, statistics, measurements and
+  geographic shapes come from one of three places: typed by visitors; a public file or service the page loads while the
+  app runs; or a short hand-written list labelled "approximate" (Franck's answer 4).
+- **Named sources only:** a source is named only when the AI knows one that really exists, never an invented or unnamed
+  source such as "a public dataset" or "a free map file".
+- **"Short" is a number:** at most about 20 entries, the main cases only (eval run: "a short list" alone gave 80 to 200
+  countries).
+- **Approximate means hand-written:** an approximate figure or shape is never described as coming from, based on or drawn
+  from a dataset; it is written by hand and labelled approximate (try 2: try 1's "drawn simply" came back as "drawn from
+  NASA elevation data and labelled approximate").
+- **No build-time work:** never "pre-calculated", "pre-processed" or "calculated when the app is built" from raw datasets.
+- **Scope of the data rule (try 2):** Franck's answer 4 is about figures, so hand-written content that is not a
+  measurement (quiz questions, recipes, texts, example items, a starter list) is fine at any reasonable length and is
+  never labelled approximate.
+- **Capitals quiz eval case (try 2):** a quiz of 30 questions keeps 30 and never says "approximat" (3 of 3 on try 1's
+  prompt too: a regression guard, not a failure seen).
+- **What visitors see:** specs never address the builder ("the builder must") and never ask anyone to verify, test or
+  check the app.
+- **Bug reports at step 4 (change-v6):** the spec states the behaviour visitors should see, and its What changes line
+  starts with `Fix: `, for example `- Fix: the tooltip names the country under the cursor`. Only a bug report gets it.
+- **`Fix: ` stays English** whatever the participant's language, like the readiness brackets: a fixed marker the code and
+  the builder read.
+- **No builder change in 3.35:** the builder's `changePrompt` receives the `Fix:` line as it is; 3.36 teaches the builder
+  what it means.
+- **A fix says what visitors see, not how the app works it out (try 3, still change-v6: nothing merged):** one try-2 run
+  wrote "matching the cursor's position on the globe to the country outlines".
+- **Older live specs:** when the live spec holds a build-time promise or an order to the builder, the change AI rewrites
+  those sentences with the change and lists it (so francky's next change cleans its SPEC.md).
+- **Clarify (clarify-v9) and suggestions (suggestions-v3)** carry the same data rule in one sentence each, about
+  real-world figures only (unchanged in tries 2 and 3).
+- **Suggestions** never ask to test, verify or check the app.
+- **Clarify speaks to the participant directly** ("you", "vous" in French): the existing French eval case failed 2 of 4
+  runs on clarify-v8 already (an impersonal "on"); 5 of 5 pass with it.
+- **Readiness is unchanged (readiness-v7):** approximate figures were never a problem there.
+- **Eval checks:** every new spec and change list in `npm run eval -- spec` goes through `buildTimePromises`,
+  `rawDataPromises`, `unnamedSources` and `builderInstructions` (`src/eval/logic.ts`).
+- **`rawDataPromises`:** a sentence saying something is drawn from, based on or worked out from raw data (elevation
+  data, satellite pictures, census files, SRTM, GPW, an unnamed dataset) fails; it is judged sentence by sentence, so an
+  "approximate" label excuses nothing; a named source loaded while the app runs is fine unless the data is raw.
+- **Census with a named publisher (try 3):** "based on census figures from the World Bank, loaded when the page opens"
+  passes: a named publisher ("from/by/of" and a capitalised name) loaded while the app runs excuses census figures;
+  census with no name stays flagged. Elevation, satellite, SRTM and GPW are never excused.
+- **`unnamedSources` (try 3):** flags an unnamed phrase ("a/an/some/the" + free/open/public/... + dataset, file, source,
+  service, database) only right after a source word (from, using, in, based on, via), and not when a capitalised name
+  follows it (", Open-Meteo", "called ..."). Try 2's check, which matched the phrase anywhere, flagged named sources
+  followed by a description ("from Open-Meteo, a free weather service that needs no key").
+- **`dataSources`:** an example's list of acceptable public sources; the spec must name one in a sentence saying it is
+  loaded while the app runs, or use the word "approximate".
+- **`fix: true`:** the change list needs a `Fix:` line; any other change example must have none.
+- **`builderInstructions` (try 2):** also catches a sentence or `Fix:` line starting "Test ..." or "Check
+  that/whether/if ...", and "check that", "is checked" after must/should/ensure/make sure.
+- **`builderInstructions` (try 3):** a sentence or `Fix:` line starting "Make sure", "Ensure", "Confirm the/that/...",
+  or "Test the/that/whether/if/each/every/all/it/this/these/those" is an order; "Test" before any other word ("Test mode
+  lets you practice") names a feature and passes, as do "test yourself", a label ("- Test results: ...") and a duty on
+  the app ("The app makes sure ...", "the app must check that every answer is filled in").
+- **Bug-report fixture:** its live spec names Natural Earth ("from Natural Earth, a free public map of the world")
+  instead of try 1's "a free public map file". Try 3 kept it: the old wording is still (rightly) flagged as unnamed when
+  the change AI keeps it, and a live spec that names its source is the more realistic starting point after 3.35.
+
 ## Phase 3d: any idea, limited only by cost
 
 - **Direction (Franck, 2026-12-03, project thread):** first "we need to relax the spec rules a lot" (after tester `pierrel`'s background image became a dark colour), then: no blocking of any idea; the only limit is that apps cost no more than X; anything secret or personal an app needs is stored and deployed outside the AI. Brief and questions: `docs/phases/phase-3d.md`.

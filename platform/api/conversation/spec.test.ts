@@ -137,7 +137,7 @@ describe("the spec format (criterion 1)", () => {
   });
 
   it("asks for the format, the diagram and question-versus-change in the prompt, with the current spec", () => {
-    expect(SPEC_PROMPT_VERSION).toBe("spec-v5");
+    expect(SPEC_PROMPT_VERSION).toBe("spec-v6");
     // Ticket 2.14: an outside source is named in plain words, never with an address or a key.
     expect(SPEC_SYSTEM_PROMPT).toContain('name the information and its source in plain words where the app uses it (for example "movie posters and summaries from Wikipedia")');
     expect(SPEC_SYSTEM_PROMPT).toContain("Never write web addresses, keys or technical words about it.");
@@ -184,6 +184,25 @@ describe("the spec format (criterion 1)", () => {
     expect(SPEC_SYSTEM_PROMPT).toContain("make every change when they ask for several at once");
   });
 
+  it("says where an app's data comes from and describes what visitors see, never orders to the builder (spec-v6, ticket 3.35: francky's globe)", () => {
+    expect(SPEC_FORMAT_AND_RULES).toContain("Data: real-world figures, statistics, measurements and geographic shapes");
+    expect(SPEC_FORMAT_AND_RULES).toContain("what visitors type in; a public file or service that the page loads while the app runs");
+    // Try 2 (checker): unnamed sources, approximate shapes "drawn from NASA elevation data", and the rule's scope.
+    expect(SPEC_FORMAT_AND_RULES).toContain('never an invented or unnamed source such as "a public dataset" or "a free map file"');
+    expect(SPEC_FORMAT_AND_RULES).toContain("An approximate figure or shape is never described as coming from, based on or taken from a dataset");
+    expect(SPEC_FORMAT_AND_RULES).toContain("it is simply written by hand and labelled approximate");
+    expect(SPEC_FORMAT_AND_RULES).not.toContain("drawn simply");
+    expect(SPEC_FORMAT_AND_RULES).toContain("Other content written by hand that is not a measurement (quiz questions and answers, recipes, texts, example items, a starter list) is fine at any reasonable length and is never labelled approximate");
+    expect(SPEC_FORMAT_AND_RULES).toContain("named when you know one that really exists");
+    expect(SPEC_FORMAT_AND_RULES).toContain("never an invented or unnamed source");
+    expect(SPEC_FORMAT_AND_RULES).toContain('a short list written by hand that the app labels "approximate": at most about 20 entries');
+    expect(SPEC_FORMAT_AND_RULES).toContain('Never promise figures, maps or shapes worked out from large raw datasets');
+    expect(SPEC_FORMAT_AND_RULES).toContain('never "pre-calculated", "pre-processed" or "calculated when the app is built"');
+    expect(SPEC_FORMAT_AND_RULES).toContain("Describe the app as its visitors see and use it");
+    expect(SPEC_FORMAT_AND_RULES).toContain('never instructions to whoever builds it: no "the builder must", and never ask anyone to verify, test or check the app');
+    expect(SPEC_SYSTEM_PROMPT.endsWith(SPEC_FORMAT_AND_RULES)).toBe(true);
+  });
+
   it("reads a step 2 answer: a checked new spec, the words alone, or an error", () => {
     expect(readSpecAnswer(specAnswer("Here you go.", SPEC_V1), undefined)).toEqual({ text: "Here you go.", spec: SPEC_V1 });
     expect(readSpecAnswer(`<spec>\n${SPEC_V1}\n</spec>`, undefined)).toEqual({ text: DEFAULT_SPEC_ANSWER, spec: SPEC_V1 });
@@ -196,7 +215,7 @@ describe("the spec format (criterion 1)", () => {
   it("sends the spec prompt with the current spec and a larger token limit", async () => {
     const model = new FakeModel([{ text: "Screens are views.", inputTokens: 5, outputTokens: 5 }]);
     const answer = await answerMessage(model, "spec", [{ question: "a run log", answer: "Who for?" }], "What is a screen?", undefined, SPEC_V1);
-    expect(answer).toMatchObject({ text: "Screens are views.", promptVersion: "spec-v5", offersSpec: false, historyCount: 2 });
+    expect(answer).toMatchObject({ text: "Screens are views.", promptVersion: "spec-v6", offersSpec: false, historyCount: 2 });
     expect(answer.spec).toBeUndefined();
     expect(model.requests[0]).toMatchObject({ maxTokens: SPEC_MAX_TOKENS, system: specSystemPrompt(SPEC_V1) });
   });
@@ -296,7 +315,7 @@ describe("criterion 1 and 2: the spec is written, explained and changed", () => 
     expect(request.messages.map((m) => m.text)).toEqual(["a run log for me", "Who is it for?", WRITE_SPEC_REQUEST]);
     expect(s.model.requests).toHaveLength(5);
     expect(s.table.specs.get("me-1")).toEqual([{ version: 1, text: SPEC_V1, messageId: id, createdAt: expect.any(String) as unknown }]);
-    expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ text: "Here is your spec.", specVersion: 1, promptVersion: "spec-v5" });
+    expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ text: "Here is your spec.", specVersion: 1, promptVersion: "spec-v6" });
     // The spec is never kept in the reply's text, so it never goes back to the model as history.
     expect(s.table.replies.get("me-1")?.get(id)?.text).not.toContain("flowchart");
 
