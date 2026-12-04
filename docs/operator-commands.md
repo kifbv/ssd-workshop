@@ -106,12 +106,13 @@ AWS_PROFILE=franck npm run -s smoke -- github
 ## AI evals
 
 ```
-AWS_PROFILE=franck npm run -s eval -- guardrails | clarify | spec | readiness | suggestions | app-ai
+AWS_PROFILE=franck npm run -s eval -- clarify | spec | readiness | suggestions | app-ai
 AWS_PROFILE=franck npm run -s eval -- build [--model <eu.anthropic.* profile>] [--example <n>]
 AWS_PROFILE=franck npm run -s eval -- change
 ```
 
-Each suite runs real examples through real Claude calls and prints pass or fail. Most cost a few cents
+Each suite runs real examples through real Claude calls and prints pass or fail. Ticket 3.39 deleted the
+`guardrails` suite with the guardrail; build evals are no longer run as part of a ticket (phase 3f). Most cost a few cents
 per example; `build` about $1 per spec, `change` about $0.50. Use `build --model` to try another model
 before switching the builder.
 

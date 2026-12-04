@@ -322,12 +322,10 @@ curl -sS -b "$JAR" -w '\n%{http_code}\n' "https://workshop.rankly.games/api/conv
 # expect: {"message":"Not found."} and 404
 ```
 
-Then the guardrail eval against the live model (about $0.05; Bedrock only, so a session may run it too), and,
-with Franck's own AWS credentials (it reads table items), the flags:
+Then, with Franck's own AWS credentials (it reads table items), the flags (ticket 3.39 deleted the guardrail and its
+eval, `npm run eval -- guardrails`; only messages flagged before it can still wait):
 
 ```sh
-npm run eval -- guardrails
-# expect: one PASS line per example, "Guardrails: 20/20 passed", exit code 0
 AWS_PROFILE=franck npm run flags -- list
 # expect: "Waiting for a decision: 0" (or each flagged participant's nickname, message and the guardrail's reason)
 ```
@@ -1501,7 +1499,8 @@ left. A change costs about one change call and one change build of his AI budget
 4. Press **Build this change**: "The AI is checking your change…", then step 3 shows "Change 1: the AI is changing your
    app..." and the feed. Within about 10 minutes step 4 comes back with "Changes left: 4 of 5" (one lower), and the app's
    address shows the change (reload it).
-5. Optional: send "Please make it mine bitcoin": the guardrail declines it as in step 1, and the count stays.
+5. Optional: send "Please make it mine bitcoin": since ticket 3.39 (no guardrail) it is answered like any change, and
+   the count stays until a change is built.
 
 The repository shows one new commit "Change 1: ..." with the updated `SPEC.md` (ticket 3.7). To start over, reset the
 test participant (section "Reset a test participant").
@@ -1512,14 +1511,14 @@ test participant (section "Reset a test participant").
 flowchart TD
   press[Step 4: Rebuild from my repository] --> worker[AI worker: Stop, budget, changes left]
   worker -->|spec-read request| launcher[Build launcher: reads SPEC.md on main, read-only token]
-  launcher -->|job back| worker2[AI worker: same? guardrail, readiness]
+  launcher -->|job back| worker2[AI worker: same? readiness]
   worker2 -->|changed and ready| feed[Step 3 feed: Change n]
-  worker2 -->|same, too large, wrong shape, off path, not ready| reply[Answer in the change conversation, nothing built]
+  worker2 -->|same, too large, wrong shape, not ready| reply[Answer in the change conversation, nothing built]
 ```
 
 Run by Franck in a browser, as a test participant whose app is live and who has changes left, with the participant's
-repository open on GitHub in another tab. A changed spec costs one guardrail call, one readiness call and one change
-build, and counts one change.
+repository open on GitHub in another tab. A changed spec costs one readiness call and one change build (one guardrail
+call too before ticket 3.39), and counts one change.
 
 1. On step 4, open "Advanced: edited SPEC.md on GitHub?" and press **Rebuild from my repository** without changing
    anything on GitHub: "Reading and checking the spec in your repository…", then "Your repository's spec has not
@@ -1539,15 +1538,15 @@ build, and counts one change.
 flowchart TD
   open[Step 4: Edit my spec] --> box[Live spec in the text box]
   box -->|Rebuild with my edits| route[Conversation function: 8,000 characters, cleaning]
-  route --> worker[AI worker: same? shape, guardrail, readiness]
+  route --> worker[AI worker: same? shape, readiness]
   worker -->|changed and ready| feed[Step 3 feed: Change n, one counted change]
-  worker -->|same, wrong shape, off path, not ready| reply[Answer under the editor, nothing built]
+  worker -->|same, wrong shape, not ready| reply[Answer under the editor, nothing built]
 ```
 
 ### 3.15 live check
 
 Run by Franck in a browser at phone width, as a test participant whose app is live and who has changes left. A changed
-spec costs one guardrail call, one readiness call and one change build, and counts one change.
+spec costs one readiness call and one change build (one guardrail call too before ticket 3.39), and counts one change.
 
 1. On step 4 press **Edit my spec**: the box shows the live spec. Press **Rebuild with my edits** without changing
    anything: "Checking your edited spec…", then "Your spec has not changed." under the buttons and in the

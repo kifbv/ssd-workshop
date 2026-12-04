@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { CLARIFY_SYSTEM_PROMPT } from "../conversation/answer.js";
 import { BUILD_ROUTE, handleConversationRequest, HISTORY_ROUTE, POLL_ROUTE, SEND_ROUTE, STATUS_ROUTE, type ConversationDeps } from "../conversation/conversation.js";
-import { FakeBuildQueue, FakeModel, FakeQueue, verdictReply } from "../conversation/fakes.js";
+import { FakeBuildQueue, FakeModel, FakeQueue } from "../conversation/fakes.js";
 import { STOP_HOLD_SECONDS, textHash, type AiJob } from "../conversation/state.js";
 import { processJob, type WorkerDeps } from "../conversation/worker.js";
 import { FakeTable } from "../fakes.js";
@@ -88,11 +88,11 @@ function setup() {
   const advance = (ms: number) => {
     clock = new Date(clock.getTime() + ms);
   };
-  /** Ada's message, flagged by the guardrail (as in the flags command's tests). */
+  /** Ada's message, flagged by the guardrail before ticket 3.39 (old data, as in the flags command's tests). */
   const flag = async () => {
     const id = json(await say(FLAGGED_TEXT))["id"] as string;
-    model.push(verdictReply("flag", "A medication reminder checklist", "medical advice for ada@example.org"));
-    await drain();
+    queue.sent.length = 0;
+    table.seedFlagged("p-ada", id, { reason: "medical advice for ada@example.org", suggestion: "A medication reminder checklist" });
     expect(table.conversations.get("p-ada")?.state).toBe("waiting");
     return id;
   };
@@ -375,7 +375,7 @@ describe("who may call the facilitator routes (ticket 3.10)", () => {
 });
 
 describe("facilitator actions (ticket 3.10)", () => {
-  it("criterion 5: WHEN Approve is pressed THEN the flagged message continues exactly as `npm run flags -- approve` did: the AI answers it without a new check", async () => {
+  it("criterion 5: WHEN Approve is pressed THEN the flagged message continues exactly as `npm run flags -- approve` did: the AI answers it", async () => {
     const s = setup();
     const id = await s.flag();
     const res = await s.call(action(APPROVE_ROUTE, "ada"));
@@ -387,7 +387,7 @@ describe("facilitator actions (ticket 3.10)", () => {
     s.model.push({ text: "Let's keep it to reminders you set yourself.", inputTokens: 10, outputTokens: 10 });
     await s.drain();
     expect(s.model.requests.at(-1)?.system).toBe(CLARIFY_SYSTEM_PROMPT);
-    expect(s.model.requests).toHaveLength(2);
+    expect(s.model.requests).toHaveLength(1);
     expect(await s.poll(id)).toEqual({ id, status: "done", reply: "Let's keep it to reminders you set yourself." });
     expect(s.table.conversations.get("p-ada")).toEqual({ state: "open" });
     // Decided once: a second press changes nothing.
@@ -407,7 +407,7 @@ describe("facilitator actions (ticket 3.10)", () => {
       reply: "Sorry, that's outside what we can build in this workshop, but how about a medication reminder checklist instead?",
     });
     expect(s.queue.sent).toHaveLength(0);
-    expect(s.model.requests).toHaveLength(1);
+    expect(s.model.requests).toHaveLength(0);
     expect((await s.say("a new idea")).statusCode).toBe(202);
     // Nothing waits any more, and Bob never had anything waiting.
     expect(json(await s.call(action(APPROVE_ROUTE, "Ada")))).toEqual({ message: FACILITATOR_TEXTS.noFlag });
@@ -438,7 +438,7 @@ describe("facilitator actions (ticket 3.10)", () => {
     expect(await s.history()).toMatchObject({ paused: true, pausedBy: "facilitator" });
     // Bob is not paused: his message is answered.
     json(await s.say("a run log", BOB));
-    s.model.push(verdictReply("on-path"), { text: "Who is it for?", inputTokens: 1, outputTokens: 1 });
+    s.model.push({ text: "Who is it for?", inputTokens: 1, outputTokens: 1 });
     expect(await s.drain()).toEqual(["done"]);
     // Still held while paused.
     s.advance(STOP_HOLD_SECONDS * 1000);
@@ -446,7 +446,7 @@ describe("facilitator actions (ticket 3.10)", () => {
     expect(json(await s.call(action(RESUME_ROUTE, "Ada")))).toEqual({ message: FACILITATOR_TEXTS.resumed, paused: false });
     expect(await s.poll(id)).toEqual({ id, status: "pending" });
     s.advance(STOP_HOLD_SECONDS * 1000);
-    s.model.push(verdictReply("on-path"), { text: "Who runs with you?", inputTokens: 1, outputTokens: 1 });
+    s.model.push({ text: "Who runs with you?", inputTokens: 1, outputTokens: 1 });
     expect(await s.deliverHeld()).toEqual(["done"]);
     expect(await s.poll(id)).toEqual({ id, status: "done", reply: "Who runs with you?" });
   });

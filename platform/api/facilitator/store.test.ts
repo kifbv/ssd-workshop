@@ -11,7 +11,7 @@ import {
   RETRY_REQUEST_ATTRIBUTES,
   BUILD_RETRIES_PARTITION,
 } from "../../../infra/lib/config.js";
-import { declineReply } from "../conversation/guardrail.js";
+import { declineReply } from "../flags/flags.js";
 import { BUILD_RETRIES_PK } from "../keys.js";
 import { BY_TYPE_INDEX_NAME } from "../settings.js";
 import { DynamoFacilitatorStore, ROSTER_PROJECTIONS, type FacilitatorSender } from "./store.js";

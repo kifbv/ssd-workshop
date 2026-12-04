@@ -756,7 +756,7 @@ async function rebuildFromRepository(request: HttpRequest, participant: Particip
  * one). At step 4 only (any other step: 404), behind the change gate's 409s. The text is cleaned as a repository's
  * SPEC.md is (cleanRepositorySpec: line endings, control and format characters, email addresses, trailing spaces) and
  * stored beside EDIT_REQUEST marked `edit-spec` (`editedSpec`, an attribute only this route writes); the AI worker then
- * runs Rebuild from my repository's pipeline on it (same spec, shape, guardrail, readiness, the counted change build).
+ * runs Rebuild from my repository's pipeline on it (same spec, shape, readiness, the counted change build).
  * The text is never logged. Answers the request's id for polling.
  */
 async function editSpec(request: HttpRequest, participant: ParticipantRecord, deps: ConversationDeps): Promise<Result> {

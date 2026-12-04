@@ -239,7 +239,7 @@ export interface ParticipantRow {
   changeRequestsUsed: number;
   changeRequestsPerPerson: number;
   paused: boolean;
-  /** The open flag (at most one per participant): the message's text and the guardrail's reason. */
+  /** The open flag (at most one per participant, stored before ticket 3.39): the message's text and the old check's reason. */
   flags: { text: string; reason: string }[];
 }
 

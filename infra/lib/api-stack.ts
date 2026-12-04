@@ -291,8 +291,8 @@ export const APP_EMAIL_THROTTLE = { rateLimit: 5, burstLimit: 10 } as const;
 export const APP_EMAIL_EVENTS_TIMEOUT_SECONDS = 10;
 
 /**
- * The AI worker's timeout (ticket 1.7): a guardrail call and an answer of up to 2000 tokens fit with
- * room; the AI calls are cut off 30 s before it, so the outcome is always stored.
+ * The AI worker's timeout (ticket 1.7): an answer of up to 2000 tokens (and, until ticket 3.39, a guardrail call)
+ * fits with room; the AI calls are cut off 30 s before it, so the outcome is always stored.
  */
 export const AI_WORKER_TIMEOUT_SECONDS = 300;
 /**

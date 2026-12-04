@@ -17,7 +17,7 @@ import {
   type ConversationDeps,
   type ConversationLogEntry,
 } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, verdictReply } from "./fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue } from "./fakes.js";
 import {
   checkSpec,
   DEFAULT_SPEC_ANSWER,
@@ -285,7 +285,7 @@ async function setup() {
   const call = (request: HttpRequest) => handleConversationRequest(request, deps);
   for (const t of [MINE, THEIRS]) {
     await call(send(t === MINE ? "a run log for me" : "a kite flying diary", t));
-    model.push(verdictReply("on-path"), { text: "Who is it for?", inputTokens: 10, outputTokens: 10 });
+    model.push({ text: "Who is it for?", inputTokens: 10, outputTokens: 10 });
     await drain();
   }
   /** Writes the first spec for `t` with the model's `reply`. */
@@ -295,10 +295,10 @@ async function setup() {
     await drain();
     return res;
   };
-  /** Sends a step 2 message and lets the worker answer it with `reply` (after an on-path verdict). */
+  /** Sends a step 2 message and lets the worker answer it with `reply`. */
   const ask = async (text: string, reply: string, t = MINE) => {
     const res = await call(send(text, t));
-    model.push(verdictReply("on-path"), { text: reply, inputTokens: 1200, outputTokens: 300 });
+    model.push({ text: reply, inputTokens: 1200, outputTokens: 300 });
     await drain();
     return res;
   };
@@ -306,18 +306,19 @@ async function setup() {
 }
 
 describe("criterion 1 and 2: the spec is written, explained and changed", () => {
-  it("WHEN Write my spec is pressed THEN the AI writes version 1 from the conversation, without a guardrail call for the platform's own request", async () => {
+  it("WHEN Write my spec is pressed THEN the AI writes version 1 from the conversation, with one model call for the platform's own request", async () => {
     const s = await setup();
     const res = await s.firstSpec();
     expect(json(res)).toEqual({ step: "spec", id: expect.any(String) as unknown });
     const id = json(res)["id"] as string;
     // The stored request is the platform's own text, at step 2.
     expect(s.table.messages.get("me-1")?.get(id)).toMatchObject({ text: WRITE_SPEC_REQUEST, step: "spec", status: "done" });
-    // One model call only (no guardrail check), with the spec prompt and the clarify exchange as history.
+    // One model call only, with the spec prompt and the clarify exchange as history.
     const request = must(s.model.requests.at(-1));
     expect(request.system).toBe(specSystemPrompt(undefined));
     expect(request.messages.map((m) => m.text)).toEqual(["a run log for me", "Who is it for?", WRITE_SPEC_REQUEST]);
-    expect(s.model.requests).toHaveLength(5);
+    // Ticket 3.39: one call per message (two clarify answers, then this one).
+    expect(s.model.requests).toHaveLength(3);
     expect(s.table.specs.get("me-1")).toEqual([{ version: 1, text: SPEC_V1, messageId: id, createdAt: expect.any(String) as unknown }]);
     expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ text: "Here is your spec.", specVersion: 1, promptVersion: "spec-v7" });
     // The spec is never kept in the reply's text, so it never goes back to the model as history.
@@ -359,14 +360,16 @@ describe("criterion 1 and 2: the spec is written, explained and changed", () => 
     expect((history["messages"] as { text: string; specVersion?: number }[]).at(-1)).toMatchObject({ text: "I added a Longest run screen.", specVersion: 2 });
   });
 
-  it("checks a change request with the guardrail like any message: a decline changes nothing", async () => {
+  it("ticket 3.39: WHEN a participant sends a message at step 2 THEN the worker makes exactly one model call, the answer, and stores status done", async () => {
     const s = await setup();
     await s.firstSpec();
-    await s.call(send("Make it scrape my colleagues' profiles."));
-    s.model.push(verdictReply("decline", "a habit tracker"));
-    await s.drain();
-    expect(s.table.specs.get("me-1")).toHaveLength(1);
-    expect(s.model.requests.at(-1)?.system).not.toContain("current_spec");
+    const before = s.model.requests.length;
+    const res = await s.ask("Make it scrape my colleagues' profiles.", specAnswer("I added a Profiles screen.", SPEC_V2));
+    const id = json(res)["id"] as string;
+    expect(s.model.requests).toHaveLength(before + 1);
+    expect(s.model.requests.at(-1)?.system).toContain("current_spec");
+    expect(s.table.messages.get("me-1")?.get(id)?.status).toBe("done");
+    expect(s.table.specs.get("me-1")).toHaveLength(2);
   });
 
   it("ends a message whose new spec has the wrong shape or is cut off as failed, keeping the spec", async () => {
@@ -442,10 +445,11 @@ describe("criterion 4: Approve spec", () => {
     await s.drain();
     await s.ask("Add a longest run screen.", specAnswer("Added.", SPEC_V2));
     expect(json(await s.call(approve(1)))).toEqual({ reason: "stale", message: MESSAGES.stale });
-    await s.call(send("What is a screen?"));
+    const question = json(await s.call(send("What is a screen?")))["id"] as string;
     expect(json(await s.call(approve(2)))).toEqual({ reason: "busy", message: MESSAGES.busy });
-    s.model.push(verdictReply("flag", "", "unsure"));
-    await s.drain();
+    // A message flagged before ticket 3.39 (old data).
+    s.queue.sent.length = 0;
+    s.table.seedFlagged("me-1", question, { reason: "unsure", suggestion: "" });
     expect(json(await s.call(approve(2)))).toEqual({ reason: "waiting", message: MESSAGES.waiting });
     expect(s.table.profiles.get("me-1")?.step).toBe("spec");
   });

@@ -1,4 +1,4 @@
-// The AI budget (ticket 3.3): before each AI call (guardrail, clarify, spec, readiness and, from ticket 3.6, the
+// The AI budget (ticket 3.3): before each AI call (clarify, spec, readiness and, from ticket 3.6, the
 // suggestions) and before a build is queued, a participant's spend (their `USAGE` item's `costUsd`, which every AI
 // call and every build adds to) is compared with the workshop's budget plus their extra budget. At or over it, the AI
 // does not run and the participant gets BUDGET_REPLY. A build already queued or running is never stopped, so spend

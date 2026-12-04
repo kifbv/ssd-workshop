@@ -503,3 +503,6 @@ paths:
   detector (three tries that relaxed `keysIn` for "- NASA_API_KEY: ..." were each reviewed unsafe; the fix after 3.34
   changed the spec's Secrets format to "- NAME (what it is for)"). The platform's own messages must pass its own
   filters: a deploy check reason a participant pastes into the chat goes through `secretValueIn` (`quotedKeyName`).
+- Removing a step that wrote stored data (3.39, the guardrail): keep the statuses and fields it left readable (old items
+  stay in the table and the history shows them), drop it from the write types and from the writer's IAM attribute list,
+  and seed such old items in tests with `FakeConversationTable.seedFlagged`/`seedDeclined`, never through the removed code.

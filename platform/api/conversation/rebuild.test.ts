@@ -1,6 +1,6 @@
 // Ticket 3.9, Rebuild from my repository: the route stores the marked request, the AI worker asks the launcher (the GitHub
 // App key's only reader) to read SPEC.md on `main`, and then, on the read the launcher stored: no readable file, the same
-// spec, the guardrail, the readiness check, or one transaction that stores the spec as a new version, counts the change
+// spec, the readiness check (ticket 3.39: no guardrail before it), or one transaction that stores the spec as a new version, counts the change
 // and queues the change build. Run end to end on the in-memory table, queues, model and GitHub.
 import { describe, expect, it } from "vitest";
 import { parseGitHubSecret, type GitHubDeps } from "../github/app.js";
@@ -13,8 +13,7 @@ import { MODEL_ID } from "../settings.js";
 import { BUDGET_REPLY } from "../workshop/budget.js";
 import { changesUsedText, PHASE_3_TEXTS, REBUILD_REQUEST, REBUILD_WHAT_CHANGES, rebuildNotReadyText } from "../workshop/texts.js";
 import { CHANGE_REBUILD_ROUTE, handleConversationRequest, POLL_ROUTE, type ConversationDeps } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
-import { declineReply, GUARDRAIL_SYSTEM_PROMPT } from "./guardrail.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, FIVE_AND_FIVE } from "./fakes.js";
 import { READINESS_SYSTEM_PROMPT } from "./readiness.js";
 import { isRebuildRequest, sameSpec, shapeRefusal } from "./rebuild.js";
 import { MAX_SPEC_CHARS } from "./spec.js";
@@ -171,7 +170,7 @@ function nothingQueued(s: ReturnType<typeof setup>): void {
 describe("Rebuild from my repository (ticket 3.9)", () => {
   it("WHEN SPEC.md on main differs from the stored spec THEN pressing the button stores it as a new spec version and queues a change build (GitHub fakes)", async () => {
     const s = setup({ repositorySpec: EDITED });
-    s.model.push(verdictReply("on-path"), readinessReply("ready"));
+    s.model.push(readinessReply("ready"));
     const id = await press(s);
     // The AI worker asks the launcher to read; the launcher reads, stores and hands the job back; the worker checks and builds.
     expect(await s.drain()).toEqual(["reading", "launcher read", "building"]);
@@ -189,10 +188,9 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
     expect(s.table.conversations.get("me-1")).toMatchObject({ buildId, approvedSpecVersion: 2, latestSpecVersion: 2 });
     expect(s.table.builds.get(buildId)).toMatchObject({ status: "queued", kind: "change", changeNumber: 1, specVersion: 2, nickname: "Ada-Runner", participantId: "me-1" });
     expect(await replyOf(s, id)).toEqual({ status: "done", reply: PHASE_3_TEXTS.rebuildReady });
-    // The guardrail and then the readiness check saw the repository's spec.
-    expect(s.model.requests.map((r) => r.system)).toEqual([GUARDRAIL_SYSTEM_PROMPT, READINESS_SYSTEM_PROMPT]);
+    // Only the readiness check saw the repository's spec (ticket 3.39: no guardrail call before it).
+    expect(s.model.requests.map((r) => r.system)).toEqual([READINESS_SYSTEM_PROMPT]);
     expect(s.model.requests[0]?.messages[0]?.text).toContain("Chart: the distance run each week.");
-    expect(s.model.requests[1]?.messages[0]?.text).toContain("Chart: the distance run each week.");
     // Read-only: a contents read token for that one repository, and no GitHub write.
     expect(s.github.calls.filter((c) => c.path.endsWith("/access_tokens")).map((c) => c.body)).toEqual([{ repositories: ["ssd-ada-runner"], permissions: { contents: "read" } }]);
     expect(s.githubWrites()).toEqual([]);
@@ -218,37 +216,28 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
     expect(sameSpec(EDITED, SPEC)).toBe(false);
   });
 
-  it("WHEN the edited spec is off path THEN the guardrail's answer is shown and nothing is queued (decline, and flag)", async () => {
-    const s = setup({ repositorySpec: EDITED });
-    s.model.push(verdictReply("decline", "a habit tracker"));
+  it("ticket 3.39: WHEN the repository's spec holds an idea the guardrail used to decline THEN it goes to the readiness check and is built, never declined", async () => {
+    const bitcoin = EDITED.replace("Chart: the distance run each week.", "Chart: the bitcoin this app mines each week.");
+    expect(bitcoin).not.toBe(EDITED);
+    const s = setup({ repositorySpec: bitcoin });
+    s.model.push(readinessReply("ready"));
     const id = await press(s);
-    expect(await s.drain()).toEqual(["reading", "launcher read", "declined"]);
-    expect(await replyOf(s, id)).toEqual({ status: "declined", reply: declineReply("a habit tracker") });
-    expect(s.model.requests).toHaveLength(1);
-    nothingQueued(s);
-    // Its tokens count.
-    expect(s.table.usage.get("me-1")?.inputTokens).toBe(400);
-
-    const f = setup({ repositorySpec: EDITED });
-    f.model.push(verdictReply("flag"));
-    const flagged = await press(f);
-    expect(await f.drain()).toEqual(["reading", "launcher read", "declined"]);
-    expect(await replyOf(f, flagged)).toEqual({ status: "declined", reply: PHASE_3_TEXTS.rebuildFlagged });
-    // Not left waiting for a facilitator: the participant can press again.
-    expect(f.table.conversations.get("me-1")?.state).toBe("open");
-    nothingQueued(f);
+    expect(await s.drain()).toEqual(["reading", "launcher read", "building"]);
+    expect(await replyOf(s, id)).toEqual({ status: "done", reply: PHASE_3_TEXTS.rebuildReady });
+    expect(s.model.requests.map((r) => r.system)).toEqual([READINESS_SYSTEM_PROMPT]);
+    expect(s.workerLogs.map((l) => l.outcome)).not.toContain("declined");
   });
 
   it("WHEN the edited spec is not ready THEN the readiness answer is shown and nothing is queued", async () => {
     const s = setup({ repositorySpec: EDITED });
-    s.model.push(verdictReply("on-path"), readinessReply("not-ready", ["Your spec needs a login: keep one shared log instead."]));
+    s.model.push(readinessReply("not-ready", ["Your spec needs a login: keep one shared log instead."]));
     const id = await press(s);
     expect(await s.drain()).toEqual(["reading", "launcher read", "not-ready"]);
     expect(await replyOf(s, id)).toEqual({ status: "done", reply: rebuildNotReadyText(["Your spec needs a login: keep one shared log instead."]) });
     nothingQueued(s);
     // A model failure (no verdict) also queues nothing and says so.
     const f = setup({ repositorySpec: EDITED });
-    f.model.push(verdictReply("on-path"), new Error("Bedrock down"));
+    f.model.push(new Error("Bedrock down"));
     const failed = await press(f);
     expect(await f.drain()).toEqual(["reading", "launcher read", "failed"]);
     expect(await replyOf(f, failed)).toEqual({ status: "failed", reply: PHASE_3_TEXTS.rebuildFailed });
@@ -334,7 +323,7 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
 
   it("WHEN a job is delivered again THEN the change is counted and built once", async () => {
     const s = setup({ repositorySpec: EDITED });
-    s.model.push(verdictReply("on-path"), readinessReply("ready"));
+    s.model.push(readinessReply("ready"));
     const id = await press(s);
     // The first AI job delivered twice: two spec-read requests (SQS's FIFO deduplication would drop one; here both arrive).
     const job = must(s.queue.sent.shift());
@@ -358,7 +347,7 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
     expect(await processJob(parseJob(must(s.aiDelivered.at(-1))), s.workerDeps)).toBe("resent");
     expect(await processSpecRead(read1, s.launcherDeps)).toBe("skipped");
     expect(s.used()).toBe(1);
-    expect(s.model.requests).toHaveLength(2);
+    expect(s.model.requests).toHaveLength(1);
     expect(s.githubWrites()).toEqual([]);
   });
 
@@ -381,7 +370,7 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
     proposing.table.specs.get("me-1")?.push({ version: 2, text: "# Other", messageId: "m2", createdAt: "x", whatChanges: ["Other"] });
     must(proposing.table.conversations.get("me-1")).proposedSpecVersion = 2;
     must(proposing.table.conversations.get("me-1")).latestSpecVersion = 2;
-    proposing.model.push(verdictReply("on-path"), readinessReply("ready"));
+    proposing.model.push(readinessReply("ready"));
     await press(proposing);
     expect(await proposing.drain()).toEqual(["reading", "launcher read", "building"]);
     expect(proposing.table.conversations.get("me-1")?.proposedSpecVersion).toBeUndefined();
@@ -479,7 +468,7 @@ describe("Rebuild from my repository (ticket 3.9)", () => {
 
   it("a participant's own message with the same words is an ordinary change request, never a rebuild", async () => {
     const s = setup({ repositorySpec: EDITED });
-    s.model.push(verdictReply("on-path"), { text: "Sure, what would you like to change?", inputTokens: 10, outputTokens: 10 });
+    s.model.push({ text: "Sure, what would you like to change?", inputTokens: 10, outputTokens: 10 });
     const res = await s.call({ routeKey: "POST /api/conversation/messages", cookies: cookie(MINE), headers: { "content-type": "application/json" }, body: JSON.stringify({ text: REBUILD_REQUEST }) });
     expect(res.statusCode).toBe(202);
     expect(await s.drain()).toEqual(["done"]);

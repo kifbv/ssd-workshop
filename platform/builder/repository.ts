@@ -136,7 +136,7 @@ export const CHANGE_COMMIT_FALLBACK = "update the app to the new spec";
 /**
  * Ticket 3.7: a change build's commit message, "Change <n>: <summary>": `n` is the build's `changeNumber` (1 for the
  * participant's first change, so the count matches the step 4 page's), the summary the first line of its "What
- * changes" list (the platform's stored list, AI-written from the participant's request and checked by the guardrail):
+ * changes" list (the platform's stored list, AI-written from the participant's request):
  * control and format characters removed (line breaks and tabs as spaces), runs of spaces as one, then email-shaped
  * text removed, a leading "- " dropped, and the whole message cut to CHANGE_COMMIT_MAX characters (code points) on a
  * word boundary with "...".

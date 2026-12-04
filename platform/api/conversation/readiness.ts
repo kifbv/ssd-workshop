@@ -55,7 +55,7 @@ export function readinessProblem(reason: string): ReadinessProblem | undefined {
 
 /**
  * The participant message Approve spec stores for the AI worker (ticket 2.7), at step `approved`. The
- * worker runs the readiness check (not the guardrail and answer calls) for exactly this text at that
+ * worker runs the readiness check (not the answer call) for exactly this text at that
  * step: it is the platform's own words, and no participant can send a message at step `approved`.
  */
 export const READINESS_REQUEST = "I approve my spec. Please check that it is ready to build.";
