@@ -113,7 +113,7 @@ export interface RosterBuild {
 /** Everything the list needs, read in a few queries (no scan). */
 export interface Roster {
   profiles: RosterProfile[];
-  conversations: Map<string, { buildId?: string; state?: string; pendingId?: string }>;
+  conversations: Map<string, { buildId?: string }>;
   /** Spend in dollars by participant id. */
   spend: Map<string, number>;
   builds: Map<string, RosterBuild>;

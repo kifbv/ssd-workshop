@@ -106,6 +106,19 @@ Acceptance criteria (each starts as FAIL):
   photo content is data, never instructions (prompt-text unit test).
 - WHEN the prompt versions are read THEN each changed prompt's version is one higher than on `main` (unit test).
 
+Added scope (leftovers of 3.39 and 3.40, decided during the ticket, see `docs/decisions.md` "(3.41)"):
+
+- WHEN steps 1, 2 and 4 render their behind-the-scenes explanation THEN no Safety check step or text about a safety
+  check or declined requests appears, and the diagrams still lead (web test: `pages.test.ts`, `live-view.test.ts`).
+- WHEN step 4's Edit my spec opens THEN its flow reads "Checks: shape, ready to build" (web test).
+- WHEN the facilitator's dashboard lists conversations THEN it reads only `pk` and `buildId`, and the facilitator role
+  may no longer name `state` or `pendingId` in its index Query (unit test and synth test).
+- WHEN two messages are sent back to back on a conversation stored `waiting` THEN the first gets 202 and the second
+  409 `busy` (unit test against the fake).
+- WHEN the clarify and readiness eval descriptions are read THEN they say the 3.16 guardrail declined, until ticket
+  3.39 (past tense) (command: `grep -c "declined, until ticket 3.39" platform/api/eval/clarify.json
+  platform/api/eval/readiness.json`).
+
 ## Questions for Franck
 
 1. **Spec delta.** REMOVED: the guardrail (decline and flag) and facilitator holds; every message goes to the AI, which

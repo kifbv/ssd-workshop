@@ -18,12 +18,12 @@ export interface Proposal {
  * The change loop, drawn in step 4's "Behind the scenes" box (Mermaid, top to bottom so it reads on a phone). The same
  * loop as the phase 3 brief's diagram, in the participant's words, kept to one column with short labels and a single
  * return arrow: it is drawn about 300 px wide, so its 16 px labels stay at 11 px or more in a 375 px wide page
- * (tested in pages.test.ts). The facilitator's look at an unusual request and Not this one are in the paragraph under it.
+ * (tested in pages.test.ts). Not this one is in the paragraph under it; since ticket 3.41 no safety check sits before
+ * Claude (the guardrail went in 3.39).
  */
 export const CHANGE_LOOP_DIAGRAM = [
   "flowchart TD",
-  "  you[Your change request] --> check{Safety check}",
-  "  check --> update[Claude updates the spec:<br/>What changes]",
+  "  you[Your change request] --> update[Claude updates the spec:<br/>What changes]",
   "  update -->|Build this change| ready[Readiness check]",
   "  ready --> queue[(Build queue)]",
   "  queue --> builder[Claude edits<br/>your app's files]",
@@ -34,7 +34,7 @@ export const CHANGE_LOOP_DIAGRAM = [
 ].join("\n");
 
 export const CHANGE_LOOP_ALT =
-  "Diagram of the change loop: your change request goes through a safety check, Claude updates the spec, you press Build this change, then the readiness check, the build queue, Claude edits your app's files, GitHub saves one commit and the deployer checks and publishes the new version; the next change starts the loop again.";
+  "Diagram of the change loop: from your change request Claude updates the spec, you press Build this change, then the readiness check, the build queue, Claude edits your app's files, GitHub saves one commit and the deployer checks and publishes the new version; the next change starts the loop again.";
 
 const show = (message: string, tone: Tone = "error"): Show => ({ kind: "show", message, tone });
 

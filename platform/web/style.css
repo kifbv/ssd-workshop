@@ -217,7 +217,6 @@ textarea:focus-visible {
   content: "→ ";
   color: var(--muted);
 }
-.flow[data-stage="working"] li[data-part="check"],
 .flow[data-stage="working"] li[data-part="model"],
 .flow[data-stage="reply"] li[data-part="reply"] {
   border-color: var(--accent);

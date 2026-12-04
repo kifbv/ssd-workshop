@@ -492,6 +492,15 @@ async function pollAfter(ms: number): Promise<void> {
   await settle();
 }
 
+/** Ticket 3.41: words of the guardrail and the facilitator holds, gone from the participant pages since 3.39 and 3.40. */
+const GUARDRAIL_WORDS = /safety|declin|guardrail|fits the workshop|facilitator has looked/i;
+
+/** Ticket 3.41: a Behind the scenes box names no safety check or declined request, and its diagram comes first. */
+async function expectNoGuardrailText(box: string, diagramId: string): Promise<void> {
+  expect(await page.locator(box).textContent()).not.toMatch(GUARDRAIL_WORDS);
+  expect(await page.locator(`${box} > :nth-child(2)`).getAttribute("id")).toBe(diagramId);
+}
+
 describe("step 1: Clarify (ticket 1.8)", () => {
   it("WHEN the screen waits for a reply THEN it shows a typing indicator, polls every 2 seconds and stops once the reply has arrived (criterion 3)", async () => {
     const api = fakeConversation();
@@ -501,7 +510,9 @@ describe("step 1: Clarify (ticket 1.8)", () => {
     await expect.poll(() => screen("step").isVisible()).toBe(true);
     await pauseClock();
     expect(await page.locator("#behind-scenes").isVisible()).toBe(true);
-    expect(await page.locator("#behind-flow li").allTextContents()).toEqual(["Your message", "Safety check", "Claude on Bedrock", "Reply"]);
+    // Ticket 3.41: no Safety check step or text (the guardrail went in 3.39); the flow still leads the box.
+    expect(await page.locator("#behind-flow li").allTextContents()).toEqual(["Your message", "Claude on Bedrock", "Reply"]);
+    await expectNoGuardrailText("#behind-scenes", "behind-flow");
     expect(await page.locator("#typing").isVisible()).toBe(false);
     expect(await page.locator("#spec-offer").isVisible()).toBe(false);
     await expectNoSideScroll();
@@ -998,7 +1009,8 @@ describe("step 2: Spec and approval (ticket 1.9)", () => {
       await expectDiagramPicture(viewport.width);
       // Step 2 shows its own conversation only, and the behind-the-scenes box.
       expect(await specBubbles()).toEqual(["Please write my spec.", "Here is your spec."]);
-      expect(await page.locator("#spec-behind-flow li").allTextContents()).toEqual(["Your message", "Safety check", "Claude on Bedrock", "Answer or new version"]);
+      expect(await page.locator("#spec-behind-flow li").allTextContents()).toEqual(["Your message", "Claude on Bedrock", "Answer or new version"]);
+      await expectNoGuardrailText("#spec-behind", "spec-behind-flow");
       expect(await page.getByRole("button", { name: "Approve spec" }).isEnabled()).toBe(true);
       await expectNoSideScroll(viewport.width);
     }
@@ -2081,6 +2093,10 @@ describe("step 4: change requests (ticket 3.8)", () => {
     expect((drawn.fontPx * drawn.shown) / drawn.natural).toBeGreaterThanOrEqual(11);
     expect(await img.getAttribute("alt")).toContain("change loop");
     expect(await page.locator("#live-diagram-text").textContent()).toContain("Build this change");
+    // Ticket 3.41: the change loop and its text name no safety check and no declined request; the diagram still leads.
+    await expectNoGuardrailText("#live-behind", "live-diagram");
+    expect(await img.getAttribute("alt")).not.toMatch(GUARDRAIL_WORDS);
+    expect(await page.locator("#live-diagram-text").textContent()).not.toMatch(GUARDRAIL_WORDS);
     await expectNoSideScroll();
   }, 30_000);
 
@@ -2433,7 +2449,7 @@ describe("step 4: Edit my spec (ticket 3.15)", () => {
     expect(await editorInput().inputValue()).toBe(SPEC_1);
     expect(await page.locator("#spec-editor .mini-flow li").allTextContents()).toEqual([
       "Your edits",
-      "Checks: shape, safety, ready to build",
+      "Checks: shape, ready to build",
       "New spec version",
       "Build queue (counts as 1 change)",
       "GitHub: one commit with your new SPEC.md",

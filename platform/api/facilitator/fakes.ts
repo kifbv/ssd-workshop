@@ -33,8 +33,6 @@ export class FakeFacilitatorTable extends FakeConversationTable implements Facil
     for (const [id, c] of this.conversations) {
       roster.conversations.set(id, {
         ...(c.buildId === undefined ? {} : { buildId: c.buildId }),
-        state: c.state,
-        ...(c.pendingId === undefined ? {} : { pendingId: c.pendingId }),
       });
     }
     for (const [id, u] of this.usage) roster.spend.set(id, u.costUsd);

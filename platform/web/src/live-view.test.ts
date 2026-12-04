@@ -4,6 +4,7 @@ import { parseBuild, showsStepFour } from "./build-view.js";
 import { parseConversation, sendResult, type ChatMessage } from "./chat.js";
 import { MESSAGES } from "./flow.js";
 import {
+  CHANGE_LOOP_ALT,
   CHANGE_LOOP_DIAGRAM,
   changeActionResult,
   editorAnswer,
@@ -173,6 +174,10 @@ describe("change builds on the page (ticket 3.8)", () => {
     expect(edges.filter((edge) => edge?.[2] === "-.->").map((edge) => edge?.[3])).toEqual(["you"]);
     expect(CHANGE_LOOP_DIAGRAM).not.toContain("Not this one");
     expect(CHANGE_LOOP_DIAGRAM).not.toContain("facilitator");
+    // Ticket 3.41: no safety check box (the guardrail went in 3.39): the request goes straight to Claude.
+    expect(CHANGE_LOOP_DIAGRAM).not.toMatch(/safety|check\{/i);
+    expect(CHANGE_LOOP_ALT).not.toMatch(/safety/i);
+    expect(CHANGE_LOOP_DIAGRAM).toContain("you[Your change request] --> update[");
   });
 });
 

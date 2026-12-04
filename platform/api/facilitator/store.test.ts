@@ -66,6 +66,8 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
       for (const name of names) expect(FACILITATOR_INDEX_READ_ATTRIBUTES as readonly string[], name).toContain(name);
     }
     for (const name of ["email", "text", "allowRef"]) expect(BY_TYPE_INDEX_ATTRIBUTES as readonly string[]).not.toContain(name);
+    // Ticket 3.41: a conversation's state and message in flight are no longer read (unused since 3.40).
+    expect([...ROSTER_PROJECTIONS.conversation]).toEqual(["pk", "buildId"]);
   });
 
   it("reads the roster with one paged, projected Query per type on the index (never a Scan), plus the Retry requests", async () => {
@@ -105,7 +107,8 @@ describe("DynamoFacilitatorStore (ticket 3.10)", () => {
       { participantId: "p-1", nickname: "Ada", role: "participant", group: "blue", step: "clarify", paused: true, extraBudget: 4, changeRequestsUsed: 0 },
       { participantId: "p-2", role: "participant", paused: false, extraBudget: 0, changeRequestsUsed: 0 },
     ]);
-    expect([...roster.conversations]).toEqual([["p-1", { buildId: BUILD, state: "waiting", pendingId: "m-1" }]]);
+    // Ticket 3.41: an old item's state and message in flight are not read (and not projected, see above).
+    expect([...roster.conversations]).toEqual([["p-1", { buildId: BUILD }]]);
     expect([...roster.spend]).toEqual([["p-1", 0.5], ["p-2", 0]]);
     expect([...roster.builds]).toEqual([[BUILD, { participantId: "p-1", status: "building", launchedAt: "t", kind: "change", changeNumber: 2 }]]);
     expect([...roster.retries]).toEqual([BUILD]);
