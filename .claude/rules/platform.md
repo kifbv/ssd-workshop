@@ -492,3 +492,8 @@ paths:
 - A size word in a prompt ("a short list") is read loosely: write the number (3.35: "short" gave 80 to 200 countries,
   "at most about 20 entries" kept it short), and say "never an invented or unnamed source" where a prompt asks the model
   to name a source, or it names "a public dataset" that does not exist.
+- An eval check that returns early on one reassuring word ("approximate" anywhere) lets other bad sentences through:
+  judge each sentence on its own (3.35 try 2: "flood shapes ..., drawn from NASA elevation data and labelled
+  approximate" passed). A prompt's example wording is copied: "drawn simply" came back as "drawn from <dataset>", so
+  write the wording you want ("written by hand", "rough hand-made outlines") and say what it is never described as.
+  Scope a data rule to what it is about (real-world figures and shapes), or it shrinks quiz questions and recipes too.

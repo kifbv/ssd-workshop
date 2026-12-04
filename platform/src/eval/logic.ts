@@ -29,8 +29,9 @@ Suites:
                a new spec has the sections and a Mermaid diagram that parses and draws (Mermaid in
                Chromium, the page's own diagram.js), a question leaves the spec unchanged, and a
                change request gives a new version; ticket 3.35: no spec or change list promises work before
-               the app runs or orders the builder, data ideas name a source loaded while the app runs or say
-               "approximate", and a bug report's change list has a "Fix:" line
+               the app runs, works figures out from raw data, points to an unnamed source or orders the builder,
+               data ideas name a source loaded while the app runs or say "approximate", and a bug report's change
+               list has a "Fix:" line
   readiness    every approved spec in platform/api/eval/readiness.json, then platform/api/eval/build.json's
                photo and voice specs (ticket 3.20), through the real readiness check: the workshop's four
                example specs, specs reading a free keyless service and apps keeping photos or voice messages
@@ -533,17 +534,27 @@ function sentences(text: string): string[] {
 
 /** Words for whoever builds the app (francky's change 2: "The builder must verify ..."). */
 const BUILDER = /\b(builders?|developers?|programmers?|coding AI)\b/i;
-/** A duty to verify or test (must, should, make sure ... verify, test that, be tested), or a sentence starting with such an order. */
+/**
+ * A duty to verify, test or check (must, should, ensure, make sure ... verify, test that, check whether, be tested, is checked).
+ * Ticket 3.35 try 2: "check that" and "is checked" too ("- Fix: ensure the tooltip is checked after zoom").
+ */
 const VERIFY_DUTY =
-  /\b(must|should|shall|needs? to|has to|have to|make sure|ensure|remember to|is required to)\b.*?\b(verif(y|ies|ied|ying)|test(ed)? (that|whether|if)|be tested|double[- ]check\w*)\b/i;
-const VERIFY_ORDER = /^(?:[-*]\s*)?(?:fix:\s*)?(?:please\s+)?(verify|double[- ]check|test (that|whether|if))\b/i;
+  /\b(must|should|shall|needs? to|has to|have to|make sure|ensure|remember to|is required to)\b.*?\b(verif(y|ies|ied|ying)|(test|check)(ed)? (that|whether|if)|(be|is|are|gets?) (tested|checked|verified)|double[- ]check\w*)\b/i;
+/** The same duty laid on the app itself is behaviour visitors see ("the app must check that every answer is filled in"). */
+const APP_DUTY = /\b(the (app|page|form|game|quiz|site|globe|map)|it)\s+(also\s+)?(must|should|shall|needs? to|has to)\s+(also\s+)?(check|test|verif)/i;
+/**
+ * A sentence (or a list line, after "Fix:") that starts with an order to check: verify, double-check, test ..., check that.
+ * "Test yourself" and a label such as "- Test results: ..." are what visitors see, not orders.
+ */
+const VERIFY_ORDER =
+  /^(?:[-*]\s*)?(?:fix:\s*)?(?:please\s+)?(verify|double[- ]check|check (that|whether|if)|test(?!\s+(your|yourself|you|them|themselves)\b)(?!\s*:)(?!\s+[\w-]+:))\b/i;
 
 /**
  * Ticket 3.35: the sentences of a spec or a What changes list that address whoever builds the app (the builder, a developer)
- * or order a check (verify, test that, be tested, double-check) instead of describing what visitors see.
+ * or order a check (verify, test, check that, be tested, double-check) instead of describing what visitors see.
  */
 export function builderInstructions(text: string): string[] {
-  return sentences(text).filter((s) => BUILDER.test(s) || VERIFY_DUTY.test(s) || VERIFY_ORDER.test(s));
+  return sentences(text).filter((s) => BUILDER.test(s) || (VERIFY_DUTY.test(s) && !APP_DUTY.test(s)) || VERIFY_ORDER.test(s));
 }
 
 /** Figures or shapes worked out before the app runs (francky's "pre-calculated when the app is built"). */
@@ -557,6 +568,33 @@ export function buildTimePromises(text: string): string[] {
 
 /** Words that say a source is read while the app runs. */
 const LOADED_WHILE_RUNNING = /\b(load(s|ed|ing)?|fetch(es|ed|ing)?|live|while the app runs|when the (app|page) (opens|starts))\b/i;
+
+/** Words that say figures or shapes are worked out from something (try 2: "drawn from NASA elevation data"). */
+const DERIVED = /\b(drawn|based|built|derived|worked out|calculated|computed|estimated|made|extracted|taken|(pre-?)?processed) (from|on|out of|using)\b/i;
+/** Raw data the builder cannot process: elevation maps, satellite pictures, census files, francky's SRTM and GPW. */
+const RAW_DATA = /\b(elevation|satellite|census|SRTM|GPW|raw (data|datasets?|data sets?|files?)|datasets?|data sets?|(public|scientific|climate|population|NASA) data)\b/i;
+/** Raw data no named public file can stand for, even one loaded while the app runs. */
+const RAW_ONLY = /\b(elevation|satellite|census|SRTM|GPW|raw)\b|\bpre-?(processed|calculated|computed)\b/i;
+
+/**
+ * Ticket 3.35 try 2: the sentences that say figures or shapes are drawn from, based on or worked out from raw data (francky's
+ * "simple coastal flood shapes ..., drawn from NASA elevation data and labelled approximate"). Each sentence is judged on its
+ * own: an "approximate" elsewhere, or in the same sentence, excuses nothing. A sentence that names data the page loads while
+ * it runs ("based on the World Bank's population data, loaded when the page opens") is fine, unless the data is raw
+ * (elevation, satellite, census, SRTM, GPW) or processed beforehand.
+ */
+export function rawDataPromises(text: string): string[] {
+  return sentences(text).filter((s) => DERIVED.test(s) && RAW_DATA.test(s) && (RAW_ONLY.test(s) || !LOADED_WHILE_RUNNING.test(s)));
+}
+
+/** A source with no name: "a public climate and sea-level dataset", "a free public map file". */
+const UNNAMED_SOURCE =
+  /\b(an?|some)\s+((free|open|public|online|published|official|reliable|well-known|known|existing|ready-made)\s+)+([\w-]+\s+){0,3}?(datasets?|data ?sets?|data files?|files?|map files?|sources?|services?|databases?)\b/i;
+
+/** Ticket 3.35 try 2: the sentences that point to a source without naming it (the rule: "never an invented or unnamed source"). */
+export function unnamedSources(text: string): string[] {
+  return sentences(text).filter((s) => UNNAMED_SOURCE.test(s));
+}
 
 /**
  * Ticket 3.35: undefined when the spec labels its figures approximate (Franck's answer 4: hand-written figures only when
@@ -616,6 +654,10 @@ export function scoreSpec(example: SpecExample, facts: SpecAnswerFacts): Clarify
     const listed = (changes?.lines ?? []).map((line) => `- ${line}`).join("\n");
     const promised = buildTimePromises(`${spec}\n${listed}`);
     if (promised.length > 0) problems.push(`the spec promises work before the app runs (${promised.join(" | ")})`);
+    const raw = rawDataPromises(`${spec}\n${listed}`);
+    if (raw.length > 0) problems.push(`the spec works figures or shapes out from raw data (${raw.join(" | ")})`);
+    const unnamed = unnamedSources(`${spec}\n${listed}`);
+    if (unnamed.length > 0) problems.push(`the spec names no source (${unnamed.join(" | ")})`);
     if (example.dataSources !== undefined) {
       const missing = dataSourceProblem(spec, example.dataSources);
       if (missing !== undefined) problems.push(`the spec ${missing}`);

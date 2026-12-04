@@ -185,14 +185,19 @@ describe("the spec format (criterion 1)", () => {
   });
 
   it("says where an app's data comes from and describes what visitors see, never orders to the builder (spec-v6, ticket 3.35: francky's globe)", () => {
-    expect(SPEC_FORMAT_AND_RULES).toContain("Data: say in plain words where the information the app shows comes from");
+    expect(SPEC_FORMAT_AND_RULES).toContain("Data: real-world figures, statistics, measurements and geographic shapes");
     expect(SPEC_FORMAT_AND_RULES).toContain("what visitors type in; a public file or service that the page loads while the app runs");
+    // Try 2 (checker): unnamed sources, approximate shapes "drawn from NASA elevation data", and the rule's scope.
+    expect(SPEC_FORMAT_AND_RULES).toContain('never an invented or unnamed source such as "a public dataset" or "a free map file"');
+    expect(SPEC_FORMAT_AND_RULES).toContain("An approximate figure or shape is never described as coming from, based on or taken from a dataset");
+    expect(SPEC_FORMAT_AND_RULES).toContain("it is simply written by hand and labelled approximate");
+    expect(SPEC_FORMAT_AND_RULES).not.toContain("drawn simply");
+    expect(SPEC_FORMAT_AND_RULES).toContain("Other content written by hand that is not a measurement (quiz questions and answers, recipes, texts, example items, a starter list) is fine at any reasonable length and is never labelled approximate");
     expect(SPEC_FORMAT_AND_RULES).toContain("named when you know one that really exists");
     expect(SPEC_FORMAT_AND_RULES).toContain("never an invented or unnamed source");
     expect(SPEC_FORMAT_AND_RULES).toContain('a short list written by hand that the app labels "approximate": at most about 20 entries');
-    expect(SPEC_FORMAT_AND_RULES).toContain("Shapes on a map or a globe (flooded land, zones, routes) follow the same rule");
     expect(SPEC_FORMAT_AND_RULES).toContain('Never promise figures, maps or shapes worked out from large raw datasets');
-    expect(SPEC_FORMAT_AND_RULES).toContain('never "pre-calculated" or "calculated when the app is built"');
+    expect(SPEC_FORMAT_AND_RULES).toContain('never "pre-calculated", "pre-processed" or "calculated when the app is built"');
     expect(SPEC_FORMAT_AND_RULES).toContain("Describe the app as its visitors see and use it");
     expect(SPEC_FORMAT_AND_RULES).toContain('never instructions to whoever builds it: no "the builder must", and never ask anyone to verify, test or check the app');
     expect(SPEC_SYSTEM_PROMPT.endsWith(SPEC_FORMAT_AND_RULES)).toBe(true);

@@ -31,15 +31,22 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 - **Estimates in apps (Q4, spec delta ADDED):** when no public source exists, an app may show a short hand-written
   list of figures labelled "approximate" in the app and in README.md; figures are never presented as measured.
 
-
 ### 3.35 Specs promise only what can be built
 
-- **Data rule (spec-v6, change-v6, shared `SPEC_FORMAT_AND_RULES`):** a spec says where the information comes from, one of
-  three ways: typed by visitors; a public file or service the page loads while the app runs, named only when the AI knows
-  one that really exists (never an invented or unnamed source); or a short hand-written list labelled "approximate"
-  (Franck's answer 4). "Short" is written as a number: at most about 20 entries, the main cases only (eval run: "a short
-  list" alone gave 80 to 200 countries). Shapes on a map or globe follow the same rule (a known public file, or drawn
-  simply and labelled approximate). Never "pre-calculated" or "calculated when the app is built" from raw datasets.
+- **Data rule (spec-v6, change-v6, shared `SPEC_FORMAT_AND_RULES`):** real-world figures, statistics, measurements and
+  geographic shapes come from one of three places: typed by visitors; a public file or service the page loads while the
+  app runs, named only when the AI knows one that really exists (never an invented or unnamed source such as "a public
+  dataset" or "a free map file"); or a short hand-written list labelled "approximate" (Franck's answer 4). "Short" is
+  written as a number: at most about 20 entries, the main cases only (eval run: "a short list" alone gave 80 to 200
+  countries). An approximate figure or shape is never described as coming from, based on or drawn from a dataset: it is
+  simply written by hand and labelled approximate (try 2: "drawn simply" in try 1's wording came back as "drawn from NASA
+  elevation data and labelled approximate"). Never "pre-calculated", "pre-processed" or "calculated when the app is
+  built" from raw datasets.
+- **Scope of the data rule (try 2):** Franck's answer 4 is about figures, so hand-written content that is not a
+  measurement (quiz questions, recipes, texts, example items, a starter list) is fine at any reasonable length and is
+  never labelled approximate. Clarify (clarify-v9) and suggestions (suggestions-v3) already speak of real-world figures
+  only and are unchanged in try 2. Eval case: a capitals quiz of 30 questions keeps 30 and never says "approximat"
+  (3 of 3 on try 1's prompt too: a regression guard, not a failure seen).
 - **What visitors see:** specs never address the builder ("the builder must") and never ask anyone to verify, test or
   check the app.
 - **Bug reports at step 4 (change-v6):** the spec states the behaviour visitors should see, and its What changes line starts
@@ -51,10 +58,17 @@ questions "yes to all" (2026-12-04 10:44 UTC, project thread), so every suggeste
 - **Clarify (clarify-v9) and suggestions (suggestions-v3)** carry the same data rule in one sentence each; suggestions never
   ask to test, verify or check the app. Clarify also speaks to the participant directly ("you", "vous" in French): the
   existing French eval case failed 2 of 4 runs on clarify-v8 already (an impersonal "on"), 5 of 5 pass with it. Readiness is unchanged (readiness-v7): approximate figures were never a problem there.
-- **Eval:** every new spec and change list in `npm run eval -- spec` is checked by `buildTimePromises` and
-  `builderInstructions` (`src/eval/logic.ts`); `dataSources` (an example's list of acceptable public sources) requires a
-  named source in a sentence saying it is loaded while the app runs, or the word "approximate"; `fix: true` requires a
-  `Fix:` line, and any other change example must have none.
+- **Eval:** every new spec and change list in `npm run eval -- spec` is checked by `buildTimePromises`,
+  `rawDataPromises` (a sentence saying something is drawn from, based on or worked out from raw data such as elevation
+  data, satellite pictures, census files, SRTM, GPW or an unnamed dataset; judged sentence by sentence, so an
+  "approximate" label excuses nothing; a named source loaded while the app runs is fine unless the data is raw),
+  `unnamedSources` ("a public ... dataset / file / source / service") and `builderInstructions` (`src/eval/logic.ts`);
+  `dataSources` (an example's list of acceptable public sources) requires a named source in a sentence saying it is
+  loaded while the app runs, or the word "approximate"; `fix: true` requires a `Fix:` line, and any other change example
+  must have none. Try 2: `builderInstructions` also catches a sentence or `Fix:` line starting "Test ..." or "Check
+  that/whether/if ...", and "check that", "is checked" after must/should/ensure/make sure; "test yourself", a label
+  ("- Test results: ...") and a duty laid on the app itself ("the app must check that every answer is filled in") are
+  what visitors see and pass. The bug-report fixture's live spec names Natural Earth instead of "a free public map file".
 
 ## Phase 3d: any idea, limited only by cost
 

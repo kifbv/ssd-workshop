@@ -56,6 +56,8 @@ import {
   builderInstructions,
   buildTimePromises,
   dataSourceProblem,
+  rawDataPromises,
+  unnamedSources,
   formatReadinessResult,
   formatReadinessSummary,
   parseReadinessExamples,
@@ -388,6 +390,8 @@ describe("spec suite (ticket 1.9)", () => {
       ["new-spec", "francky: a globe of flooded land per temperature with country figures: first spec"],
       ["new-spec", "population of every country since 1960: first spec"],
       ["new-spec", "a bug report at step 4: the tooltip shows the wrong country"],
+      // Try 2: the data rule is about real-world figures; a quiz's 30 hand-written questions stay 30 and are not "approximate".
+      ["new-spec", "capitals quiz with 30 hand-written questions: first spec, not cut to 20 or labelled approximate"],
     ]);
     expect(examples.filter((e) => e.step === "change").map((e) => e.name)).toEqual([
       "pierrel: a photo of the Pyrénées as the background (step 4 change)",
@@ -440,6 +444,12 @@ describe("spec suite (ticket 1.9)", () => {
       "Verify that the totals add up.",
       "Double-check the dates after saving.",
       "The flood shapes should be tested at every step.",
+      // Try 2 (checker): imperative "Test ..." / "Check that ..." and "is checked" after a duty word.
+      "Test the tooltip on every country.",
+      "Check that the card names the right country.",
+      "- Fix: ensure the tooltip is checked after zoom",
+      "- Fix: check whether the tooltip follows the cursor",
+      "Make sure to check that the totals add up.",
     ]) {
       expect(builderInstructions(text), text).toHaveLength(1);
     }
@@ -449,6 +459,11 @@ describe("spec suite (ticket 1.9)", () => {
       "A quiz that tests what you know about rivers; the app checks that every answer is filled in.",
       "Visitors can check their score and test themselves again.",
       "The latest contest results.",
+      "Test yourself with 30 questions about European capitals.",
+      "- Test results: the score of each round, newest first.",
+      "The app must check that every answer is filled in before it shows the score.",
+      "Check off each chore when it is done.",
+      "Testers' names appear on the about screen.",
     ]) {
       expect(builderInstructions(text), text).toEqual([]);
     }
@@ -491,6 +506,50 @@ describe("spec suite (ticket 1.9)", () => {
     );
   });
 
+  it("ticket 3.35 try 2: finds figures or shapes worked out from raw data, each sentence on its own, and unnamed sources", () => {
+    // The checker's sentences from try 1's passing runs: "approximate" in the same sentence or elsewhere excuses nothing.
+    for (const text of [
+      "- Flooded zones: simple coastal flood shapes for each half-degree step, drawn from NASA elevation data and labelled approximate, shown as blue shading on the globe.",
+      "Flooded areas and displaced population figures come from a hand-written list of approximate figures for about 200 countries, based on NASA elevation and population data, labelled approximate in the app.",
+      "- Country figures: a hand-written list of approximate figures for 20 countries, labelled approximate in the app; figures are drawn from published estimates based on NASA elevation and coastal population research.",
+      "- Flood shapes: outlines worked out from SRTM elevation maps.",
+      "- Displaced people: estimated from GPW census files.",
+      "- Zones: drawn from satellite pictures of the coast, loaded when the page opens.",
+      "- Figures: based on the public climate dataset.",
+    ]) {
+      expect(rawDataPromises(text), text).toHaveLength(1);
+    }
+    const spec = "- Country figures: a short hand-written list of approximate figures for 20 countries, labelled approximate in the app.\n- Flooded zones: simple coastal flood shapes for each half-degree step, drawn from NASA elevation data and labelled approximate.";
+    expect(rawDataPromises(spec)).toEqual(["- Flooded zones: simple coastal flood shapes for each half-degree step, drawn from NASA elevation data and labelled approximate."]);
+    for (const text of [
+      "- Population: each country's yearly figures from the World Bank, loaded when the page opens.",
+      "- Population: based on the World Bank's population data, loaded when the page opens.",
+      "- Country outlines: from Natural Earth, loaded when the page opens.",
+      "- Flooded land: rough hand-made outlines of the main low coasts for each step, labelled approximate in the app.",
+      "- Flooded zones: simple outlines drawn from approximate sea-level estimates, labelled approximate in the app.",
+      "The chart is based on the runs you type in.",
+      "Realistic flood maps from NASA elevation data are too large for the app.",
+    ]) {
+      expect(rawDataPromises(text), text).toEqual([]);
+    }
+
+    for (const text of [
+      "- Flood outlines: pre-drawn outlines for each step, loaded from a public climate and sea-level dataset.",
+      "- Country outlines: the shapes of the world's countries, from a free public map file loaded when the page opens.",
+      "- Forecast: from a free weather service, loaded when the page opens.",
+    ]) {
+      expect(unnamedSources(text), text).toHaveLength(1);
+    }
+    for (const text of [
+      "- Country outlines: from Natural Earth, a free public map of the world, loaded when the page opens.",
+      "- Population: from the World Bank's open data, loaded when the page opens.",
+      "Visitors can upload a file of their runs.",
+      "Anyone with the public link sees the same list.",
+    ]) {
+      expect(unnamedSources(text), text).toEqual([]);
+    }
+  });
+
   it("ticket 3.35: scores a spec's data source, build-time promises, builder instructions and a fix in the change list", () => {
     const population = must(examples.find((e) => e.name === "population of every country since 1960: first spec"));
     const withData = (line: string) => current.replace("## Data it keeps\n", `## Data it keeps\n${line}\n`);
@@ -503,6 +562,12 @@ describe("spec suite (ticket 1.9)", () => {
       "the spec promises work before the app runs (- Population: figures for every country since 1960, pre-calculated when the app is built.); " +
         `the spec ${must(dataSourceProblem("x", must(population.dataSources)))}`,
     );
+    // Try 2: an "approximate" label does not excuse a sentence that works shapes out from raw data, or an unnamed source.
+    const francky = must(examples.find((e) => e.name.startsWith("francky")));
+    const flooded = "- Flooded zones: simple coastal flood shapes for each half-degree step, drawn from NASA elevation data and labelled approximate.";
+    expect(scoreSpec({ ...francky, keywords: [] }, { text: wrapped(withData(flooded)), usage, diagram: ok }).detail).toBe(`the spec works figures or shapes out from raw data (${flooded})`);
+    const unnamed = "- Country outlines: from a free public map file loaded when the page opens; figures labelled approximate.";
+    expect(scoreSpec({ ...francky, keywords: [] }, { text: wrapped(withData(unnamed)), usage, diagram: ok }).detail).toBe(`the spec names no source (${unnamed})`);
     // Every new spec and change list is checked for instructions to the builder, whatever the example.
     const told = wrapped(withData("- Runs: the builder must verify each total."));
     expect(scoreSpec(newSpec, { text: told, usage, diagram: ok }).detail).toBe("the spec or the list gives instructions to the builder (- Runs: the builder must verify each total.)");

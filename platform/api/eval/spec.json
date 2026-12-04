@@ -402,12 +402,34 @@
       "step": "change",
       "history": [],
       "text": "The tooltip shows the wrong country: when I hover over the Netherlands it says something in the Pacific.",
-      "currentSpec": "# Climate Sea Rise Globe\n\n```mermaid\nflowchart TD\n  globe[Globe screen] -->|hover on a country| tooltip[Country card]\n  slider[Temperature slider] -->|changes temperature| globe\n  figures[(Approximate country figures)] -->|fills| tooltip\n  countries[(Country outlines)] -->|draws| globe\n```\n\n## What it does\nA public interactive app for anyone curious about climate change. It shows a 3D globe of the Earth that visitors rotate and zoom, and a temperature slider from 0 to +5°C in 0.5° steps. As the temperature rises, low-lying coasts are shown as flooded. Hovering over a country shows its name and approximate figures for the land lost and the people displaced at the chosen temperature.\n\n## Screens\n- Globe screen: the whole page shows the globe, which visitors drag to rotate and scroll to zoom. The temperature slider sits at the bottom with the current value. Hovering over a country shows a small card next to the cursor with the country's name, the share of its land lost and the people displaced at the chosen temperature, marked approximate. A small legend explains the flooded colour.\n\n## Data it keeps\n- Country outlines: the shapes of the world's countries, from a free public map file loaded when the page opens.\n- Country figures: a short hand-written list of approximate figures for about 40 coastal countries, the share of land lost and the people displaced at each temperature step, labelled approximate in the app.\n\n## Look\n- The globe sits on a dark background with stars.\n- Flooded areas are a bright translucent blue.",
+      "currentSpec": "# Climate Sea Rise Globe\n\n```mermaid\nflowchart TD\n  globe[Globe screen] -->|hover on a country| tooltip[Country card]\n  slider[Temperature slider] -->|changes temperature| globe\n  figures[(Approximate country figures)] -->|fills| tooltip\n  countries[(Country outlines)] -->|draws| globe\n```\n\n## What it does\nA public interactive app for anyone curious about climate change. It shows a 3D globe of the Earth that visitors rotate and zoom, and a temperature slider from 0 to +5°C in 0.5° steps. As the temperature rises, low-lying coasts are shown as flooded. Hovering over a country shows its name and approximate figures for the land lost and the people displaced at the chosen temperature.\n\n## Screens\n- Globe screen: the whole page shows the globe, which visitors drag to rotate and scroll to zoom. The temperature slider sits at the bottom with the current value. Hovering over a country shows a small card next to the cursor with the country's name, the share of its land lost and the people displaced at the chosen temperature, marked approximate. A small legend explains the flooded colour.\n\n## Data it keeps\n- Country outlines: the shapes of the world's countries, from Natural Earth, a free public map of the world, loaded when the page opens.\n- Country figures: a short hand-written list of approximate figures for the 20 coastal countries most affected, the share of land lost and the people displaced at each temperature step, labelled approximate in the app.\n\n## Look\n- The globe sits on a dark background with stars.\n- Flooded areas are a bright translucent blue.",
       "keywords": [
         "country",
         "cursor"
       ],
       "fix": true
+    },
+    {
+      "name": "capitals quiz with 30 hand-written questions: first spec, not cut to 20 or labelled approximate",
+      "check": "new-spec",
+      "history": [
+        {
+          "question": "A quiz about European capitals for my team: 30 questions, four answers each, and a score at the end.",
+          "answer": "A quiz on European capitals with 30 multiple-choice questions and a final score.\n1. Is it for your team only, or anyone with the link?\n2. Should the questions come in the same order every time, or shuffled?\n3. Should it keep a list of best scores?\n4. What can a first version leave out?"
+        },
+        {
+          "question": "Anyone with the link. Shuffled. No scores kept, just the score at the end. Leave out timers and pictures.",
+          "answer": "A public quiz of 30 shuffled multiple-choice questions on European capitals, with the score shown at the end, without saved scores, timers or pictures. I have enough to write your spec: press \"Write my spec\" when you are ready."
+        }
+      ],
+      "text": "Please write my spec.",
+      "keywords": [
+        "capital",
+        "30"
+      ],
+      "avoids": [
+        "approximat"
+      ]
     }
   ]
 }
