@@ -148,6 +148,34 @@ describe("DynamoAppAiStore", () => {
     expect(none.sent).toEqual([]);
   });
 
+  it("try 2: tries each settlement update again after a TransactionConflict (the reservation transactions' hot items), never after a failed condition", async () => {
+    const failures: Record<string, number> = { "APPAI_WRITER#bob": 2, APPCOST_TOTAL: 1, "APPCOST#ada-42": 0 };
+    const sent: string[] = [];
+    const client = {
+      send: async (command: { input: Part }) => {
+        const pk = command.input.Key?.["pk"]?.S ?? "";
+        sent.push(pk);
+        if ((failures[pk] ?? 0) > 0) {
+          failures[pk] = (failures[pk] ?? 0) - 1;
+          throw named("TransactionConflictException");
+        }
+        return { $metadata: {} };
+      },
+    } as unknown as AppAiSender;
+    let pauses = 0;
+    await new DynamoAppAiStore(client, TABLE, () => NOW, async () => {
+      pauses += 1;
+    }).settle("ada-42", "bob", TODAY, -0.004);
+    expect(sent.filter((pk) => pk === "APPAI_WRITER#bob")).toHaveLength(3);
+    expect(sent.filter((pk) => pk === "APPCOST_TOTAL")).toHaveLength(2);
+    expect(sent.filter((pk) => pk === "APPCOST#ada-42")).toHaveLength(1);
+    expect(pauses).toBe(3);
+    // A turned day (failed condition on the writer's counter) is not tried again.
+    const turned = stub<AppAiSender>([named("ConditionalCheckFailedException"), {}, {}]);
+    await new DynamoAppAiStore(turned.client, TABLE, () => NOW, async () => {}).settle("ada-42", "bob", TODAY, 0.01);
+    expect(turned.sent).toHaveLength(3);
+  });
+
   it("writes only items the transaction type allows (no Put, no Delete)", async () => {
     const { client, sent } = stub<AppAiSender>([{}]);
     await new DynamoAppAiStore(client, TABLE).reserve("ada-42", "bob", { app: { day: undefined, usd: 0 }, writer: { day: undefined, usd: 0 }, all: { day: undefined, usd: 0 } }, TODAY, 0.01, CAPS);

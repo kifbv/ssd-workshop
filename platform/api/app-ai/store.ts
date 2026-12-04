@@ -39,8 +39,8 @@ import {
 import type { RecordingKind } from "../app-media/formats.js";
 import { MAX_MEDIA_FILE_BYTES } from "../app-media/media.js";
 import { appAiWriterKey, appCostKey, appCostTotalKey, appLiveKey, type ItemKey } from "../keys.js";
-import type { AppCostCaps } from "../app-cost/meter.js";
-import { DynamoAppCostStore } from "../app-cost/store.js";
+import { pauseBeforeCostRetry, type AppCostCaps } from "../app-cost/meter.js";
+import { DynamoAppCostStore, sendRetryingConflicts } from "../app-cost/store.js";
 import type { DocumentType } from "@smithy/types";
 import type { WorkshopSettings } from "../workshop/settings.js";
 import { readSettings } from "../workshop/store.js";
@@ -88,8 +88,10 @@ export class DynamoAppAiStore implements AppAiStore {
     private readonly client: AppAiSender,
     private readonly tableName: string,
     private readonly now: () => Date = () => new Date(),
+    /** Waits before another try of a settlement update after a TransactionConflict (tests pass no wait). */
+    private readonly pause: () => Promise<void> = () => pauseBeforeCostRetry(),
   ) {
-    this.costs = new DynamoAppCostStore(client, tableName, now);
+    this.costs = new DynamoAppCostStore(client, tableName, now, pause);
   }
 
   private async get(key: ItemKey, names: Record<string, string>): Promise<Record<string, AttributeValue> | undefined> {
@@ -158,17 +160,22 @@ export class DynamoAppAiStore implements AppAiStore {
     if (delta === 0) return;
     const nowIso = this.now().toISOString();
     // Each on its own: the writer's counter only while it still counts that day (its condition fails after midnight, and
-    // that is fine); the day's running-cost figures (ticket 3.33) keyed by that day.
+    // that is fine); the day's running-cost figures (ticket 3.33) keyed by that day. Each is tried again while a
+    // reservation's transaction holds its item (TransactionConflict, try 2); a failed condition is not tried again.
     const results = await Promise.allSettled([
-      this.client.send(
-        new UpdateItemCommand({
-          TableName: this.tableName,
-          Key: keyOf(appAiWriterKey(writer)),
-          UpdateExpression: "SET #costUsd = #costUsd + :delta, #updatedAt = :now",
-          ConditionExpression: "#day = :today",
-          ExpressionAttributeNames: { "#updatedAt": "updatedAt", ...COUNTER_NAMES },
-          ExpressionAttributeValues: { ":delta": num(delta), ":now": str(nowIso), ":today": str(today) },
-        }),
+      sendRetryingConflicts(
+        () =>
+          this.client.send(
+            new UpdateItemCommand({
+              TableName: this.tableName,
+              Key: keyOf(appAiWriterKey(writer)),
+              UpdateExpression: "SET #costUsd = #costUsd + :delta, #updatedAt = :now",
+              ConditionExpression: "#day = :today",
+              ExpressionAttributeNames: { "#updatedAt": "updatedAt", ...COUNTER_NAMES },
+              ExpressionAttributeValues: { ":delta": num(delta), ":now": str(nowIso), ":today": str(today) },
+            }),
+          ),
+        this.pause,
       ),
       this.costs.add(nickname, today, delta),
     ]);

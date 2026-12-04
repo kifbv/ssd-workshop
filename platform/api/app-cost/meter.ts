@@ -17,6 +17,8 @@ import { SERVER_MEMORY_MB, SERVER_TIMEOUT_SECONDS } from "../app-server/limits.j
 import { errorName } from "../sign-in/code-request.js";
 import type { WorkshopSettings } from "../workshop/settings.js";
 
+/** DynamoDB bills a write inside TransactWriteItems 2 write units per KB (the data and media APIs write only that way). */
+export const TRANSACTION_WRITE_UNITS_PER_KB = 2;
 /** AWS Lambda on arm64 in eu-central-1 (first tier): per GB-second of billed duration. */
 export const LAMBDA_ARM_USD_PER_GB_SECOND = 0.0000133334;
 /** AWS Lambda: per request ($0.20 per million). */
@@ -33,7 +35,7 @@ export const SES_USD_PER_EMAIL = 0.0001;
 /** The router (`ssd-workshop-api-app-servers`): 256 MB arm64, 15 s timeout (infra/lib/api-stack.ts). */
 export const ROUTER_MEMORY_MB = 256;
 export const ROUTER_TIMEOUT_SECONDS = 15;
-/** The table writes an upload makes besides its own counters (reserve and finish the record, the totals item). */
+/** The table writes (of at most 1 KB, each in a transaction) an upload makes besides its own counters (reserve and finish the record, the totals item). */
 export const MEDIA_RECORD_WRITE_UNITS = 3;
 
 export const roundUsd = (usd: number): number => Math.round(usd * 1e8) / 1e8;
@@ -62,9 +64,12 @@ export const SERVER_CALL_RESERVATION_USD = serverCallCost(ROUTER_TIMEOUT_SECONDS
  */
 export const SCHEDULED_RUN_USD = roundUsd(lambdaCost(SERVER_TIMEOUT_SECONDS * 1000, SERVER_MEMORY_MB) + LAMBDA_USD_PER_REQUEST);
 
-/** A data write that DynamoDB bills `billedBytes` for (whole KB, as ../app-data/data.ts `writeCost` counts them). */
+/**
+ * A data write of `billedBytes` (whole KB, as ../app-data/data.ts `writeCost` counts them). The data API writes through
+ * TransactWriteItems, so each KB is 2 write units (try 2).
+ */
 export function dataWriteCost(billedBytes: number): number {
-  return roundUsd(Math.max(1, Math.ceil(billedBytes / 1024)) * DYNAMODB_USD_PER_WRITE_UNIT);
+  return roundUsd(Math.max(1, Math.ceil(billedBytes / 1024)) * TRANSACTION_WRITE_UNITS_PER_KB * DYNAMODB_USD_PER_WRITE_UNIT);
 }
 
 /**
@@ -72,7 +77,7 @@ export function dataWriteCost(billedBytes: number): number {
  * the workshop does not reach) and the record's table writes.
  */
 export function mediaUploadCost(bytes: number): number {
-  return roundUsd(S3_USD_PER_PUT + (Math.max(0, bytes) / GB) * S3_USD_PER_GB_MONTH + MEDIA_RECORD_WRITE_UNITS * DYNAMODB_USD_PER_WRITE_UNIT);
+  return roundUsd(S3_USD_PER_PUT + (Math.max(0, bytes) / GB) * S3_USD_PER_GB_MONTH + MEDIA_RECORD_WRITE_UNITS * TRANSACTION_WRITE_UNITS_PER_KB * DYNAMODB_USD_PER_WRITE_UNIT);
 }
 
 /** Ticket 3.34's hook: an email to `recipients` people through SES. */

@@ -213,6 +213,19 @@ describe("GET /api/facilitator/participants (ticket 3.10)", () => {
       ],
     });
   });
+
+  it("try 2: a figure of 0 (a reservation given back, a made-up name from before the fix) is not listed", async () => {
+    const s = setup();
+    const today = NOW.toISOString().slice(0, 10);
+    s.table.appCosts = [
+      { nickname: "ada", day: today, usd: 0 },
+      { nickname: "eve", day: today, usd: -0.00001 },
+      { nickname: "bob", day: today, usd: 0.002 },
+      { nickname: null, day: today, usd: 0.002 },
+    ];
+    const body = JSON.parse((await s.call(list(FACILITATOR, "green"))).body ?? "{}") as { appCosts: { apps: { nickname: string }[] } };
+    expect(body.appCosts.apps.map((a) => a.nickname)).toEqual(["bob"]);
+  });
 });
 
 describe("who may call the facilitator routes (ticket 3.10)", () => {

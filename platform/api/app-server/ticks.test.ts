@@ -115,6 +115,31 @@ describe("ticket 3.32 criterion 3: a schedule runs at most as often as the cap a
     expect(store.figure("bob", "2026-12-03")).toBe(0);
   });
 
+  it("try 2: WHEN a reservation fails with an error (not a lost race) THEN that run is skipped, the error logged by name only, and the other apps still run", async () => {
+    const registry = new FakeRegistry([
+      { nickname: "ada", schedules: [{ name: "q", every: 15 }] },
+      { nickname: "bob", schedules: [{ name: "q", every: 15 }] },
+    ]);
+    const started: string[] = [];
+    const logs: TickLogEntry[] = [];
+    const gate = {
+      reserve: (nickname: string, usd: number) =>
+        nickname === "ada" ? Promise.reject(Object.assign(new Error("secret detail ada"), { name: "ProvisionedThroughputExceededException" })) : Promise.resolve({ ok: true as const, day: "2026-12-03", usd }),
+      settle: () => Promise.resolve(),
+    };
+    await processTick(JSON.stringify({ tick: "2026-12-03T12:00:00.000Z" }), {
+      registry,
+      invoker: { call: () => Promise.reject(new Error("not used")), start: (name) => (started.push(name), Promise.resolve({ kind: "ok" } as InvokeResult)) },
+      gate,
+      switchedOn: () => Promise.resolve(true),
+      now: () => new Date(Date.UTC(2026, 11, 3, 12, 0, 5)),
+      log: (e) => logs.push(e),
+    });
+    expect(started).toEqual(["ssd-workshop-app-server-bob"]);
+    expect(logs).toEqual([{ event: "app-schedules", outcome: "ran", apps: 2, started: 1, skipped: 1, capped: 0, error: "ProvisionedThroughputExceededException" }]);
+    expect(JSON.stringify(logs)).not.toContain("secret");
+  });
+
   it("WHEN the admin has not switched server code on, or the switch cannot be read (finding F) THEN no schedule runs", async () => {
     for (const on of [false, "fails"] as const) {
       const { tick, started, logs, registry } = setup([{ nickname: "ada", schedules: [{ name: "q", every: 15 }] }], true, on);

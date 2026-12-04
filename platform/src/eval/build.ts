@@ -1225,6 +1225,8 @@ export async function exerciseServer(
   const answers: string[] = [];
   const tokens = new FakeAppTokenStore();
   tokens.tokens.set(hashAppToken(EVAL_TOKEN), { app: NICKNAME, nickname: EVAL_WRITER, kind: EDIT_KIND });
+  // The app has server code: its registry item (3.33 try 2: the router answers 404 for a name without one). No key matches this hash.
+  tokens.serverKeys.set(NICKNAME.toLowerCase(), "0".repeat(64));
   const { context, page } = await evalPage(browser);
   await routeApp(page, files, EVAL_TOKEN);
   // Registered after routeApp's, so it runs first for the server paths.

@@ -14,6 +14,8 @@
  * reserved on the app's and all apps' figures for the UTC day; when a cap is reached the answer is 429 "limit reached
  * for today" and nothing runs (nothing is added either). After the call the reservation is settled to the router's and
  * the function's measured time (`serverCallCost`), or given back when Lambda says nothing ran (no function, throttled).
+ * Try 2: before the reservation, a name without server code (no registry item `APPSERVERS` / `<nick>` with its server
+ * key hash) is answered 404 without touching any figure.
  *
  * Ticket 3.32 try 2: the answer's type comes from an allow-list (ANSWER_TYPES; anything else is sent as
  * `application/octet-stream`, which a browser never runs or shows as a page), and every answer of the router, errors
@@ -201,6 +203,9 @@ export async function handleServerRequest(event: ServerEvent, deps: ServerDeps):
     if (body === null) return done(answer(415, SERVER_TEXTS.notText), "not-text");
     // Ticket 3.32 try 2: nothing runs until the admin switches server code on (cost before 3.33's cap).
     if (!(await deps.switchedOn())) return done(answer(503, SERVER_TEXTS.off), "off");
+    // Try 2: only an app with server code (its registry item, the one the write check reads for the server key) gets a
+    // reservation, so a caller cannot make figures under made-up names or load the all-apps figure with them.
+    if ((await deps.tokens.getServerKeyHash(nickname.toLowerCase())) === undefined) return done(answer(404, SERVER_TEXTS.noServer), "no-server");
     const editor = readBearerToken(event) === undefined ? false : (await checkAppWrite(event, nickname, deps.tokens)).ok;
     const headers: Record<string, string> = {};
     for (const name of ["content-type", "accept"]) {

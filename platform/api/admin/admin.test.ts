@@ -36,7 +36,7 @@ function setup() {
   return { table, settings, logs, deps };
 }
 
-const VALID = { aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, appDailyCapUsd: 2, allAppsDailyCapUsd: 20 };
+const VALID = { aiBudgetUsd: 7.5, changeRequestsPerPerson: 3, buildsAtOnce: 10, appDailyCapUsd: 2, allAppsDailyCapUsd: 12 };
 const cookie = (role: Role): string[] => [`${SESSION_COOKIE}=${TOKENS[role]}`];
 const get = (role?: Role): HttpRequest => ({ routeKey: SETTINGS_GET_ROUTE, ...(role ? { cookies: cookie(role) } : {}) });
 const put = (body: unknown, role?: Role, contentType = "application/json"): HttpRequest => ({
@@ -144,6 +144,9 @@ describe("admin settings routes (ticket 3.2)", () => {
       expect((json(res.body) as { message: string }).message).toBe(BAD_SETTINGS_MESSAGE);
     }
     expect(json((await handleAdminRequest(put({ ...VALID, buildsAtOnce: 31 }, "admin"), deps)).body)).toEqual({ message: BAD_SETTINGS_MESSAGE, invalid: ["buildsAtOnce"] });
+    // Try 2: the workshop's running-cost cap goes up to $15 a day (raising the ceiling is Franck's call).
+    expect(json((await handleAdminRequest(put({ ...VALID, allAppsDailyCapUsd: 15.01 }, "admin"), deps)).body)).toEqual({ message: BAD_SETTINGS_MESSAGE, invalid: ["allAppsDailyCapUsd"] });
+    expect(json((await handleAdminRequest(put({ ...VALID, appDailyCapUsd: 5.01 }, "admin"), deps)).body)).toEqual({ message: BAD_SETTINGS_MESSAGE, invalid: ["appDailyCapUsd"] });
     for (const body of ["not json", "[1]"]) {
       const res = await handleAdminRequest({ ...put(VALID, "admin"), body }, deps);
       expect(res.statusCode, body).toBe(400);
@@ -151,7 +154,7 @@ describe("admin settings routes (ticket 3.2)", () => {
     }
     expect(settings.writes).toBe(0);
     expect(BAD_SETTINGS_MESSAGE).toBe(
-      "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20, 0 for no limit), buildsAtOnce (1 to 30), appDailyCapUsd (0 to 5 dollars) and allAppsDailyCapUsd (0 to 50 dollars), as numbers.",
+      "Send aiBudgetUsd (0 to 50 dollars), changeRequestsPerPerson (0 to 20, 0 for no limit), buildsAtOnce (1 to 30), appDailyCapUsd (0 to 5 dollars) and allAppsDailyCapUsd (0 to 15 dollars), as numbers.",
     );
   });
 

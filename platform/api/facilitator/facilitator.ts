@@ -142,12 +142,13 @@ export interface AppCostsToday {
 
 const micro = (usd: number): number => Math.round(usd * 1e6) / 1e6;
 
-/** Ticket 3.33: today's figures (UTC) from the roster, with the caps; items of other days are left out. */
+/** Ticket 3.33: today's figures (UTC) from the roster, with the caps; items of other days and figures of 0 or less are left out. */
 export function appCostsToday(roster: Pick<Roster, "appCosts">, settings: Pick<WorkshopSettings, "appDailyCapUsd" | "allAppsDailyCapUsd">, now: Date): AppCostsToday {
   const day = now.toISOString().slice(0, 10);
   const today = roster.appCosts.filter((c) => c.day === day);
   const apps = today
-    .filter((c): c is { nickname: string; day: string; usd: number } => c.nickname !== null)
+    // Only apps that spent something (try 2): a figure given back to 0 is not shown.
+    .filter((c): c is { nickname: string; day: string; usd: number } => c.nickname !== null && c.usd > 0)
     .map((c) => ({ nickname: c.nickname, costUsd: micro(c.usd), atCap: c.usd >= settings.appDailyCapUsd }))
     .sort((a, b) => b.costUsd - a.costUsd || (a.nickname < b.nickname ? -1 : a.nickname > b.nickname ? 1 : 0));
   return {

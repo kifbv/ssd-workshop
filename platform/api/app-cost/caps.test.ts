@@ -82,6 +82,8 @@ function setup() {
     app.live.add(nickname);
     ai.live.add(nickname);
     for (const tokens of [app.tokens, ai.tokens]) tokens.tokens.set(hashAppToken(tokenFor(nickname)), { app: nickname, nickname, kind: EDIT_KIND });
+    // The app has server code (its registry item; try 2: the router answers 404 without one).
+    app.tokens.serverKeys.set(nickname.toLowerCase(), "0".repeat(64));
   }
 
   const server = (nickname: string): Promise<HttpResponse> => {

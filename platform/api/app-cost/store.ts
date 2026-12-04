@@ -22,7 +22,7 @@ import {
 } from "@aws-sdk/client-dynamodb";
 import { appCostKey, appCostTotalKey, type ItemKey } from "../keys.js";
 import { readSettings } from "../workshop/store.js";
-import { capsOf, roundUsd, type AppCostCaps, type AppCostStore, type CapRefusal } from "./meter.js";
+import { capsOf, pauseBeforeCostRetry, roundUsd, type AppCostCaps, type AppCostStore, type CapRefusal } from "./meter.js";
 
 /** The listed kind on the by-type index (FACILITATOR_INDEX_TYPES in infra/lib/config.ts). */
 export const APP_COST_LIST_TYPE = "app-cost";
@@ -66,6 +66,25 @@ export function costUpdate(tableName: string, key: ItemKey, day: string, usd: nu
   };
 }
 
+/**
+ * A plain UpdateItem on an item that a transaction is writing at that moment fails with TransactionConflictException,
+ * which the SDK does not retry (try 2). The update was not applied, so another try cannot count twice: up to
+ * ADD_ATTEMPTS tries in all, with a random 20 to 80 ms pause between them.
+ */
+export const ADD_ATTEMPTS = 5;
+
+/** Calls `send` again after each TransactionConflictException, at most ADD_ATTEMPTS times in all; any other error is thrown at once. */
+export async function sendRetryingConflicts<T>(send: () => Promise<T>, pause: () => Promise<void>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await send();
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== "TransactionConflictException" || attempt >= ADD_ATTEMPTS) throw error;
+      await pause();
+    }
+  }
+}
+
 /** The cancellation reasons' codes of a cancelled transaction, or undefined for any other error. */
 export function cancellationCodes(error: unknown): (string | undefined)[] | undefined {
   if (!(error instanceof Error) || error.name !== "TransactionCanceledException") return undefined;
@@ -77,6 +96,8 @@ export class DynamoAppCostStore implements AppCostStore {
     private readonly client: AppCostSender,
     private readonly tableName: string,
     private readonly now: () => Date = () => new Date(),
+    /** Waits before another try of an add after a TransactionConflict (tests pass no wait). */
+    private readonly pause: () => Promise<void> = () => pauseBeforeCostRetry(),
   ) {}
 
   async caps(): Promise<AppCostCaps> {
@@ -110,9 +131,12 @@ export class DynamoAppCostStore implements AppCostStore {
     const cost = roundUsd(usd);
     if (cost === 0) return;
     const nowIso = this.now().toISOString();
-    // Each item on its own (never a transaction across apps' items, which would cancel each other's).
+    // Each item on its own (never a transaction across apps' items, which would cancel each other's), tried again while a
+    // reservation's transaction holds it (TransactionConflict): a dropped add would undercount, a dropped settlement overcount.
     const results = await Promise.allSettled(
-      [appCostKey(nickname, day), appCostTotalKey(day)].map((key) => this.client.send(new UpdateItemCommand(costUpdate(this.tableName, key, day, cost, nowIso)))),
+      [appCostKey(nickname, day), appCostTotalKey(day)].map((key) =>
+        sendRetryingConflicts(() => this.client.send(new UpdateItemCommand(costUpdate(this.tableName, key, day, cost, nowIso))), this.pause),
+      ),
     );
     const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed !== undefined) throw failed.reason;

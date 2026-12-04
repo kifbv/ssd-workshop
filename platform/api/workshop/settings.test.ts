@@ -56,7 +56,11 @@ describe("workshop settings (ticket 3.2)", () => {
     expect(settingsFromItem({ appServersEnabled: { BOOL: true } }).appServersEnabled).toBe(true);
     expect(settingsFromItem({ appServersEnabled: { S: "true" } }).appServersEnabled).toBe(false);
     // Ticket 3.33: the running-cost caps read as stored when in range, else $1 and $15.
-    expect(settingsFromItem({ appDailyCapUsd: { N: "2.5" }, allAppsDailyCapUsd: { N: "30" } })).toMatchObject({ appDailyCapUsd: 2.5, allAppsDailyCapUsd: 30 });
+    expect(settingsFromItem({ appDailyCapUsd: { N: "2.5" }, allAppsDailyCapUsd: { N: "12" } })).toMatchObject({ appDailyCapUsd: 2.5, allAppsDailyCapUsd: 12 });
+    // Try 2: the all-apps cap is at most $15; a larger stored value reads as $15.
+    expect(settingsFromItem({ allAppsDailyCapUsd: { N: "30" } })).toMatchObject({ allAppsDailyCapUsd: 15 });
+    expect(CAP_RANGES.allAppsDailyCapUsd).toEqual({ min: 0, max: 15, whole: false });
+    expect(CAP_RANGES.appDailyCapUsd).toEqual({ min: 0, max: 5, whole: false });
     expect(settingsFromItem({ appDailyCapUsd: { N: "6" }, allAppsDailyCapUsd: { S: "30" } })).toMatchObject({ appDailyCapUsd: 1, allAppsDailyCapUsd: 15 });
     expect(settingsFromItem({ aiBudgetUsd: { N: "51" }, changeRequestsPerPerson: { N: "2.5" }, buildsAtOnce: { N: "0" }, stopped: { S: "true" } })).toEqual(DEFAULT_SETTINGS);
     expect(settingsFromItem({ aiBudgetUsd: { S: "7" }, buildsAtOnce: { N: "x" } })).toEqual(DEFAULT_SETTINGS);
@@ -73,9 +77,9 @@ describe("workshop settings (ticket 3.2)", () => {
       ok: true,
       caps: { aiBudgetUsd: 0, changeRequestsPerPerson: 0, buildsAtOnce: 1, appDailyCapUsd: 0, allAppsDailyCapUsd: 0 },
     });
-    expect(parseCaps({ aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30, appDailyCapUsd: 5, allAppsDailyCapUsd: 50, stopped: true, extra: "x" })).toEqual({
+    expect(parseCaps({ aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30, appDailyCapUsd: 5, allAppsDailyCapUsd: 15, stopped: true, extra: "x" })).toEqual({
       ok: true,
-      caps: { aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30, appDailyCapUsd: 5, allAppsDailyCapUsd: 50 },
+      caps: { aiBudgetUsd: 50, changeRequestsPerPerson: 20, buildsAtOnce: 30, appDailyCapUsd: 5, allAppsDailyCapUsd: 15 },
     });
     expect(parseCaps({ ...VALID, aiBudgetUsd: 7.456 })).toEqual({ ok: true, caps: { ...VALID, aiBudgetUsd: 7.46 } });
   });
@@ -96,7 +100,8 @@ describe("workshop settings (ticket 3.2)", () => {
       // Ticket 3.33: the running-cost caps, $0 to $5 per app and $0 to $50 for all apps.
       [{ ...VALID, appDailyCapUsd: 5.01 }, ["appDailyCapUsd"]],
       [{ ...VALID, appDailyCapUsd: -1 }, ["appDailyCapUsd"]],
-      [{ ...VALID, allAppsDailyCapUsd: 50.01 }, ["allAppsDailyCapUsd"]],
+      [{ ...VALID, allAppsDailyCapUsd: 15.01 }, ["allAppsDailyCapUsd"]],
+      [{ ...VALID, allAppsDailyCapUsd: 50 }, ["allAppsDailyCapUsd"]],
       [{ ...VALID, allAppsDailyCapUsd: "15" }, ["allAppsDailyCapUsd"]],
       [{}, ["aiBudgetUsd", "changeRequestsPerPerson", "buildsAtOnce", "appDailyCapUsd", "allAppsDailyCapUsd"]],
     ];

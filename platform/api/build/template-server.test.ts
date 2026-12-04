@@ -47,6 +47,8 @@ const readBody = (request: IncomingMessage): Promise<string> =>
 beforeAll(async () => {
   const tokens = new FakeAppTokenStore();
   tokens.tokens.set(hashAppToken(TOKEN), { app: NICKNAME, nickname: NICKNAME, kind: EDIT_KIND });
+  // The app has server code: its registry item (3.33 try 2: the router answers 404 for a name without one). No key matches this hash.
+  tokens.serverKeys.set(NICKNAME.toLowerCase(), "0".repeat(64));
   server = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://localhost");

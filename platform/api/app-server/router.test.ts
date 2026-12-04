@@ -18,6 +18,8 @@ function setup(result: InvokeResult = { kind: "ok", payload: JSON.stringify({ st
   };
   const tokens = new FakeAppTokenStore();
   tokens.tokens.set(hashAppToken(EDIT_SECRET), { app: "ada-42", nickname: "Ada-42", kind: EDIT_KIND });
+  // Try 2: the apps that have server code (their registry items' key hashes).
+  for (const app of ["ada-42", "bob-99"]) tokens.serverKeys.set(app, "0".repeat(64));
   const logs: ServerLogEntry[] = [];
   let on = true;
   // Ticket 3.33: the real gate on an in-memory copy of the figures (the clock stands still at 1970-01-01).
@@ -114,6 +116,20 @@ describe("the app server router (ticket 3.32): /api/apps/<nick>/server/", () => 
     await refused.send(event("GET", "x"));
     await refused.send(event("PATCH", "x"));
     expect(refused.costs.apps.size + refused.costs.totals.size).toBe(0);
+  });
+
+  it("try 2: WHEN a name has no server code (no registry item) THEN the page gets 404 and no figure is written or reserved", async () => {
+    const { send, calls, costs, logs } = setup();
+    for (const nickname of ["nobody-1", "Stranger", "zzz"]) {
+      const answer = await send({ ...event("GET", "x"), pathParameters: { nickname } });
+      expect(answer.statusCode).toBe(404);
+      expect(JSON.parse(answer.body ?? "{}")).toEqual({ message: SERVER_TEXTS.noServer });
+      expect(answer.headers?.["access-control-allow-origin"]).toBe("*");
+    }
+    expect(calls).toEqual([]);
+    expect(costs.apps.size + costs.totals.size).toBe(0);
+    expect(logs.map((l) => l.outcome)).toEqual(["no-server", "no-server", "no-server"]);
+    expect(logs.every((l) => l.costUsd === undefined)).toBe(true);
   });
 
   it.each([

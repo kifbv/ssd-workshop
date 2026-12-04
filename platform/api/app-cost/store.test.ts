@@ -5,7 +5,7 @@ import { GetItemCommand, TransactWriteItemsCommand, UpdateItemCommand, type Tran
 import { describe, expect, it } from "vitest";
 import { APP_COST_LEADING_KEYS, APP_COST_WRITE_ATTRIBUTES, FACILITATOR_INDEX_TYPES, SETTINGS_READ_ATTRIBUTES } from "../../../infra/lib/config.js";
 import { appCostKey, appCostTotalKey } from "../keys.js";
-import { APP_COST_LIST_TYPE, costExpiresAt, DynamoAppCostStore, type AppCostSender } from "./store.js";
+import { ADD_ATTEMPTS, APP_COST_LIST_TYPE, costExpiresAt, DynamoAppCostStore, type AppCostSender } from "./store.js";
 
 type Sent = { input: unknown };
 const named = (name: string, extra: Record<string, unknown> = {}): Error => Object.assign(new Error(name), { name, ...extra });
@@ -119,6 +119,47 @@ describe("ticket 3.33: the running-cost figures in the table", () => {
     const none = stub([]);
     await new DynamoAppCostStore(none.client, TABLE).add("ada", DAY, 0);
     expect(none.sent).toEqual([]);
+  });
+
+  it("try 2: tries an add again after a TransactionConflict (a reservation on the hot item), once or twice, pausing between, then gives up", async () => {
+    // Answers per item: a lost race throws TransactionConflictException on a plain UpdateItem, which the SDK does not retry.
+    const keyed = (failures: Record<string, number>) => {
+      const sent: string[] = [];
+      const client = {
+        send: async (command: { input: Part }) => {
+          const pk = command.input.Key?.["pk"]?.S ?? "";
+          sent.push(pk);
+          if ((failures[pk] ?? 0) > 0) {
+            failures[pk] = (failures[pk] ?? 0) - 1;
+            throw named("TransactionConflictException");
+          }
+          return { $metadata: {} };
+        },
+      } as unknown as AppCostSender;
+      return { client, sent };
+    };
+    let pauses = 0;
+    const pause = async (): Promise<void> => {
+      pauses += 1;
+    };
+    const once = keyed({ APPCOST_TOTAL: 1 });
+    await new DynamoAppCostStore(once.client, TABLE, () => NOW, pause).add("ada", DAY, 0.01);
+    expect(once.sent.filter((pk) => pk === "APPCOST_TOTAL")).toHaveLength(2);
+    expect(once.sent.filter((pk) => pk === "APPCOST#ada")).toHaveLength(1);
+    expect(pauses).toBe(1);
+    pauses = 0;
+    const twice = keyed({ APPCOST_TOTAL: 2, "APPCOST#ada": 2 });
+    await new DynamoAppCostStore(twice.client, TABLE, () => NOW, pause).add("ada", DAY, 0.01);
+    expect(twice.sent.filter((pk) => pk === "APPCOST_TOTAL")).toHaveLength(3);
+    expect(twice.sent.filter((pk) => pk === "APPCOST#ada")).toHaveLength(3);
+    expect(pauses).toBe(4);
+    const always = keyed({ APPCOST_TOTAL: 99 });
+    await expect(new DynamoAppCostStore(always.client, TABLE, () => NOW, pause).add("ada", DAY, 0.01)).rejects.toThrow("TransactionConflictException");
+    expect(always.sent.filter((pk) => pk === "APPCOST_TOTAL")).toHaveLength(ADD_ATTEMPTS);
+    // Any other error is not tried again.
+    const other = stub([{}, named("InternalServerError")]);
+    await expect(new DynamoAppCostStore(other.client, TABLE, () => NOW, pause).add("ada", DAY, 0.01)).rejects.toThrow("InternalServerError");
+    expect(other.sent).toHaveLength(2);
   });
 
   it("reads the caps from the settings (projected to SETTINGS_READ_ATTRIBUTES), $1 and $15 when absent", async () => {

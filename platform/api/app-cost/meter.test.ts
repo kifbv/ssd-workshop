@@ -15,6 +15,7 @@ import {
   SCHEDULED_RUN_USD,
   SERVER_CALL_RESERVATION_USD,
   serverCallCost,
+  TRANSACTION_WRITE_UNITS_PER_KB,
   utcDay,
 } from "./meter.js";
 
@@ -29,18 +30,25 @@ describe("ticket 3.33: what each running cost adds", () => {
     expect(SERVER_CALL_RESERVATION_USD).toBe(0.00008373);
     expect(serverCallCost(0, 0)).toBe(0.0000004);
     expect(serverCallCost(-5, -5)).toBe(0.0000004);
-    // A whole day of the function busy at its 2 calls at once: about $0.58, under the $1 cap.
-    expect(serverCallCost(0, 2 * 86_400_000)).toBeLessThan(0.6);
+    // Try 2: a whole day of the function busy at its 2 calls at once, the router waiting on each: about $1.15, above the
+    // $1 cap, which stops it (the reservation refuses once the figure reaches $1).
+    const wholeDay = serverCallCost(2 * 86_400_000, 2 * 86_400_000);
+    expect(wholeDay).toBeGreaterThan(1.1);
+    expect(wholeDay).toBeLessThan(1.2);
     // 288 scheduled runs a day (3 schedules every 15 minutes): about $0.01.
     expect(288 * SCHEDULED_RUN_USD).toBeLessThan(0.01);
   });
 
   it("estimates data writes at DynamoDB's write units, uploads at one PUT, a month of storage and the record's writes, and emails at SES's price", () => {
-    expect(dataWriteCost(2048)).toBe(0.00000153);
-    expect(dataWriteCost(0)).toBe(0.00000076);
-    // The data API's 50 MB a day: about $0.04.
-    expect(dataWriteCost(50 * 1024 * 1024)).toBeLessThan(0.05);
-    expect(mediaUploadCost(4 * 1024 * 1024)).toBe(0.00010339);
+    // Try 2: the data and media APIs write through TransactWriteItems, which DynamoDB bills 2 write units per KB.
+    expect(TRANSACTION_WRITE_UNITS_PER_KB).toBe(2);
+    expect(dataWriteCost(2048)).toBe(0.00000305);
+    expect(dataWriteCost(0)).toBe(0.00000153);
+    // The data API's 50 MB a day: about $0.08.
+    expect(dataWriteCost(50 * 1024 * 1024)).toBeGreaterThan(0.07);
+    expect(dataWriteCost(50 * 1024 * 1024)).toBeLessThan(0.08);
+    // One PUT, 4 MB for a month, 3 transactional record writes (6 units).
+    expect(mediaUploadCost(4 * 1024 * 1024)).toBe(0.00010568);
     expect(emailCost(10)).toBe(0.001);
     expect(emailCost(0)).toBe(0.0001);
   });
@@ -80,6 +88,24 @@ describe("ticket 3.33: the gate", () => {
     expect(racing.pauses()).toBe(RESERVE_ATTEMPTS - 1);
     racing.store.conflicts = RESERVE_ATTEMPTS;
     expect(await racing.gate.reserve("ada", 0.01)).toEqual({ ok: false, reason: "busy" });
+  });
+
+  it("try 2: a burst of parallel reservations passes each cap by at most one reservation", async () => {
+    // The app's cap: 50 parallel reservations of $0.03 against $1 (34 would reach it).
+    const app = setup();
+    const results = await Promise.all(Array.from({ length: 50 }, () => app.gate.reserve("ada", 0.03)));
+    const passed = results.filter((r) => r.ok).length;
+    expect(passed).toBe(34);
+    expect(app.store.figure("ada", "2026-12-04")).toBeGreaterThanOrEqual(1);
+    expect(app.store.figure("ada", "2026-12-04")).toBeLessThan(1 + 0.03 + 1e-9);
+    expect(results.filter((r) => !r.ok).every((r) => !r.ok && r.reason === "app-limit")).toBe(true);
+    // The workshop's cap: 30 apps in parallel, $0.4 each, against $5.
+    const all = setup();
+    all.store.caps_ = { appUsd: 1, allAppsUsd: 5 };
+    const many = await Promise.all(Array.from({ length: 30 }, (_, i) => all.gate.reserve(`app-${i}`, 0.4)));
+    expect(many.filter((r) => r.ok)).toHaveLength(13);
+    expect(all.store.totals.get("2026-12-04")).toBeLessThan(5 + 0.4 + 1e-9);
+    expect(many.filter((r) => !r.ok).every((r) => !r.ok && r.reason === "workshop-limit")).toBe(true);
   });
 
   it("settles to the cost on the reservation's day (even after midnight); a failed settlement leaves the reservation and is reported by name", async () => {

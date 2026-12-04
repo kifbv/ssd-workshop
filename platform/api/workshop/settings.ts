@@ -74,9 +74,10 @@ export const CAP_RANGES = {
   aiBudgetUsd: { min: 0, max: 50, whole: false },
   changeRequestsPerPerson: { min: 0, max: 20, whole: true },
   buildsAtOnce: { min: 1, max: 30, whole: true },
-  // Ticket 3.33 (please veto): up to $5 per app and $50 for all apps a day; 0 pauses every app's running costs.
+  // Ticket 3.33 (please veto): up to $5 per app and $15 for all apps a day (try 2: $15 is the figure Franck approved;
+  // raising that ceiling is his call, CLAUDE.md stop rule 3); 0 pauses every app's running costs.
   appDailyCapUsd: { min: 0, max: 5, whole: false },
-  allAppsDailyCapUsd: { min: 0, max: 50, whole: false },
+  allAppsDailyCapUsd: { min: 0, max: 15, whole: false },
 } as const satisfies Record<keyof WorkshopCaps, { min: number; max: number; whole: boolean }>;
 
 export const CAP_NAMES = Object.keys(CAP_RANGES) as (keyof WorkshopCaps)[];

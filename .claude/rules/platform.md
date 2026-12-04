@@ -467,6 +467,10 @@ paths:
   (`APPCOST#<nick>` / `DAY#<day>`, plus `APPCOST_TOTAL`), so a new day needs no reset. Paid work that can be refused
   reserves its worst case on both items in ONE transaction (each `attribute_not_exists(#costUsd) OR #costUsd < :cap`),
   then settles with plain `ADD`s on the reservation's day; work that must never be refused (data writes, uploads) adds
-  with plain `ADD`s, never a transaction (the total is a hot item: transactions on it cancel each other with
-  `TransactionConflict`, so retry a few times, then answer "busy"). An index's projection cannot change in place: a new
-  listed kind reuses names the index already projects (`costUsd` in dollars), or it needs a new index.
+  with plain `ADD`s, never a transaction. The total is a hot item: reservations on it cancel each other with
+  `TransactionConflict` (retry a few times, then answer "busy"), AND a plain `UpdateItem` on it fails with
+  `TransactionConflictException` while a reservation's transaction holds it, which the SDK does not retry: retry every
+  plain `ADD` on such an item too (`sendRetryingConflicts`, 20 to 80 ms pauses; an unapplied update cannot count twice),
+  or adds are dropped and settlements keep whole reservations (3.33 try 2). Reserve only for a subject that exists (the
+  router reads the app's registry item first), or callers create figures under made-up names. An index's projection
+  cannot change in place: a new listed kind reuses names the index already projects (`costUsd` in dollars), or it needs a new index.

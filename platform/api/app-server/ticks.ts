@@ -15,7 +15,7 @@
  */
 import { errorName } from "../sign-in/code-request.js";
 import { dueSchedules, SCHEDULE_TICK_MINUTES, slotOf, type Schedule } from "./limits.js";
-import { SCHEDULED_RUN_USD, type RunGate } from "../app-cost/meter.js";
+import { SCHEDULED_RUN_USD, type Reservation, type RunGate } from "../app-cost/meter.js";
 import { scheduledRequest, type AppServerInvoker } from "./router.js";
 import { appServerName } from "./limits.js";
 
@@ -89,6 +89,8 @@ export async function processTick(body: string | undefined, deps: TickDeps): Pro
   let started = 0;
   let skipped = 0;
   let capped = 0;
+  /** Try 2: the name of the first error a reservation threw (the run is skipped, the others go on). */
+  let reserveError: string | undefined;
   try {
     const apps = await deps.registry.withSchedules();
     for (const app of apps) {
@@ -100,7 +102,15 @@ export async function processTick(body: string | undefined, deps: TickDeps): Pro
       }
       for (const schedule of due) {
         // Ticket 3.33: each run's worst case is counted before it starts; at a cap nothing starts and nothing is added.
-        const reserved = await deps.gate.reserve(app.nickname, SCHEDULED_RUN_USD);
+        let reserved: Reservation;
+        try {
+          reserved = await deps.gate.reserve(app.nickname, SCHEDULED_RUN_USD);
+        } catch (error) {
+          // Try 2: a failed reservation (a table error, not a lost race) skips this run only; nothing was counted or started.
+          skipped += 1;
+          reserveError ??= errorName(error);
+          continue;
+        }
         if (!reserved.ok) {
           capped += 1;
           continue;
@@ -114,7 +124,7 @@ export async function processTick(body: string | undefined, deps: TickDeps): Pro
         }
       }
     }
-    deps.log({ event: "app-schedules", outcome: "ran", apps: apps.length, started, skipped, capped });
+    deps.log({ event: "app-schedules", outcome: "ran", apps: apps.length, started, skipped, capped, ...(reserveError === undefined ? {} : { error: reserveError }) });
   } catch (error) {
     // Nothing to retry: the next tick comes within 15 minutes, and a slot already claimed never runs twice.
     deps.log({ event: "app-schedules", outcome: "error", started, skipped, capped, error: errorName(error) });
