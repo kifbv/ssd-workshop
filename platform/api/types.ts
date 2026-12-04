@@ -171,10 +171,12 @@ export type MessageAuthor = "participant" | "assistant";
  * Where a participant message is (ticket 1.7): `pending` until the AI worker is done, then `done`
  * (answered), `declined` (off the workshop's path, or rejected by a facilitator), `flagged`
  * (waiting for a facilitator) or `failed` (the AI call failed; the participant can send again).
+ * Ticket 3.39: the guardrail is gone, so only messages stored before it are `flagged`, and only a facilitator's
+ * rejection of one ends `declined`; both statuses stay readable so the history shows them as before.
  */
 export type MessageStatus = "pending" | "done" | "declined" | "flagged" | "failed";
 
-/** The guardrail check's verdict on a participant message (ticket 1.7). */
+/** The guardrail check's verdict on a participant message (ticket 1.7; only on messages stored before ticket 3.39). */
 export type GuardrailVerdict = "on-path" | "decline" | "flag";
 
 /** Tokens and US dollars of one or more AI calls. */
@@ -187,8 +189,8 @@ export interface TokenUsage {
 
 /**
  * A message the participant sent (ticket 1.7), at `MSG#<message id>`. The id and the participant
- * id are read from the keys (not stored twice). The guardrail call's tokens and cost are kept here;
- * the answer call's are on the reply.
+ * id are read from the keys (not stored twice). The answer call's tokens and cost are on the reply; messages stored
+ * before ticket 3.39 also keep the guardrail call's here (the fields below, read only as old data).
  */
 export interface ParticipantMessageItem extends Keyed {
   type: "message";
@@ -202,15 +204,15 @@ export interface ParticipantMessageItem extends Keyed {
   /** Epoch seconds when it (last) became pending: a pending message older than 20 minutes counts as failed. */
   pendingSince: number;
   /**
-   * Set by a facilitator's approval of a flagged message: the SHA-256 (hex) of the approved text. The
-   * worker answers without a new check only while the text still has this hash. No Lambda role may
-   * write it (only the flags command, with the owner's credentials).
+   * Set by a facilitator's approval of a flagged message: the SHA-256 (hex) of the approved text (until ticket 3.39 the
+   * worker answered without a new check only while the text still had this hash; since then nothing checks a message).
+   * No Lambda role may write it (only the flags command, with the owner's credentials).
    */
   approvedTextHash?: string;
   verdict?: GuardrailVerdict;
-  /** The guardrail's short reason (for facilitators; never logged). */
+  /** The guardrail's short reason, on messages stored before ticket 3.39 (for facilitators; never logged). */
   verdictReason?: string;
-  /** The guardrail's in-scope suggestion, used in a decline. */
+  /** The guardrail's in-scope suggestion, on messages stored before ticket 3.39, used in a rejection. */
   suggestion?: string;
   guardrailInputTokens?: number;
   guardrailOutputTokens?: number;

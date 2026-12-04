@@ -47,9 +47,6 @@ import {
 
 export interface FakeMessage extends StoredMessage {
   createdAt: string;
-  verdict?: string;
-  verdictReason?: string;
-  guardrailUsage?: TokenUsage;
 }
 
 export interface FakeReply {
@@ -254,66 +251,71 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
     const message = this.messages.get(participantId)?.get(messageId);
     const conversation = this.conversations.get(participantId);
     if (message === undefined || message.status !== from || conversation?.pendingId !== messageId) return false;
-    if (outcome.kind !== "flagged" && this.repliesOf(participantId).has(messageId)) return false;
+    if (this.repliesOf(participantId).has(messageId)) return false;
     const spec = outcome.kind === "done" ? outcome.spec : undefined;
     const specs = this.specs.get(participantId) ?? [];
     if (spec !== undefined && specs.some((v) => v.version === spec.version)) return false;
 
     const status: MessageStatus = finishStatus(outcome.kind);
-    const guardrail = outcome.guardrail;
-    this.messagesOf(participantId).set(messageId, {
-      ...message,
-      status,
-      ...(guardrail === undefined
+    this.messagesOf(participantId).set(messageId, { ...message, status });
+    const answer = outcome.kind === "done" ? outcome.answer : undefined;
+    this.repliesOf(participantId).set(messageId, {
+      text: outcome.reply,
+      ...(outcome.kind === "done" && outcome.offersSpec === true ? { offersSpec: true } : {}),
+      ...(spec === undefined ? {} : { specVersion: spec.version }),
+      kind:
+        outcome.kind === "done"
+          ? "answer"
+          : outcome.kind === "declined"
+            ? "decline"
+            : outcome.kind === "over-budget"
+              ? "budget"
+              : outcome.kind === "over-limit"
+                ? "limit"
+                : "failure",
+      createdAt: nowIso,
+      ...(answer === undefined
         ? {}
-        : { verdict: guardrail.verdict, verdictReason: guardrail.reason, suggestion: guardrail.suggestion, guardrailUsage: guardrail.usage }),
+        : {
+            prompt: answer.prompt,
+            modelId: answer.modelId,
+            promptVersion: answer.promptVersion,
+            historyCount: answer.historyCount,
+            usage: answer.usage,
+          }),
     });
-    if (outcome.kind === "flagged") {
-      this.conversations.set(participantId, { ...conversation, state: "waiting" });
-    } else {
-      const answer = outcome.kind === "done" ? outcome.answer : undefined;
-      this.repliesOf(participantId).set(messageId, {
-        text: outcome.reply,
-        ...(outcome.kind === "done" && outcome.offersSpec === true ? { offersSpec: true } : {}),
-        ...(spec === undefined ? {} : { specVersion: spec.version }),
-        kind:
-          outcome.kind === "done"
-            ? "answer"
-            : outcome.kind === "declined"
-              ? "decline"
-              : outcome.kind === "over-budget"
-                ? "budget"
-                : outcome.kind === "over-limit"
-                  ? "limit"
-                  : "failure",
-        createdAt: nowIso,
-        ...(answer === undefined
-          ? {}
-          : {
-              prompt: answer.prompt,
-              modelId: answer.modelId,
-              promptVersion: answer.promptVersion,
-              historyCount: answer.historyCount,
-              usage: answer.usage,
-            }),
-      });
-      this.conversations.set(participantId, {
-        ...withoutInFlight(conversation),
-        state: "open",
-        ...(spec === undefined ? {} : { latestSpecVersion: spec.version }),
-        ...(spec?.whatChanges === undefined ? {} : { proposedSpecVersion: spec.version }),
-      });
-      if (spec !== undefined) {
-        this.specs.set(participantId, [
-          ...specs,
-          { version: spec.version, text: spec.text, messageId, createdAt: nowIso, ...(spec.whatChanges === undefined ? {} : { whatChanges: [...spec.whatChanges] }) },
-        ]);
-      }
+    this.conversations.set(participantId, {
+      ...withoutInFlight(conversation),
+      state: "open",
+      ...(spec === undefined ? {} : { latestSpecVersion: spec.version }),
+      ...(spec?.whatChanges === undefined ? {} : { proposedSpecVersion: spec.version }),
+    });
+    if (spec !== undefined) {
+      this.specs.set(participantId, [
+        ...specs,
+        { version: spec.version, text: spec.text, messageId, createdAt: nowIso, ...(spec.whatChanges === undefined ? {} : { whatChanges: [...spec.whatChanges] }) },
+      ]);
     }
-    for (const u of [guardrail?.usage, outcome.kind === "done" ? outcome.answer.usage : undefined]) {
-      if (u !== undefined) this.add(participantId, u);
-    }
+    if (answer !== undefined) this.add(participantId, answer.usage);
     return true;
+  }
+
+  /**
+   * Ticket 3.39: a message the guardrail flagged before that ticket, as it was stored then (status `flagged`, the old
+   * check's reason and suggestion on it, the conversation `waiting`): old data the facilitator and flags paths still read.
+   */
+  seedFlagged(participantId: string, messageId: string, old: { reason: string; suggestion: string }): void {
+    const message = this.messages.get(participantId)?.get(messageId);
+    const conversation = this.conversations.get(participantId);
+    if (message?.status !== "pending" || conversation?.pendingId !== messageId) throw new Error("seedFlagged needs the message in flight");
+    this.messagesOf(participantId).set(messageId, { ...message, status: "flagged", verdictReason: old.reason, suggestion: old.suggestion });
+    this.conversations.set(participantId, { ...conversation, state: "waiting" });
+  }
+
+  /** Ticket 3.39: a message declined before that ticket (as a facilitator's rejection of a flag stores it): old data. */
+  async seedDeclined(participantId: string, messageId: string, reply: string, nowIso: string): Promise<void> {
+    this.seedFlagged(participantId, messageId, { reason: "r", suggestion: "" });
+    if (!(await this.finish(participantId, messageId, { kind: "declined", reply }, "flagged", nowIso))) throw new Error("seedDeclined failed");
   }
 
   async listItems(participantId: string, limit: number): Promise<ListedItem[]> {
@@ -617,15 +619,8 @@ export class FakeConversationTable extends FakeTable implements ConversationStor
       if (this.builds.has(outcome.build.buildId)) return false;
       if (specs.some((v) => v.version === outcome.spec.version)) return false;
     }
-    const guardrail = "guardrail" in outcome ? outcome.guardrail : undefined;
     const answer = "answer" in outcome ? outcome.answer : undefined;
-    this.messagesOf(participantId).set(messageId, {
-      ...message,
-      status: rebuildStatus(outcome.kind),
-      ...(guardrail === undefined
-        ? {}
-        : { verdict: guardrail.verdict, verdictReason: guardrail.reason, suggestion: guardrail.suggestion, guardrailUsage: guardrail.usage }),
-    });
+    this.messagesOf(participantId).set(messageId, { ...message, status: rebuildStatus(outcome.kind) });
     this.repliesOf(participantId).set(messageId, {
       text: outcome.reply,
       kind: REBUILD_REPLY_KINDS[outcome.kind],
@@ -797,10 +792,3 @@ export class FakeModel implements ModelClient {
     return typeof next === "function" ? next(request) : next;
   }
 }
-
-/** A guardrail answer as the classifier would give it. */
-export const verdictReply = (verdict: string, suggestion = "", reason = "r", tokens = { input: 400, output: 30 }): ModelReply => ({
-  text: JSON.stringify({ verdict, reason, suggestion }),
-  inputTokens: tokens.input,
-  outputTokens: tokens.output,
-});

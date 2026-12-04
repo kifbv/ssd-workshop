@@ -1,7 +1,7 @@
 // The conversation's records and the store interface shared by the API routes, the AI worker and
 // the flags command (ticket 1.7). The DynamoDB adapter is ./store.ts; tests use ./fakes.ts.
 import { createHash } from "node:crypto";
-import type { BuildItem, BuildStatus, ConversationState, GuardrailVerdict, MessageStatus, Step, TokenUsage } from "../types.js";
+import type { BuildItem, BuildStatus, ConversationState, MessageStatus, Step, TokenUsage } from "../types.js";
 import type { BudgetFacts } from "../workshop/budget.js";
 import type { WorkshopSettings } from "../workshop/settings.js";
 import type { Exchange } from "./answer.js";
@@ -33,8 +33,8 @@ export interface StoredMessage {
   pendingSince: number;
   /** The SHA-256 of the text a facilitator approved (see textHash), if any. */
   approvedTextHash?: string;
+  /** Read from messages flagged before ticket 3.39 (the old check's suggestion and reason, for the facilitator). */
   suggestion?: string;
-  /** The guardrail's reason, for the facilitator. */
   verdictReason?: string;
   /**
    * Ticket 3.6: set (only by Build this change) on the request that runs the change's readiness check. Ticket 3.9:
@@ -105,13 +105,6 @@ export function isStale(message: Pick<StoredMessage, "status" | "pendingSince">,
   return message.status === "pending" && nowSeconds - message.pendingSince > STALE_PENDING_SECONDS;
 }
 
-export interface GuardrailRecord {
-  verdict: GuardrailVerdict;
-  reason: string;
-  suggestion: string;
-  usage: TokenUsage;
-}
-
 export interface AnswerRecord {
   /** The participant's text as sent to the model. */
   prompt: string;
@@ -122,18 +115,18 @@ export interface AnswerRecord {
 }
 
 /**
- * How a message ends (or, for `flagged`, pauses). `over-budget` (ticket 3.3): the participant's AI budget is used, so
- * the (next) AI call was not made; the message ends `failed` (they can send again once a facilitator added budget)
- * with the budget text as a reply of kind `budget`.
+ * How a message ends. `over-budget` (ticket 3.3): the participant's AI budget is used, so the (next) AI call was not made;
+ * the message ends `failed` (they can send again once a facilitator added budget) with the budget text as a reply of kind
+ * `budget`. Ticket 3.39: no guardrail runs any more, so the worker never ends a message `declined` or `flagged`; only a
+ * facilitator's rejection of a message flagged before it still ends `declined`.
  */
 export type Finish =
-  | { kind: "done"; reply: string; answer: AnswerRecord; guardrail?: GuardrailRecord; offersSpec?: boolean; spec?: NewSpec }
-  | { kind: "declined"; reply: string; guardrail?: GuardrailRecord }
-  | { kind: "failed"; reply: string; guardrail?: GuardrailRecord }
-  | { kind: "over-budget"; reply: string; guardrail?: GuardrailRecord }
+  | { kind: "done"; reply: string; answer: AnswerRecord; offersSpec?: boolean; spec?: NewSpec }
+  | { kind: "declined"; reply: string }
+  | { kind: "failed"; reply: string }
+  | { kind: "over-budget"; reply: string }
   /** Ticket 3.6: every change request is used; no AI call was made (reply kind `limit`, message `failed`). */
-  | { kind: "over-limit"; reply: string; guardrail?: undefined }
-  | { kind: "flagged"; guardrail: GuardrailRecord };
+  | { kind: "over-limit"; reply: string };
 
 /**
  * The message status each way of ending stores (`over-budget` and `over-limit` end as `failed`: the participant may send
@@ -214,7 +207,7 @@ export interface ConversationStore {
   getHistory(participantId: string, beforeMessageId: string): Promise<Exchange[]>;
   /**
    * Ends a message that is `from` (pending, or flagged for a facilitator's rejection): sets its
-   * status, writes the reply, frees or pauses the conversation and adds the tokens and cost to the
+   * status, writes the reply, frees the conversation and adds the tokens and cost to the
    * participant's usage, all at once. False when the message was no longer `from` or no longer the
    * conversation's message in flight (nothing written).
    */
@@ -311,7 +304,7 @@ export interface ConversationStore {
   finishChangeBuild(participantId: string, messageId: string, outcome: ChangeBuildFinish, nowIso: string): Promise<boolean>;
   /**
    * Ticket 3.9: ends a Rebuild from my repository request, only while it is pending and in flight and the conversation's
-   * build is still `previousBuildId`: the message (with the guardrail's result, when it ran), the reply, the conversation
+   * build is still `previousBuildId`: the message's status, the reply, the conversation
    * (no message in flight) and the tokens. `ready` also, in the same transaction and like finishChangeBuild's: the
    * repository's spec as the next version (only if absent, approved, with its "What changes" line), the conversation's
    * `latestSpecVersion`, `approvedSpecVersion` and `buildId` set and any open proposal removed, the previous build
@@ -355,7 +348,7 @@ export type ChangeBuildFinish =
 /**
  * Ticket 3.9: how a Rebuild from my repository request ends. `ready` stores the repository's spec as a new version and
  * queues a change build (counting the change); `unchanged` (the same spec), `refused` (no readable SPEC.md),
- * `declined` (the guardrail), `not-ready` (the readiness check) and the failures change nothing else.
+ * `not-ready` (the readiness check) and the failures change nothing else (ticket 3.39: no guardrail, no `declined`).
  */
 export type RebuildFinish =
   | {
@@ -363,20 +356,17 @@ export type RebuildFinish =
       reply: string;
       previousBuildId: string;
       spec: { version: number; text: string; whatChanges: string[] };
-      guardrail: GuardrailRecord;
       answer: AnswerRecord;
       build: { buildId: string; nickname: string; changeNumber: number };
       used: number;
       cap: number;
     }
-  | { kind: "not-ready"; reply: string; previousBuildId: string; guardrail: GuardrailRecord; answer: AnswerRecord }
-  | { kind: "declined"; reply: string; previousBuildId: string; guardrail: GuardrailRecord }
+  | { kind: "not-ready"; reply: string; previousBuildId: string; answer: AnswerRecord }
   | { kind: "unchanged" | "refused"; reply: string; previousBuildId: string }
-  | { kind: "failed" | "over-budget" | "over-limit"; reply: string; previousBuildId: string; guardrail?: GuardrailRecord; usage?: TokenUsage };
+  | { kind: "failed" | "over-budget" | "over-limit"; reply: string; previousBuildId: string; usage?: TokenUsage };
 
 /** Ticket 3.9: the message status each way of ending a rebuild request stores. */
 export function rebuildStatus(kind: RebuildFinish["kind"]): MessageStatus {
-  if (kind === "declined") return "declined";
   return kind === "failed" || kind === "over-budget" || kind === "over-limit" ? "failed" : "done";
 }
 
@@ -386,16 +376,14 @@ export const REBUILD_REPLY_KINDS = {
   "not-ready": "answer",
   unchanged: "answer",
   refused: "answer",
-  declined: "decline",
   failed: "failure",
   "over-budget": "budget",
   "over-limit": "limit",
 } as const;
 
-/** Ticket 3.9: the tokens a rebuild outcome carries (the guardrail's and the readiness check's, or what was spent). */
+/** Ticket 3.9: the tokens a rebuild outcome carries (the readiness check's, or what was spent). */
 export function rebuildSpent(outcome: RebuildFinish): TokenUsage | undefined {
   const parts: (TokenUsage | undefined)[] = [];
-  if ("guardrail" in outcome) parts.push(outcome.guardrail?.usage);
   if ("answer" in outcome) parts.push(outcome.answer.usage);
   if ("usage" in outcome) parts.push(outcome.usage);
   const present = parts.filter((u): u is TokenUsage => u !== undefined);

@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { GetItemCommand, ScanCommand, TransactWriteItemsCommand, type TransactWriteItem } from "@aws-sdk/client-dynamodb";
 import { describe, expect, it } from "vitest";
 import { handleConversationRequest, POLL_ROUTE, SEND_ROUTE, type ConversationDeps } from "../../api/conversation/conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, verdictReply } from "../../api/conversation/fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue } from "../../api/conversation/fakes.js";
 import { CLARIFY_SYSTEM_PROMPT } from "../../api/conversation/answer.js";
-import { DEFAULT_SUGGESTION } from "../../api/conversation/guardrail.js";
+import { DEFAULT_SUGGESTION } from "../../api/flags/flags.js";
 import { processJob } from "../../api/conversation/worker.js";
 import type { HttpRequest } from "../../api/http.js";
 import { SESSION_COOKIE } from "../../api/session/session.js";
@@ -34,8 +34,9 @@ async function setupFlagged() {
   });
   const res = await handleConversationRequest(send(TEXT), api);
   const id = (JSON.parse(res.body ?? "{}") as { id: string }).id;
-  model.push(verdictReply("flag", "A medication reminder checklist", "medical advice"));
-  await processJob(queue.sent.shift(), workerDeps);
+  // A message the guardrail flagged before ticket 3.39 (old data).
+  queue.sent.length = 0;
+  table.seedFlagged("p-ada", id, { reason: "medical advice", suggestion: "A medication reminder checklist" });
   expect(table.conversations.get("p-ada")?.state).toBe("waiting");
   const out: string[] = [];
   const err: string[] = [];
@@ -58,7 +59,7 @@ async function setupFlagged() {
 }
 
 describe("criterion 4: npm run flags -- approve|reject <nickname>", () => {
-  it("WHEN approve <nickname> runs THEN the waiting message continues: the AI answers it without a new check", async () => {
+  it("WHEN approve <nickname> runs THEN the waiting message continues: the AI answers it", async () => {
     const s = await setupFlagged();
     expect(await runFlags(["approve", "ada"], s.deps)).toBe(0);
     expect(s.out).toEqual(["Approved: ada's message goes to the AI now; the answer appears on their page."]);
@@ -67,7 +68,7 @@ describe("criterion 4: npm run flags -- approve|reject <nickname>", () => {
     s.model.push({ text: "Let's keep it to reminders you set yourself.", inputTokens: 10, outputTokens: 10 });
     await s.drain();
     expect(s.model.requests.at(-1)?.system).toBe(CLARIFY_SYSTEM_PROMPT);
-    expect(s.model.requests).toHaveLength(2);
+    expect(s.model.requests).toHaveLength(1);
     expect(await s.poll()).toEqual({ id: s.id, status: "done", reply: "Let's keep it to reminders you set yourself." });
     expect(s.table.conversations.get("p-ada")).toEqual({ state: "open" });
     expect((await s.sendAgain()).statusCode).toBe(202);
@@ -83,7 +84,7 @@ describe("criterion 4: npm run flags -- approve|reject <nickname>", () => {
       reply: "Sorry, that's outside what we can build in this workshop, but how about a medication reminder checklist instead?",
     });
     expect(s.queue.sent).toHaveLength(0);
-    expect(s.model.requests).toHaveLength(1);
+    expect(s.model.requests).toHaveLength(0);
     expect((await s.sendAgain()).statusCode).toBe(202);
   });
 

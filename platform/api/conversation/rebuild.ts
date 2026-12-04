@@ -11,16 +11,19 @@
 //    text and no AI call; a read from another repository than the profile's fails it; the same spec as the live one
 //    (compared in the published form, cleanRepositorySpec on both sides) ends it with "Your repository's spec has not
 //    changed."; a spec the platform could not change later (checkSpec: over MAX_SPEC_CHARS, or without the one
-//    flowchart and the three sections) is refused with its own text, still without an AI call; otherwise the guardrail
-//    (decline or flag: nothing built), then the readiness check, then one transaction that stores the spec as the next
+//    flowchart and the three sections) is refused with its own text, still without an AI call; otherwise the readiness
+//    check, then one transaction that stores the spec as the next
 //    version (approved by the press: `rebuildApprovedAt`, with a fixed "What changes" line), counts the change and
 //    queues the change build, exactly as Build this change does.
 //
 // Ticket 3.15, Rebuild with my edits: the route stores EDIT_REQUEST marked `edit-spec` with the participant's edited text
 // (cleaned as cleanRepositorySpec does, at most 8,000 characters) in `editedSpec`, an attribute only that route writes.
 // The same run takes it from the same place in the pipeline as a found repository read (no launcher round trip): the
-// same-spec check, the shape check, the guardrail, the readiness check and the same transaction, with the texts of the
+// same-spec check, the shape check, the readiness check and the same transaction, with the texts of the
 // page (SOURCE_TEXTS.page). The launcher builds such a version only while its text equals that `editedSpec`.
+//
+// Ticket 3.39 (phase 3f, no content guardrails): the guardrail call that ran before the readiness check (decline or flag:
+// nothing built) is gone; a spec from the repository or the page editor goes straight to the readiness check.
 //
 // SQS delivers at least once: every final write is conditional on the message still pending and in flight, and the
 // build id comes from the message id, so a redelivery after the transaction only re-sends the build id.
@@ -39,8 +42,7 @@ import {
   rebuildNotReadyText,
 } from "../workshop/texts.js";
 import { checkSpec, MAX_SPEC_CHARS } from "./spec.js";
-import { checkGuardrail, declineReply } from "./guardrail.js";
-import { addUsage, type ModelClient } from "./model.js";
+import type { ModelClient } from "./model.js";
 import { checkReadiness, READINESS_PROMPT_VERSION } from "./readiness.js";
 import {
   buildIdFor,
@@ -49,7 +51,6 @@ import {
   type AiJob,
   type BuildQueue,
   type ConversationStore,
-  type GuardrailRecord,
   type HeldJobs,
   type RebuildFinish,
   type RepositoryRead,
@@ -68,7 +69,6 @@ export const SOURCE_TEXTS = {
     unchanged: PHASE_3_TEXTS.specUnchanged,
     tooLong: PHASE_3_TEXTS.specTooLongForPlatform,
     wrongShape: PHASE_3_TEXTS.specWrongShape,
-    flagged: PHASE_3_TEXTS.rebuildFlagged,
     ready: PHASE_3_TEXTS.rebuildReady,
     failed: PHASE_3_TEXTS.rebuildFailed,
     notReady: rebuildNotReadyText,
@@ -78,7 +78,6 @@ export const SOURCE_TEXTS = {
     unchanged: PHASE_3_TEXTS.editUnchanged,
     tooLong: PHASE_3_TEXTS.editTooLong,
     wrongShape: PHASE_3_TEXTS.editWrongShape,
-    flagged: PHASE_3_TEXTS.editFlagged,
     ready: PHASE_3_TEXTS.editReady,
     failed: PHASE_3_TEXTS.editFailed,
     notReady: editNotReadyText,
@@ -91,7 +90,6 @@ export type RebuildOutcome =
   | "reading"
   | "unchanged"
   | "refused"
-  | "declined"
   | "not-ready"
   | "building"
   | "resent"
@@ -114,7 +112,6 @@ export interface RebuildDeps {
 
 export interface RebuildResult {
   outcome: RebuildOutcome;
-  verdict?: GuardrailRecord["verdict"];
   error?: string;
 }
 
@@ -214,13 +211,12 @@ export async function runRebuild(job: AiJob, message: StoredMessage, deps: Rebui
       }
     }
   };
-  const ended = async (outcome: RebuildFinish, as: RebuildOutcome, verdict?: GuardrailRecord["verdict"]): Promise<RebuildResult> => {
+  const ended = async (outcome: RebuildFinish, as: RebuildOutcome): Promise<RebuildResult> => {
     const applied = await finish(outcome);
-    return { outcome: applied ? as : "skipped", ...(verdict === undefined ? {} : { verdict }) };
+    return { outcome: applied ? as : "skipped" };
   };
 
   let finishing = false;
-  let guardrail: GuardrailRecord | undefined;
   let usage: TokenUsage | undefined;
   try {
     const facts = await deps.store.getBudgetFacts(participantId);
@@ -269,29 +265,16 @@ export async function runRebuild(job: AiJob, message: StoredMessage, deps: Rebui
       finishing = true;
       return await ended({ kind: "refused", reply: refusal, previousBuildId }, "refused");
     }
-    const check = await checkGuardrail(deps.model, read.text, signal);
-    guardrail = { verdict: check.verdict, reason: check.reason, suggestion: check.suggestion, usage: check.usage };
-    if (check.verdict !== "on-path") {
-      // Decline or flag: nothing is built. A flagged repository spec does not wait for a facilitator (the message's text
-      // is the platform's request, not the spec): the participant is told to talk to them or change SPEC.md.
-      finishing = true;
-      const reply = check.verdict === "decline" ? declineReply(check.suggestion, check.decline) : texts.flagged;
-      return await ended({ kind: "declined", reply, previousBuildId, guardrail }, "declined", check.verdict);
-    }
-    if (overBudget(budget, guardrail.usage.costUsd)) {
-      finishing = true;
-      return await ended({ kind: "over-budget", reply: BUDGET_REPLY, previousBuildId, guardrail }, "over-budget", "on-path");
-    }
     const readiness = await checkReadiness(deps.model, read.text, signal);
     usage = readiness.usage;
     if (readiness.verdict === "unreadable") throw Object.assign(new Error("unreadable readiness answer"), { name: "UnreadableVerdict" });
     const answer = { prompt: message.text, modelId: deps.modelId, promptVersion: READINESS_PROMPT_VERSION, historyCount: 0, usage: readiness.usage };
     finishing = true;
     if (readiness.verdict === "not-ready") {
-      return await ended({ kind: "not-ready", reply: texts.notReady(readiness.reasons), previousBuildId, guardrail, answer }, "not-ready", "on-path");
+      return await ended({ kind: "not-ready", reply: texts.notReady(readiness.reasons), previousBuildId, answer }, "not-ready");
     }
-    if (overBudget(budget, guardrail.usage.costUsd + readiness.usage.costUsd)) {
-      return await ended({ kind: "over-budget", reply: BUDGET_REPLY, previousBuildId, guardrail, usage: readiness.usage }, "over-budget", "on-path");
+    if (overBudget(budget, readiness.usage.costUsd)) {
+      return await ended({ kind: "over-budget", reply: BUDGET_REPLY, previousBuildId, usage: readiness.usage }, "over-budget");
     }
     const latest = await deps.store.getLatestSpec(participantId);
     const version = Math.max(latest?.version ?? 0, live.version) + 1;
@@ -300,7 +283,6 @@ export async function runRebuild(job: AiJob, message: StoredMessage, deps: Rebui
       reply: texts.ready,
       previousBuildId,
       spec: { version, text: read.text, whatChanges: [texts.whatChanges] },
-      guardrail,
       answer,
       build: { buildId, nickname, changeNumber: used + 1 },
       used,
@@ -309,20 +291,19 @@ export async function runRebuild(job: AiJob, message: StoredMessage, deps: Rebui
     if (!(await finish(ready))) {
       // A condition failed (the count moved, a build is running, the request is no longer in flight): nothing was
       // written, so the calls' tokens are counted on their own.
-      await deps.store.addUsage(participantId, addUsage(guardrail.usage, readiness.usage), deps.now().toISOString()).catch(() => undefined);
-      return { outcome: "skipped", verdict: "on-path" };
+      await deps.store.addUsage(participantId, readiness.usage, deps.now().toISOString()).catch(() => undefined);
+      return { outcome: "skipped" };
     }
     await deps.builds.send({ buildId, participantId });
-    return { outcome: "building", verdict: "on-path" };
+    return { outcome: "building" };
   } catch (error) {
     if (finishing) throw error;
     const applied = await finish({
       kind: "failed",
       reply: texts.failed,
       previousBuildId,
-      ...(guardrail === undefined ? {} : { guardrail }),
       ...(usage === undefined ? {} : { usage }),
     });
-    return { outcome: applied ? "failed" : "skipped", error: errorName(error), ...(guardrail === undefined ? {} : { verdict: guardrail.verdict }) };
+    return { outcome: applied ? "failed" : "skipped", error: errorName(error) };
   }
 }

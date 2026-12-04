@@ -615,9 +615,9 @@ export const CONVERSATION_UPDATE_ATTRIBUTES = [
 export const AI_WORKER_FUNCTION_NAME = `${PREFIX}-api-ai-worker`;
 /**
  * The attribute names the AI worker may update in `PARTICIPANT#*` (UpdateItem only): a message's
- * status and guardrail result, the reply with its prompt, tokens, cost and `offersSpec` (ticket 1.8), the conversation's state
+ * status (ticket 3.39: no guardrail result any more), the reply with its prompt, tokens, cost and `offersSpec` (ticket 1.8), the conversation's state
  * and the usage totals. Never `step`, `role`, `group`, `nickname`, `id` or `approvedTextHash` (only a
- * facilitator's approval sets it, and it skips the guardrail check for that exact text). Ticket 1.9: a
+ * facilitator's approval of a message flagged before ticket 3.39 sets it). Ticket 1.9: a
  * new spec version (`specVersion`, `messageId`) and the conversation's `latestSpecVersion`; never
  * `approvedSpecVersion` or `approvedAt` (only the participant's Approve spec sets them).
  * Ticket 2.7: the readiness check's outcome moves the profile's `step` (approved to building, or back to spec),
@@ -655,12 +655,6 @@ export const AI_WORKER_UPDATE_ATTRIBUTES = [
   "inputTokens",
   "outputTokens",
   "costUsd",
-  "verdict",
-  "verdictReason",
-  "suggestion",
-  "guardrailInputTokens",
-  "guardrailOutputTokens",
-  "guardrailCostUsd",
   "state",
   "pendingId",
   "pendingSince",

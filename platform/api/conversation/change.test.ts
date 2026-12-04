@@ -1,5 +1,5 @@
-// Ticket 3.6 (change requests: API and spec update): at step 4 a sent message is a change request (guardrail, then the
-// AI's next spec version with its "What changes" list); Build this change runs the readiness check and queues one build
+// Ticket 3.6 (change requests: API and spec update): at step 4 a sent message is a change request (since ticket 3.39 with
+// no guardrail before it: the AI's next spec version with its "What changes" list); Build this change runs the readiness check and queues one build
 // of kind `change`, counting the change in the same transaction; Not this one puts the proposal aside; changes are refused
 // once all are used, while a build runs, and before the app was live; a facilitator's retry does not count again; the
 // suggested changes are asked for once the app is live; and another participant's ids answer 404.
@@ -34,8 +34,8 @@ import {
   SUGGESTIONS_RETRY_MS,
   type ConversationDeps,
 } from "./conversation.js";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, verdictReply, FIVE_AND_FIVE } from "./fakes.js";
-import { declineReply } from "./guardrail.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, readinessReply, FIVE_AND_FIVE } from "./fakes.js";
+import { declineReply } from "../flags/flags.js";
 import type { ModelReply } from "./model.js";
 import { READINESS_SYSTEM_PROMPT } from "./readiness.js";
 import { SPEC_FORMAT_AND_RULES, SPEC_SYSTEM_PROMPT } from "./spec.js";
@@ -178,9 +178,9 @@ const specOf = (version: number, t: string = MINE): HttpRequest => ({ routeKey: 
 const poll = (id: string, t: string = MINE): HttpRequest => ({ routeKey: POLL_ROUTE, cookies: cookie(t), pathParameters: { id } });
 const buildOf = (t: string = MINE): HttpRequest => ({ routeKey: BUILD_ROUTE, cookies: cookie(t) });
 
-/** Ada sends a change that the guardrail lets through and the AI turns into version `version`. */
+/** Ada sends a change that the AI turns into version 2. */
 async function proposeChart(s: ReturnType<typeof setup>): Promise<string> {
-  s.model.push(verdictReply("on-path"), changeReply(CHART_SPEC, ["Adds a weekly chart screen"]));
+  s.model.push(changeReply(CHART_SPEC, ["Adds a weekly chart screen"]));
   const res = await s.call(send("Add a weekly chart of my distance"));
   expect(res.statusCode).toBe(202);
   expect(await s.drain()).toEqual(["done"]);
@@ -257,9 +257,10 @@ describe("criterion 1: an on-path change stores and returns a new spec version w
   it("WHEN a participant with changes left sends an on-path change THEN version 2 and its list are stored, proposed and returned, and nothing counts", async () => {
     const s = setup();
     const id = await proposeChart(s);
-    // The guardrail first (only the message), then the change prompt with the live spec.
-    expect(must(s.model.requests[0]).messages).toEqual([{ role: "user", text: "<message>\nAdd a weekly chart of my distance\n</message>" }]);
-    expect(must(s.model.requests[1]).system).toContain(`<live_spec>\n${SPEC}\n</live_spec>`);
+    // One call (ticket 3.39): the change prompt with the live spec.
+    expect(s.model.requests).toHaveLength(1);
+    expect(must(s.model.requests[0]).messages.at(-1)).toEqual({ role: "user", text: "Add a weekly chart of my distance" });
+    expect(must(s.model.requests[0]).system).toContain(`<live_spec>\n${SPEC}\n</live_spec>`);
     expect(s.table.specs.get("me-1")?.at(-1)).toMatchObject({ version: 2, text: CHART_SPEC, whatChanges: ["Adds a weekly chart screen"], messageId: id });
     expect(s.table.conversations.get("me-1")).toMatchObject({ latestSpecVersion: 2, proposedSpecVersion: 2, approvedSpecVersion: 1, buildId: FIRST_BUILD });
     expect(s.table.replies.get("me-1")?.get(id)).toMatchObject({ kind: "answer", text: "I added a weekly chart.", specVersion: 2, promptVersion: CHANGE_PROMPT_VERSION });
@@ -276,13 +277,13 @@ describe("criterion 1: an on-path change stores and returns a new spec version w
 
   it("a question changes nothing; a later change refines the open proposal (the model sees it) and becomes the new proposal", async () => {
     const s = setup();
-    s.model.push(verdictReply("on-path"), { text: "A chart draws your weekly distance as bars.", inputTokens: 900, outputTokens: 40 });
+    s.model.push({ text: "A chart draws your weekly distance as bars.", inputTokens: 900, outputTokens: 40 });
     await s.call(send("What would a chart look like?"));
     expect(await s.drain()).toEqual(["done"]);
     expect(s.table.conversations.get("me-1")?.proposedSpecVersion).toBeUndefined();
     expect(s.table.specs.get("me-1")).toHaveLength(1);
     await proposeChart(s);
-    s.model.push(verdictReply("on-path"), changeReply(PACE_SPEC, ["Adds a weekly chart screen", "Shows the pace of each run"]));
+    s.model.push(changeReply(PACE_SPEC, ["Adds a weekly chart screen", "Shows the pace of each run"]));
     await s.call(send("Also show my pace"));
     expect(await s.drain()).toEqual(["done"]);
     expect(must(s.model.requests.at(-1)).system).toContain(`<proposed_spec>\n${CHART_SPEC}\n</proposed_spec>`);
@@ -291,7 +292,7 @@ describe("criterion 1: an on-path change stores and returns a new spec version w
 
   it("a broken change answer ends with the neutral failure reply and no new version", async () => {
     const s = setup();
-    s.model.push(verdictReply("on-path"), { text: `<spec>\n${CHART_SPEC}\n</spec>`, inputTokens: 10, outputTokens: 10 });
+    s.model.push({ text: `<spec>\n${CHART_SPEC}\n</spec>`, inputTokens: 10, outputTokens: 10 });
     await s.call(send("Add a chart"));
     expect(await s.drain()).toEqual(["failed"]);
     expect(s.table.specs.get("me-1")).toHaveLength(1);
@@ -485,25 +486,28 @@ describe("criterion 3: all changes used", () => {
   });
 });
 
-describe("criterion 4: declined and flagged changes", () => {
-  it("WHEN a change is declined THEN the guardrail answers as in step 1 (one sentence with a suggestion) and the count does not change", async () => {
+describe("ticket 3.39: a change goes straight to the answer", () => {
+  it("WHEN a participant sends a message at step 4 THEN the worker makes exactly one model call, the answer, and stores status done", async () => {
     const s = setup();
-    s.model.push(verdictReply("decline", "a weekly running chart"));
+    s.model.push(changeReply(CHART_SPEC, ["Adds a page with my colleagues' locations"]));
     const res = await s.call(send("Add a page that tracks where my colleagues are"));
-    expect(await s.drain()).toEqual(["declined"]);
+    expect(await s.drain()).toEqual(["done"]);
     const id = json(res)["id"] as string;
-    expect(json(await s.call(poll(id)))).toMatchObject({ status: "declined", reply: declineReply("a weekly running chart") });
     expect(s.model.requests).toHaveLength(1);
-    expect(s.table.specs.get("me-1")).toHaveLength(1);
+    expect(s.table.messages.get("me-1")?.get(id)?.status).toBe("done");
+    expect(json(await s.call(poll(id)))).toMatchObject({ status: "done", reply: "I added a weekly chart." });
+    expect(s.table.conversations.get("me-1")?.proposedSpecVersion).toBe(2);
     expect(s.used()).toBe(0);
   });
+});
 
-  it("WHEN a change is flagged THEN it waits for a facilitator as in step 1, a rejection declines it, and the count does not change", async () => {
+describe("criterion 4: a change flagged before ticket 3.39", () => {
+  it("WHEN the history holds a flagged change THEN it waits for a facilitator as in step 1, a rejection declines it, and the count does not change", async () => {
     const s = setup();
-    s.model.push(verdictReply("flag", "", "medical advice"));
     const res = await s.call(send("Add advice on my heart rate zones"));
-    expect(await s.drain()).toEqual(["flagged"]);
     const id = json(res)["id"] as string;
+    s.queue.sent.length = 0;
+    s.table.seedFlagged("me-1", id, { reason: "medical advice", suggestion: "" });
     expect(json(await s.call(poll(id)))["status"]).toBe("flagged");
     expect(s.table.conversations.get("me-1")?.state).toBe("waiting");
     // Nothing else can be sent meanwhile (as in step 1).
@@ -515,16 +519,16 @@ describe("criterion 4: declined and flagged changes", () => {
     expect(s.table.conversations.get("me-1")?.proposedSpecVersion).toBeUndefined();
   });
 
-  it("an approved flagged change is answered by the change prompt without a new check (and still counts only when built)", async () => {
+  it("an approved flagged change is answered by the change prompt with one call (and still counts only when built)", async () => {
     const s = setup();
-    s.model.push(verdictReply("flag"));
     const id = json(await s.call(send("Add my heart rate zones"))).id as string;
-    await s.drain();
+    s.queue.sent.length = 0;
+    s.table.seedFlagged("me-1", id, { reason: "r", suggestion: "" });
     expect(await s.table.approve("me-1", id, "Add my heart rate zones", START_S + 10)).toBe(true);
     s.queue.sent.push({ participantId: "me-1", messageId: id });
     s.model.push(changeReply(CHART_SPEC, ["Adds heart rate zones"]));
     expect(await s.drain()).toEqual(["done"]);
-    expect(s.model.requests).toHaveLength(2);
+    expect(s.model.requests).toHaveLength(1);
     expect(s.table.conversations.get("me-1")?.proposedSpecVersion).toBe(2);
     expect(s.used()).toBe(0);
   });
@@ -571,7 +575,7 @@ describe("criterion 5: a facilitator's retry of a failed change build does not c
     await s.drain();
     const failedBuild = must(s.table.conversations.get("me-1")?.buildId);
     must(s.table.builds.get(failedBuild)).status = "failed";
-    s.model.push(verdictReply("on-path"), changeReply(PACE_SPEC, ["Shows the pace of each run"]));
+    s.model.push(changeReply(PACE_SPEC, ["Shows the pace of each run"]));
     expect((await s.call(send("Show my pace"))).statusCode).toBe(202);
     await s.drain();
     expect(s.table.conversations.get("me-1")?.proposedSpecVersion).toBe(3);
@@ -596,7 +600,7 @@ describe("Not this one", () => {
     expect(json(await s.call(history()))["proposedSpecVersion"]).toBeUndefined();
     expect((await s.call(buildChange(2))).statusCode).toBe(404);
     expect((await s.call(discard(2))).statusCode).toBe(404);
-    s.model.push(verdictReply("on-path"), changeReply(PACE_SPEC, ["Shows the pace of each run"]));
+    s.model.push(changeReply(PACE_SPEC, ["Shows the pace of each run"]));
     await s.call(send("Show my pace instead"));
     await s.drain();
     expect(must(s.model.requests.at(-1)).system).toContain("There is no proposed spec: start from the live spec.");

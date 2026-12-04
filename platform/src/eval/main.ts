@@ -1,6 +1,6 @@
-// `npm run eval -- guardrails | clarify | spec | readiness | build | suggestions | change` (tickets 1.7, 1.8, 1.9, 2.7, 2.8, 3.6 and 3.7): the real
-// guardrail check, the real step 1 or step 2 answer call, the real readiness check, or the real builder (./build.ts),
-// against Claude on Bedrock with your own AWS credentials.
+// `npm run eval -- clarify | spec | readiness | build | suggestions | change | app-ai` (tickets 1.8, 1.9, 2.7, 2.8, 3.6, 3.7
+// and 3.21): the real step 1 or step 2 answer call, the real readiness check, or the real builder (./build.ts), against
+// Claude on Bedrock with your own AWS credentials. Ticket 3.39 deleted the guardrails suite (ticket 1.7) with the guardrail.
 // The scoring lives in ./logic.ts; spec diagrams are parsed and drawn by Mermaid in Chromium (./diagram.ts).
 import { readFileSync } from "node:fs";
 import { Agent, type AgentOptions } from "node:https";
@@ -9,9 +9,8 @@ import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { answerMessage, answerRequest } from "../../api/conversation/answer.js";
 import { changeRequest } from "../../api/conversation/change.js";
 import { extractSpec, parseSpec } from "../../api/conversation/spec.js";
-import { checkGuardrail, declineReply } from "../../api/conversation/guardrail.js";
 import { checkReadiness } from "../../api/conversation/readiness.js";
-import { addUsage, BedrockModel, usageOf } from "../../api/conversation/model.js";
+import { BedrockModel, usageOf } from "../../api/conversation/model.js";
 import { suggestChanges } from "../../api/conversation/suggestions.js";
 import { MODEL_ID, MODELS, REGION, type ModelSetting } from "../../api/settings.js";
 import { proxyFromEnv, redactError } from "../smoke/logic.js";
@@ -32,10 +31,8 @@ import {
   scoreBuild,
   formatClarifyResult,
   formatClarifySummary,
-  formatResult,
   formatSpecResult,
   formatSpecSummary,
-  formatSummary,
   formatReadinessResult,
   formatReadinessSummary,
   formatSuggestionsResult,
@@ -48,9 +45,7 @@ import {
   parseSpecExamples,
   runSpecEval,
   parseEvalArgs,
-  parseGuardrailExamples,
   runClarifyEval,
-  runGuardrailEval,
   mediaKindOf,
   aiKindOf,
   anyIdeaKindOf,
@@ -191,13 +186,7 @@ async function main(): Promise<number> {
       examples,
       async (example) => {
         const result = await suggestChanges(model, example.spec);
-        const checks = [];
-        for (const suggestion of result.suggestions ?? []) checks.push(await checkGuardrail(model, suggestion));
-        return {
-          ...(result.suggestions === undefined ? {} : { suggestions: result.suggestions }),
-          verdicts: checks.map((c) => c.verdict),
-          usage: addUsage(result.usage, ...checks.map((c) => c.usage)),
-        };
+        return { ...(result.suggestions === undefined ? {} : { suggestions: result.suggestions }), usage: result.usage };
       },
       (result, index) => console.log(formatSuggestionsResult(result, index)),
     );
@@ -252,40 +241,22 @@ async function main(): Promise<number> {
     for (const line of formatReadinessSummary(results)) console.log(line);
     return exitCode(results);
   }
-  if (parsed.suite === "clarify") {
-    const examples = parseClarifyExamples(file);
-    if ("error" in examples) {
-      console.error(examples.error);
-      return 1;
-    }
-    console.log(`Model: ${MODEL_ID} (${REGION}), ${examples.length} examples`);
-    const results = await runClarifyEval(
-      examples,
-      async (example) => {
-        const answer = await answerMessage(model, "clarify", example.history, example.text);
-        return { text: answer.text, offersSpec: answer.offersSpec, usage: usageOf(answer) };
-      },
-      (result, index) => console.log(formatClarifyResult(result, index)),
-    );
-    for (const line of formatClarifySummary(results)) console.log(line);
-    return exitCode(results);
-  }
-  const examples = parseGuardrailExamples(file);
+  // The last suite left: clarify.
+  const examples = parseClarifyExamples(file);
   if ("error" in examples) {
     console.error(examples.error);
     return 1;
   }
   console.log(`Model: ${MODEL_ID} (${REGION}), ${examples.length} examples`);
-  const results = await runGuardrailEval(
+  const results = await runClarifyEval(
     examples,
-    async (text) => {
-      const check = await checkGuardrail(model, text);
-      // Ticket 3.16: a decline shows the sentence the participant would see, and whether it is the model's own.
-      return check.verdict === "decline" ? { ...check, reply: declineReply(check.suggestion, check.decline), localized: check.decline !== undefined } : check;
+    async (example) => {
+      const answer = await answerMessage(model, "clarify", example.history, example.text);
+      return { text: answer.text, offersSpec: answer.offersSpec, usage: usageOf(answer) };
     },
-    (result, index) => console.log(formatResult(result, index)),
+    (result, index) => console.log(formatClarifyResult(result, index)),
   );
-  for (const line of formatSummary(results)) console.log(line);
+  for (const line of formatClarifySummary(results)) console.log(line);
   return exitCode(results);
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue, verdictReply } from "../conversation/fakes.js";
+import { FakeBuildQueue, FakeConversationTable, FakeModel, FakeQueue } from "../conversation/fakes.js";
 import type { HttpRequest } from "../http.js";
 import { hashToken, SESSION_COOKIE } from "../session/session.js";
 import { MODEL_ID } from "../settings.js";
@@ -56,24 +56,20 @@ describe("conversation and AI worker logs (ticket 1.7)", () => {
       await worker({ Records: [{ body: JSON.stringify(job) }] }, { getRemainingTimeInMillis: () => 300_000 });
     };
 
-    // Answered, declined, flagged; a refused send; a poll of another id; a malformed body; a failure.
+    // Answered, a failure, a message flagged before ticket 3.39 (old data); a refused send; a poll of another id; a malformed body.
     const first = JSON.parse((await api(send(SECRET_TEXT))).body ?? "{}") as { id: string };
-    model.push(verdictReply("on-path"), { text: SECRET_REPLY, inputTokens: 5, outputTokens: 5 });
+    model.push({ text: SECRET_REPLY, inputTokens: 5, outputTokens: 5 });
     await runQueued();
     await api({ routeKey: "GET /api/conversation/messages/{id}", cookies: [`${SESSION_COOKIE}=${TOKEN}`], pathParameters: { id: first.id } });
-    clock = new Date(NOW.getTime() + 1000);
-    await api(send(SECRET_TEXT));
-    model.push(verdictReply("decline", SUGGESTION, SECRET_TEXT));
-    await runQueued();
     clock = new Date(NOW.getTime() + 2000);
     await api(send(SECRET_TEXT));
     await api(send(SECRET_TEXT));
     model.push(Object.assign(new Error(`ValidationException: ${SECRET_TEXT}`), { name: "ValidationException" }));
     await runQueued();
     clock = new Date(NOW.getTime() + 3000);
-    await api(send(SECRET_TEXT));
-    model.push(verdictReply("flag", SUGGESTION, SECRET_TEXT));
-    await runQueued();
+    const flagged = JSON.parse((await api(send(SECRET_TEXT))).body ?? "{}") as { id: string };
+    queue.sent.length = 0;
+    table.seedFlagged("p-secret-id", flagged.id, { reason: SECRET_TEXT, suggestion: SUGGESTION });
     await api(send(SECRET_TEXT));
     await api({ ...send("x"), body: `{"text": "${SECRET_TEXT}", oops}` });
     // A job whose table read throws an error carrying the text: logged by name only, rethrown bare.
@@ -114,10 +110,8 @@ describe("conversation and AI worker logs (ticket 1.7)", () => {
       '"event":"conversation","route":"step","outcome":"invalid-request"',
       '"event":"conversation","route":"spec","outcome":"not-found"',
       '"event":"conversation","route":"approve","outcome":"invalid-request"',
-      '"event":"ai-worker","outcome":"done","verdict":"on-path"',
-      '"event":"ai-worker","outcome":"declined","verdict":"decline"',
+      '{"event":"ai-worker","outcome":"done"}',
       '"event":"ai-worker","outcome":"failed","error":"ValidationException"',
-      '"event":"ai-worker","outcome":"flagged","verdict":"flag"',
       '{"event":"ai-worker","outcome":"error","error":"ProvisionedThroughputExceededException"}',
     ]) {
       expect(logs, expected).toContain(expected);

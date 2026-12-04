@@ -1,7 +1,7 @@
 // Step 4, change requests (ticket 3.8): what the change answers mean for the page and which parts of step 4 show, as
 // pure functions so every rule is unit tested without a browser. The DOM wiring is in ./main.ts.
 //
-// The "What changes" lines and the spec are the AI's text (guardrail-checked): the page shows them with `textContent`.
+// The "What changes" lines and the spec are the AI's text: the page shows them with `textContent`.
 import { CHANGE_BUILD_REQUEST, changesLeftText, changesUsedText, EDIT_REQUEST, PHASE_3_TEXTS, REBUILD_REQUEST } from "../../api/workshop/texts.js";
 import { changeLimitReached, NO_CHANGE_LIMIT } from "../../api/workshop/settings.js";
 import { isChangeRefusal, isVersion, type ChatMessage, type ChangeRefusal, type Conversation } from "./chat.js";

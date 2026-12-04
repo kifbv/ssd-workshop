@@ -2749,7 +2749,7 @@ describe("api stack: AI worker (ticket 1.7)", () => {
       },
     ]);
     // Each forbidden name on its own (not.arrayContaining only fails when all of them are listed). The
-    // approval marker skips the guardrail check: neither Lambda role may write it.
+    // approval marker (of a message flagged before ticket 3.39): neither Lambda role may write it.
     const workerUpdate = f.statements().find(
       (st) => st.Action === "dynamodb:UpdateItem" && JSON.stringify(st).includes("PARTICIPANT#*"),
     ) as { Condition: { "ForAllValues:StringEquals": { "dynamodb:Attributes": string[] } } } | undefined;
